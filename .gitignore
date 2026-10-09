@@ -1,0 +1,5 @@
+bin/
+*.vpb
+*.vpv
+*.vpx
+dist/
