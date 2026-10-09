@@ -8,8 +8,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"vpscontroller/internal/auth"
 	"vpscontroller/internal/client"
@@ -48,11 +51,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 		return cmdExport(args[1:], stdin, stdout)
 	case "import":
 		return cmdImport(args[1:], stdin, stdout)
+	case "sync":
+		return cmdSync(args[1:], stdin, stdout)
 	case "version":
 		fmt.Fprintf(stdout, "vpsctl %s\n", version)
 		return 0, nil
 	default:
-		return 1, fmt.Errorf("unknown command %q — usage: vpsctl <setup|shell|run|put|get|renew|export|import|version>", args[0])
+		return 1, fmt.Errorf("unknown command %q — usage: vpsctl <setup|shell|run|put|get|renew|export|import|sync|version>", args[0])
 	}
 }
 
@@ -363,5 +368,125 @@ func cmdImport(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 		}
 	}
 	fmt.Fprintln(stdout, "vault imported")
+	return 0, nil
+}
+
+// syncTimeout is the serve-side pairing window (spec §6.5: only the serving
+// clock matters).
+const syncTimeout = 5 * time.Minute
+
+func cmdSync(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
+	if len(args) == 0 {
+		return 1, errors.New("usage: vpsctl sync <serve|join>")
+	}
+	switch args[0] {
+	case "serve":
+		return cmdSyncServe(args[1:], stdin, stdout)
+	case "join":
+		return cmdSyncJoin(args[1:], stdin, stdout)
+	default:
+		return 1, fmt.Errorf("unknown sync subcommand %q — usage: vpsctl sync <serve|join>", args[0])
+	}
+}
+
+func cmdSyncServe(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
+	fs := flag.NewFlagSet("sync serve", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	bind := fs.String("bind", "", "restrict the listener to one address (default: all interfaces)")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	p := client.NewPrompter(stdin, stdout)
+	s, err := client.OpenVault(p)
+	if err != nil {
+		return fail(err)
+	}
+	defer s.Close()
+	code, err := client.GenCode()
+	if err != nil {
+		return fail(err)
+	}
+	l, err := net.Listen("tcp", net.JoinHostPort(*bind, "0"))
+	if err != nil {
+		return fail(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	for _, ip := range lanIPs() {
+		fmt.Fprintf(stdout, "  %s\n", net.JoinHostPort(ip, fmt.Sprint(port)))
+	}
+	fmt.Fprintf(stdout, "pairing code: %s\nexpires in %s, single use\n", client.FormatCode(code), syncTimeout)
+	_, err = client.SyncServe(l, code, *s.Data(), syncTimeout)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Fprintln(stdout, "sync complete")
+	return 0, nil
+}
+
+// lanIPs lists non-loopback IPv4 candidates for the printed sync address.
+func lanIPs() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok || ipnet.IP.To4() == nil {
+				continue
+			}
+			out = append(out, ipnet.IP.String())
+		}
+	}
+	return out
+}
+
+func cmdSyncJoin(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
+	if len(args) != 1 {
+		return 1, errors.New("usage: vpsctl sync join <ip:port>")
+	}
+	p := client.NewPrompter(stdin, stdout)
+	s, err := client.OpenVault(p)
+	if err != nil {
+		return fail(err)
+	}
+	defer s.Close()
+	code, err := p.Line("pairing code: ")
+	if err != nil {
+		return fail(err)
+	}
+	remote, diff, err := client.SyncJoin(args[0], strings.TrimSpace(code), s.Data())
+	if err != nil {
+		return fail(err)
+	}
+	if len(diff.Details) == 0 {
+		fmt.Fprintln(stdout, "remote vault has nothing new")
+		return 0, nil
+	}
+	fmt.Fprintln(stdout, "incoming changes:")
+	for _, d := range diff.Details {
+		fmt.Fprintf(stdout, "  %s\n", d)
+	}
+	ok, err := p.Confirm("merge into this vault? [y/N] ")
+	if err != nil {
+		return fail(err)
+	}
+	if !ok {
+		fmt.Fprintln(stdout, "cancelled — vault unchanged")
+		return 0, nil
+	}
+	*s.Data() = client.Merge(*s.Data(), remote, time.Now())
+	if err := s.Save(); err != nil {
+		return fail(err)
+	}
+	fmt.Fprintln(stdout, "vault synced")
 	return 0, nil
 }

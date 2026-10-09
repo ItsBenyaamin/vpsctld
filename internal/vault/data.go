@@ -35,11 +35,13 @@ type SessionRec struct {
 	TransferLog []string  `json:"transfer_log,omitempty"`
 }
 
-// Settings are global client settings.
+// Settings are global client settings. UpdatedAt stamps the last change so
+// LAN sync can pick the newer side (spec §6.5); zero loses to any real time.
 type Settings struct {
-	DefaultProfile string `json:"default_profile"`
-	DownloadDir    string `json:"download_dir"`
-	Theme          string `json:"theme"`
+	DefaultProfile string    `json:"default_profile"`
+	DownloadDir    string    `json:"download_dir"`
+	Theme          string    `json:"theme"`
+	UpdatedAt      time.Time `json:"updated_at,omitempty"`
 }
 
 // Data is the vault body.
