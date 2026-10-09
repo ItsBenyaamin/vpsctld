@@ -21,6 +21,10 @@ const (
 	udpHandshakeWait  = 300 * time.Millisecond
 )
 
+// ErrUDPHandshake is returned when DialUDP exhausts its retransmits —
+// definitive (no point retrying the same dead port).
+var ErrUDPHandshake = errors.New("udp handshake timeout")
+
 // DialUDP presents the UDP transport as an io.ReadWriteCloser on p.UDPPort.
 func DialUDP(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 	pc, err := net.ListenPacket("udp", ":0")
@@ -74,7 +78,7 @@ func DialUDP(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 		}
 	}
 	_ = pc.Close()
-	return nil, errors.New("udp handshake timeout")
+	return nil, ErrUDPHandshake
 }
 
 // udpConn is the reliable stream + the socket read loop.

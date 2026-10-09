@@ -156,6 +156,11 @@ func retryRun(ctx context.Context, p vault.Profile, verifier []byte, cmd string,
 		if isDefinitive(err) {
 			return ExitCode(err), err
 		}
+		// Pinned to a dead UDP port: DialUDP already retransmitted 5×
+		// internally — re-walking the single-protocol ladder is pointless.
+		if pinned != "" && errors.Is(err, ErrUDPHandshake) {
+			return ExitCode(err), err
+		}
 		last = err
 	}
 	return ExitCode(last), last
@@ -202,13 +207,20 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 		lastInput = hooks.LastInput
 	}
 	onLocal := func() { lastLocal.Store(time.Now().UnixNano()) }
+	// One stdin producer for the whole session — survives reconnects so a
+	// new pump never races the old one for os.Stdin bytes.
+	stdinCh := startStdinPump(onLocal)
 	for attempt := 0; ; attempt++ {
 		conn, err := openShell(ctx, p, verifier, order, hooks.Notice)
 		if err == nil {
 			if attempt > 0 && hooks.OnReconnect != nil {
 				hooks.OnReconnect(attempt)
 			}
-			code, perr := runShellPumps(conn, onLocal)
+			// done stops this connection's stdin consumer before a
+			// reconnect's new pump starts — no two consumers racing.
+			done := make(chan struct{})
+			code, perr := runShellPumps(conn, stdinCh, done, onLocal)
+			close(done)
 			if perr == nil {
 				return code, nil
 			}

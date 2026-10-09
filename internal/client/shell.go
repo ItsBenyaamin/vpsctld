@@ -2,9 +2,9 @@ package client
 
 import (
 	"context"
-	"fmt"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 
@@ -46,25 +46,16 @@ func Shell(ctx context.Context, p vault.Profile, verifier []byte, onReconnect fu
 	})
 }
 
-// runShellPumps is the live shell session after Ack: raw mode, the stdin
-// pump (Ctrl+] detach), and the filtered output loop. onLocal (nil-safe)
-// fires on every local keystroke — shellLoop's idle-detach clock (spec §6.3).
-func runShellPumps(rw io.ReadWriteCloser, onLocal func()) (int, error) {
-	fw := protocol.NewFrameWriter(rw)
-	// captured once: the stdin pump runs concurrently with callers that may
-	// swap os.Stdin (tests), so the pump must not re-read the package var.
-	stdin := os.Stdin
-	// Raw mode only when stdin really is a TTY — piped stdin (e2e, tests)
-	// simply runs without it.
-	if fd := stdin.Fd(); term.IsTerminal(int(fd)) {
-		old, err := term.MakeRaw(int(fd))
-		if err == nil {
-			defer func() { _ = term.Restore(int(fd), old) }()
-		}
-	}
-
-	// stdin pump: local input → Stdin frames; Ctrl+] detaches.
+// startStdinPump reads os.Stdin once for the whole shell session (survives
+// reconnects) and pushes chunks to the returned channel. The consumer side
+// swaps per connection; the producer never restarts, so a reconnect's new
+// pump never races the old one for bytes. onLocal fires per keystroke.
+func startStdinPump(onLocal func()) <-chan []byte {
+	ch := make(chan []byte, 32)
 	go func() {
+		defer close(ch)
+		// captured once: tests may swap os.Stdin after we start.
+		stdin := os.Stdin
 		buf := make([]byte, 4096)
 		for {
 			n, err := stdin.Read(buf)
@@ -72,7 +63,47 @@ func runShellPumps(rw io.ReadWriteCloser, onLocal func()) (int, error) {
 				if onLocal != nil {
 					onLocal()
 				}
-				data := buf[:n]
+				data := make([]byte, n)
+				copy(data, buf[:n])
+				ch <- data
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return ch
+}
+
+// runShellPumps is the live shell session after Ack: raw mode, the stdin
+// consumer (Ctrl+] detach), and the filtered output loop. stdinCh is the
+// long-lived pump from shellLoop; done is closed by the caller when this
+// connection ends so the consumer stops before a reconnect's new pump
+// starts (no two consumers racing for the same bytes). onLocal (nil-safe)
+// fires on every local keystroke — shellLoop's idle-detach clock (spec §6.3).
+func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan struct{}, onLocal func()) (int, error) {
+	fw := protocol.NewFrameWriter(rw)
+	// Raw mode only when stdin really is a TTY — piped stdin (e2e, tests)
+	// simply runs without it.
+	if fd := os.Stdin.Fd(); term.IsTerminal(int(fd)) {
+		old, err := term.MakeRaw(int(fd))
+		if err == nil {
+			defer func() { _ = term.Restore(int(fd), old) }()
+		}
+	}
+
+	// stdin consumer: local input → Stdin frames; Ctrl+] detaches. Stops
+	// on done (connection over) or write failure — the producer keeps
+	// running for the next connection.
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case data, ok := <-stdinCh:
+				if !ok {
+					return
+				}
 				for i, b := range data {
 					if b == detachByte {
 						if i > 0 {
@@ -85,9 +116,6 @@ func runShellPumps(rw io.ReadWriteCloser, onLocal func()) (int, error) {
 				if err := fw.Write(protocol.TypeStdin, data); err != nil {
 					return
 				}
-			}
-			if err != nil {
-				return
 			}
 		}
 	}()

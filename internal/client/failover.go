@@ -104,6 +104,12 @@ func withFailoverOrder(ctx context.Context, order []string,
 		if isDefinitive(err) {
 			return proto, err
 		}
+		// Pinned to a single protocol: surface the raw transport cause
+		// (not ErrUnreachable) so callers can match sentinels like
+		// ErrUDPHandshake and fail fast without re-walking.
+		if len(order) == 1 {
+			return proto, err
+		}
 		next := ""
 		if i+1 < len(order) {
 			next = order[i+1]
@@ -150,6 +156,7 @@ func ExitCode(err error) int {
 		return 3
 	case errors.Is(err, ErrServerBusy),
 		errors.Is(err, ErrUnreachable),
+		errors.Is(err, ErrUDPHandshake),
 		errors.Is(err, ErrShellHTTP),
 		errors.Is(err, ErrUnsupportedProtocol):
 		return 2

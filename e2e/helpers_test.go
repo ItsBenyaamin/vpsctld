@@ -1,0 +1,335 @@
+// Package e2e drives the built vpsctld/vpsctl binaries end-to-end (spec §8,
+// plan T21). One server instance serves the whole matrix — all five
+// protocols always on (spec §5.5).
+package e2e
+
+import (
+	"bytes"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"vpscontroller/internal/pki"
+)
+
+const (
+	vaultPass = "correct horse battery staple"
+	// connPass is the server's connection passphrase — set by init below and
+	// read back by tests via server.connPass. The default matches the init
+	// stdin in startServer.
+	connPass = "connection-secret-16ch"
+)
+
+// freePort returns a currently-free TCP port on 127.0.0.1.
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("free port: %v", err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// freeUDPPort returns a currently-free UDP port on 127.0.0.1.
+func freeUDPPort(t *testing.T) int {
+	t.Helper()
+	c, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("free udp port: %v", err)
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).Port
+}
+
+// server is a running vpsctld instance plus its data dir.
+type server struct {
+	dataDir string
+	tcpPort int
+	udpPort int
+	enroll  string
+	caFP    string
+	noiseFP string
+	cmd     *exec.Cmd
+	stop    func()
+}
+
+// startServer runs vpsctld init + server in t.TempDir() and waits for the
+// TCP mux to accept connections. Returns the bound server and a stop func.
+func startServer(t *testing.T) *server {
+	t.Helper()
+	bin := buildBinaries(t)
+
+	dataDir := filepath.Join(t.TempDir(), "server")
+	tcpPort := freePort(t)
+	udpPort := freeUDPPort(t)
+	enrollPath := filepath.Join(t.TempDir(), "client.enroll")
+
+	// init — passphrase piped twice (non-TTY path). Must be ≥16 chars
+	// (pki.VerifyPassphrasePolicy) and is what every client setup will use.
+	initIn := strings.NewReader(connPass + "\n" + connPass + "\n")
+	initOut := &bytes.Buffer{}
+	initCmd := exec.Command(bin.vpsctld, "init",
+		"--data-dir", dataDir,
+		"--host", "127.0.0.1",
+		"--port", strconv.Itoa(tcpPort),
+		"--bind", "127.0.0.1",
+		"--listen-port", strconv.Itoa(tcpPort),
+		"--udp-port", strconv.Itoa(udpPort),
+		"--out", enrollPath,
+	)
+	initCmd.Stdin = initIn
+	initCmd.Stdout = initOut
+	initCmd.Stderr = initOut
+	if err := initCmd.Run(); err != nil {
+		t.Fatalf("vpsctld init: %v\n%s", err, initOut.String())
+	}
+
+	// Extract fingerprints from init output for setup --fingerprint.
+	caFP, noiseFP := parseFingerprints(t, initOut.String())
+
+	// server
+	srv := &server{
+		dataDir: dataDir,
+		tcpPort: tcpPort,
+		udpPort: udpPort,
+		enroll:  enrollPath,
+		caFP:    caFP,
+		noiseFP: noiseFP,
+	}
+	srv.cmd = exec.Command(bin.vpsctld, "server", "--data-dir", dataDir)
+	srv.cmd.Stdout = os.Stderr
+	srv.cmd.Stderr = os.Stderr
+	if err := srv.cmd.Start(); err != nil {
+		t.Fatalf("start vpsctld: %v", err)
+	}
+	waitReady(t, tcpPort)
+
+	srv.stop = stopFunc(srv.cmd)
+	t.Cleanup(srv.stop)
+	return srv
+}
+
+// stopFunc returns an idempotent stop for a running daemon.
+func stopFunc(cmd *exec.Cmd) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = cmd.Process.Signal(os.Interrupt)
+			done := make(chan struct{})
+			go func() { _ = cmd.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				_ = cmd.Process.Kill()
+			}
+		})
+	}
+}
+
+// restart stops the daemon and starts a fresh one on the same ports/data.
+func (s *server) restart(t *testing.T) {
+	t.Helper()
+	bin := buildBinaries(t)
+	s.stop()
+	s.cmd = exec.Command(bin.vpsctld, "server", "--data-dir", s.dataDir)
+	s.cmd.Stdout = os.Stderr
+	s.cmd.Stderr = os.Stderr
+	if err := s.cmd.Start(); err != nil {
+		t.Fatalf("restart vpsctld: %v", err)
+	}
+	s.stop = stopFunc(s.cmd)
+	t.Cleanup(s.stop)
+	waitReady(t, s.tcpPort)
+}
+
+// runVpsctld runs a one-shot vpsctld subcommand against s.dataDir.
+func (s *server) runVpsctld(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	bin := buildBinaries(t)
+	cmd := exec.Command(bin.vpsctld, append(args, "--data-dir", s.dataDir)...)
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	err := cmd.Run()
+	return buf.String(), err
+}
+
+// clientEnv returns the env for a vpsctl process rooted at cfgDir.
+func clientEnv(cfgDir string) []string {
+	return append(os.Environ(), "XDG_CONFIG_HOME="+cfgDir)
+}
+
+// setupClient enrolls a fresh device into a vault under cfgDir.
+// fingerprint may be "" (auto-accept via y) or a CA/Noise hex fingerprint.
+func setupClient(t *testing.T, srv *server, cfgDir, deviceName, fingerprint string) {
+	t.Helper()
+	bin := buildBinaries(t)
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+
+	// Prompt order with --enroll + --fingerprint: conn pass, device name,
+	// vault password, confirm vault password.
+	// Without --fingerprint: + y confirm after fingerprints are shown.
+	var stdin string
+	stdin += connPass + "\n"
+	if fingerprint == "" {
+		stdin += "y\n"
+	}
+	stdin += deviceName + "\n"
+	stdin += vaultPass + "\n"
+	stdin += vaultPass + "\n"
+
+	args := []string{"setup", "--enroll", srv.enroll}
+	if fingerprint != "" {
+		args = append(args, "--fingerprint", fingerprint)
+	}
+	cmd := exec.Command(bin.vpsctl, args...)
+	cmd.Env = clientEnv(cfgDir)
+	cmd.Stdin = strings.NewReader(stdin)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("vpsctl setup: %v\n%s", err, out.String())
+	}
+}
+
+// runClient runs vpsctl with the given args under cfgDir, piping the vault
+// password on stdin. Returns stdout+stderr and the exit code.
+func runClient(t *testing.T, cfgDir string, args ...string) (string, int) {
+	t.Helper()
+	bin := buildBinaries(t)
+	cmd := exec.Command(bin.vpsctl, args...)
+	cmd.Env = clientEnv(cfgDir)
+	cmd.Stdin = strings.NewReader(vaultPass + "\n")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatalf("vpsctl %v: %v", args, err)
+	}
+	return out.String(), code
+}
+
+// runClientStdin runs vpsctl with custom stdin (no default vault password).
+func runClientStdin(t *testing.T, cfgDir string, stdin string, args ...string) (string, int) {
+	t.Helper()
+	bin := buildBinaries(t)
+	cmd := exec.Command(bin.vpsctl, args...)
+	cmd.Env = clientEnv(cfgDir)
+	cmd.Stdin = strings.NewReader(stdin)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatalf("vpsctl %v: %v", args, err)
+	}
+	return out.String(), code
+}
+
+type binaries struct{ vpsctld, vpsctl string }
+
+// buildBinaries builds both binaries once per test binary run.
+var builtBinaries binaries
+
+func buildBinaries(t *testing.T) binaries {
+	t.Helper()
+	if builtBinaries.vpsctld != "" {
+		return builtBinaries
+	}
+	root := projectRoot(t)
+	binDir := filepath.Join(root, "bin")
+	build := func(pkg, name string) string {
+		path := filepath.Join(binDir, name)
+		cmd := exec.Command("go", "build", "-o", path, pkg)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", name, err, out)
+		}
+		return path
+	}
+	builtBinaries = binaries{
+		vpsctld: build("./cmd/vpsctld", "vpsctld"),
+		vpsctl:  build("./cmd/vpsctl", "vpsctl"),
+	}
+	return builtBinaries
+}
+
+func projectRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		dir = filepath.Dir(dir)
+	}
+	t.Fatal("go.mod not found from e2e dir")
+	return ""
+}
+
+func waitReady(t *testing.T, port int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond)
+		if err == nil {
+			c.Close()
+			// Small settle so the UDP listener is also up.
+			time.Sleep(50 * time.Millisecond)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("server did not become ready on :%d", port)
+}
+
+func parseFingerprints(t *testing.T, out string) (ca, noise string) {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "CA fingerprint:") {
+			ca = strings.TrimSpace(strings.TrimPrefix(line, "CA fingerprint:"))
+		}
+		if strings.HasPrefix(line, "Noise fingerprint:") {
+			noise = strings.TrimSpace(strings.TrimPrefix(line, "Noise fingerprint:"))
+		}
+	}
+	if ca == "" || noise == "" {
+		t.Fatalf("could not parse fingerprints from init output:\n%s", out)
+	}
+	return ca, noise
+}
+
+// decodeEnroll reads a public enroll file via the pki package.
+func decodeEnroll(data []byte) (*pki.EnrollFile, error) {
+	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("e2e-enroll-%d.json", time.Now().UnixNano()))
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp)
+	return pki.ReadEnrollFile(tmp)
+}
+
+// encodeEnroll writes an enroll file via the pki package.
+func encodeEnroll(path string, e *pki.EnrollFile) error {
+	return pki.WriteEnrollFile(path, *e)
+}
