@@ -1,0 +1,109 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+)
+
+// WriteFrame frames payload as [1B type][4B BE length][payload] and writes it.
+// Both the absolute MaxPayload ceiling and the per-type cap are enforced.
+func WriteFrame(w io.Writer, t Type, payload []byte) error {
+	if !validTypes[t] {
+		return fmt.Errorf("unknown frame type %#02x", byte(t))
+	}
+	if len(payload) > MaxPayload {
+		return fmt.Errorf("payload too large: %d", len(payload))
+	}
+	if len(payload) > maxPayloadFor(t) {
+		return fmt.Errorf("payload too large: %d > cap %d for type %#02x", len(payload), maxPayloadFor(t), byte(t))
+	}
+	var hdr [5]byte
+	hdr[0] = byte(t)
+	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
+	if _, err := w.Write(hdr[:]); err != nil {
+		return err
+	}
+	_, err := w.Write(payload)
+	return err
+}
+
+// ReadFrame reads one frame, enforcing type validity and per-type caps.
+func ReadFrame(r io.Reader) (Type, []byte, error) {
+	var hdr [5]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	t := Type(hdr[0])
+	if !validTypes[t] {
+		return 0, nil, fmt.Errorf("unknown frame type %#02x", byte(t))
+	}
+	n := binary.BigEndian.Uint32(hdr[1:5])
+	if n > MaxPayload {
+		return 0, nil, fmt.Errorf("payload too large: %d", n)
+	}
+	if n > uint32(maxPayloadFor(t)) {
+		return 0, nil, fmt.Errorf("payload too large: %d", n)
+	}
+	payload := make([]byte, n)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return 0, nil, err
+	}
+	return t, payload, nil
+}
+
+// WriteJSON marshals v and writes it as frame t.
+func WriteJSON(w io.Writer, t Type, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return WriteFrame(w, t, b)
+}
+
+// ReadJSON reads one frame of type want and strict-decodes its JSON payload
+// (DisallowUnknownFields). For TypeHello the op_id is validated here.
+func ReadJSON(r io.Reader, want Type, v any) error {
+	t, payload, err := ReadFrame(r)
+	if err != nil {
+		return err
+	}
+	if t != want {
+		return fmt.Errorf("expected frame %#02x, got %#02x", byte(want), byte(t))
+	}
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if want == TypeHello {
+		h, ok := v.(*Hello)
+		if !ok {
+			return fmt.Errorf("TypeHello requires *protocol.Hello")
+		}
+		if h.OpID == "" {
+			return fmt.Errorf("missing op_id")
+		}
+		if b, err := hex.DecodeString(h.OpID); err != nil || len(b) != 16 {
+			return fmt.Errorf("missing op_id")
+		}
+	}
+	return nil
+}
+
+// EncodeChunk prefixes data with an 8-byte BE offset (spec §5.6 FileChunk).
+func EncodeChunk(offset int64, data []byte) []byte {
+	out := binary.BigEndian.AppendUint64(nil, uint64(offset))
+	return append(out, data...)
+}
+
+// DecodeChunk splits a FileChunk payload into offset + data.
+func DecodeChunk(b []byte) (int64, []byte, error) {
+	if len(b) < 8 {
+		return 0, nil, fmt.Errorf("chunk too short")
+	}
+	return int64(binary.BigEndian.Uint64(b[:8])), b[8:], nil
+}
