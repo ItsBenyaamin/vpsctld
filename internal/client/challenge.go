@@ -19,6 +19,11 @@ var ErrServerBusy = errors.New("server busy — another session is active")
 // connection: read Challenge(32-byte nonce), answer HMAC(verifier, nonce).
 // A rejected response (TypeError) surfaces as the stable auth message.
 func doChallenge(rw io.Reader, w *protocol.FrameWriter, verifier []byte) error {
+	// UDP has no server challenge: the IK handshake hash is the binding —
+	// first frame = HMAC(verifier, handshakeHash) (spec §5.8).
+	if b, ok := rw.(interface{ HandshakeHash() []byte }); ok {
+		return w.Write(protocol.TypeResponse, auth.Response(verifier, b.HandshakeHash()))
+	}
 	typ, nonce, err := protocol.ReadFrame(rw)
 	if err != nil {
 		return errors.New("authentication rejected by server")

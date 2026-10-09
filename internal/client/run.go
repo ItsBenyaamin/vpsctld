@@ -19,7 +19,7 @@ import (
 // transport failure, not a hang (spec §6.3). verifier is the pre-derived 32B
 // passphrase key (derived once at vault unlock — no Argon2 per connection).
 func RunOnce(ctx context.Context, p vault.Profile, verifier []byte, cmd string, w io.Writer) (int, error) {
-	rw, err := Dial(ctx, p)
+	rw, err := dialFor(ctx, p)
 	if err != nil {
 		return 0, err
 	}

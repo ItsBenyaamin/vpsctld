@@ -29,7 +29,7 @@ const detachByte = 0x1d
 // nil for the plain run; Task 16's reconnect loop wraps this function.
 func Shell(ctx context.Context, p vault.Profile, verifier []byte, onReconnect func(attempt int)) (int, error) {
 	_ = onReconnect // layering point for Task 16
-	rw, err := Dial(ctx, p)
+	rw, err := dialFor(ctx, p)
 	if err != nil {
 		return 0, err
 	}

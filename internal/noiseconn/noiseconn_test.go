@@ -313,7 +313,7 @@ func TestDatagramHandshake(t *testing.T) {
 		t.Fatalf("msg1 is %d bytes — handshake must carry no application payload", len(msg1))
 	}
 
-	msg2, clientPub, serverKey, err := HandshakeDatagramServer(&sk, msg1)
+	msg2, clientPub, serverKey, _, err := HandshakeDatagramServer(&sk, msg1)
 	if err != nil {
 		t.Fatalf("server: %v", err)
 	}
@@ -336,7 +336,7 @@ func TestDatagramHandshake(t *testing.T) {
 
 	// Anti-amplification: msg1 beyond the datagram cap is refused before
 	// any parsing work happens.
-	if _, _, _, err := HandshakeDatagramServer(&sk, make([]byte, maxDatagram+1)); err == nil {
+	if _, _, _, _, err := HandshakeDatagramServer(&sk, make([]byte, maxDatagram+1)); err == nil {
 		t.Fatal("oversized msg1 accepted")
 	}
 	// Wrong pinned key: server rejects the client's msg1.
@@ -345,7 +345,7 @@ func TestDatagramHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client msg1: %v", err)
 	}
-	if _, _, _, err := HandshakeDatagramServer(&sk, msgA); err == nil || !strings.Contains(err.Error(), "handshake failed") {
+	if _, _, _, _, err := HandshakeDatagramServer(&sk, msgA); err == nil || !strings.Contains(err.Error(), "handshake failed") {
 		t.Fatalf("server error = %v, want containing %q", err, "handshake failed")
 	}
 }

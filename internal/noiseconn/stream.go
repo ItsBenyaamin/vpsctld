@@ -194,6 +194,12 @@ func HandshakeDatagramClient(clientStatic *noise.DHKey, serverStaticPub [32]byte
 	return msg1, &DatagramClient{hs: hs}, nil
 }
 
+// HandshakeHash is the final handshake binding (Noise h after msg2) — what
+// the client's first-frame HMAC covers (spec §5.8). Call after Finish.
+func (d *DatagramClient) HandshakeHash() []byte {
+	return d.hs.ChannelBinding()
+}
+
 // Finish processes the server's msg2 and returns the UDP transport key:
 // HKDF(handshake hash, info "vpsctl-udp-v1") (spec §5.8).
 func (d *DatagramClient) Finish(msg2 []byte) ([]byte, error) {
@@ -214,38 +220,39 @@ func (d *DatagramClient) Finish(msg2 []byte) ([]byte, error) {
 // payload), the client's static public key extracted from msg1 (allowlist
 // check, plan Task 9), and the shared transport key. msg1 larger than
 // maxDatagram is rejected before any parsing (spec §5.8).
-func HandshakeDatagramServer(serverStatic *noise.DHKey, msg1 []byte) ([]byte, [32]byte, []byte, error) {
+func HandshakeDatagramServer(serverStatic *noise.DHKey, msg1 []byte) ([]byte, [32]byte, []byte, []byte, error) {
 	var zeroPub [32]byte
 	if len(msg1) == 0 || len(msg1) > maxDatagram {
-		return nil, zeroPub, nil, errHandshake(fmt.Errorf("msg1 size %d out of range", len(msg1)))
+		return nil, zeroPub, nil, nil, errHandshake(fmt.Errorf("msg1 size %d out of range", len(msg1)))
 	}
 	hs, err := noise.NewHandshakeState(newConfig(false, *serverStatic, nil))
 	if err != nil {
-		return nil, zeroPub, nil, err
+		return nil, zeroPub, nil, nil, err
 	}
 	if _, _, _, err := hs.ReadMessage(nil, msg1); err != nil {
-		return nil, zeroPub, nil, errHandshake(err)
+		return nil, zeroPub, nil, nil, errHandshake(err)
 	}
 	msg2, cs1, cs2, err := hs.WriteMessage(nil, nil)
 	if err != nil {
-		return nil, zeroPub, nil, errHandshake(err)
+		return nil, zeroPub, nil, nil, errHandshake(err)
 	}
 	if cs1 == nil || cs2 == nil {
-		return nil, zeroPub, nil, errHandshake(errors.New("handshake incomplete"))
+		return nil, zeroPub, nil, nil, errHandshake(errors.New("handshake incomplete"))
 	}
 	if len(msg2) > maxDatagram {
-		return nil, zeroPub, nil, fmt.Errorf("noiseconn: msg2 is %d bytes, exceeds %d", len(msg2), maxDatagram)
+		return nil, zeroPub, nil, nil, fmt.Errorf("noiseconn: msg2 is %d bytes, exceeds %d", len(msg2), maxDatagram)
 	}
-	key, err := udpTransportKey(hs.ChannelBinding()) // handshake hash
+	hash := hs.ChannelBinding()
+	key, err := udpTransportKey(hash) // handshake hash
 	if err != nil {
-		return nil, zeroPub, nil, err
+		return nil, zeroPub, nil, nil, err
 	}
 	clientPub := hs.PeerStatic()
 	if len(clientPub) != 32 {
-		return nil, zeroPub, nil, errHandshake(errors.New("missing client static"))
+		return nil, zeroPub, nil, nil, errHandshake(errors.New("missing client static"))
 	}
 	copy(zeroPub[:], clientPub)
-	return msg2, zeroPub, key, nil
+	return msg2, zeroPub, key, hash, nil
 }
 
 // udpTransportKey = HKDF-SHA256(handshake hash, info "vpsctl-udp-v1").
