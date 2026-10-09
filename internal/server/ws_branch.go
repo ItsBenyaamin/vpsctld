@@ -53,8 +53,12 @@ func tlsUnderlying(conn net.Conn) *tls.Conn {
 }
 
 // handleWS runs one established TLS connection through a single-request
-// http.Server, then waits for the session handler to finish — ServeConn may
-// run for hours; handleConn's caps must not free the slot under it.
+// http.Server, then waits for the connection to finish — ServeConn may run
+// for hours; handleConn's caps must not free the slot under it. Hijacked
+// (session) connections finish when the handler returns; plain responses
+// (426/403/404) finish on StateClosed, which net/http reaches only after
+// flushing — closing on handler return would race that flush and drop the
+// response.
 func (c *Core) handleWS(ctx context.Context, conn net.Conn, br *bufio.Reader) error {
 	var once sync.Once
 	done := make(chan struct{})
@@ -62,17 +66,18 @@ func (c *Core) handleWS(ctx context.Context, conn net.Conn, br *bufio.Reader) er
 
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			defer finish()
-			c.serveWS(ctx, w, r, conn)
+			if c.serveWS(ctx, w, r, conn) {
+				finish()
+			}
 		}),
 		ConnState: func(_ net.Conn, st http.ConnState) {
 			if st == http.StateClosed {
-				// The request died before the handler ran (malformed request)
-				// — without this, handleWS would wait forever.
+				// Also covers requests that die before the handler runs.
 				finish()
 			}
 		},
 	}
+	srv.SetKeepAlivesEnabled(false)
 	err := srv.Serve(newOneShotListener(&bufConn{Conn: conn, r: br}))
 	<-done
 	return err
@@ -80,25 +85,27 @@ func (c *Core) handleWS(ctx context.Context, conn net.Conn, br *bufio.Reader) er
 
 // serveWS is the upgrade handler: /ws only, browsers (any Origin header)
 // refused before the handshake, then the frame protocol over the message
-// stream (plan T11; M5 — the real client never sends Origin).
-func (c *Core) serveWS(ctx context.Context, w http.ResponseWriter, r *http.Request, conn net.Conn) {
+// stream (plan T11; M5 — the real client never sends Origin). Returns true
+// when the connection was hijacked (session ran inside the handler).
+func (c *Core) serveWS(ctx context.Context, w http.ResponseWriter, r *http.Request, conn net.Conn) bool {
 	if r.URL.Path != "/ws" {
 		http.NotFound(w, r)
-		return
+		return false
 	}
 	if r.Header.Get("Origin") != "" {
 		http.Error(w, "forbidden", http.StatusForbidden)
-		return
+		return false
 	}
 	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {
-		return
+		return false
 	}
 	meta := ConnMeta{NeedsChallenge: true}
 	if tc := tlsUnderlying(conn); tc != nil {
 		meta = connMetaFromTLS(tc)
 	}
 	_ = c.ServeConn(ctx, newWSConn(ctx, ws, conn), meta)
+	return true
 }
 
 // wsConn adapts a websocket.Conn to the stream ServeConn expects: Write is

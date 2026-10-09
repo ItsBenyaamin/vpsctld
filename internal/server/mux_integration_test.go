@@ -482,10 +482,19 @@ func TestMuxIdleFloodDoesNotWedgeListener(t *testing.T) {
 // Tasks 11–13 register for real).
 func TestMuxBranchClassification(t *testing.T) {
 	f := startMux(t)
+	origWS, origGRPC, origHTTP := getBranchWS(), getBranchGRPC(), getBranchHTTP()
+	t.Cleanup(func() {
+		setBranchWS(origWS)
+		setBranchGRPC(origGRPC)
+		setBranchHTTP(origHTTP)
+	})
 
 	// Unregistered: matching classification is closed with zero response
-	// bytes — never a 101 upgrade, never a Challenge (plan T10 assertion 9;
-	// the real 404s arrive with the ws/http branches in Tasks 11/13).
+	// bytes — never a 101 upgrade, never a Challenge (plan T10 assertion 9).
+	// Tasks 11+ register real branches via init(), so nil them explicitly.
+	setBranchWS(nil)
+	setBranchGRPC(nil)
+	setBranchHTTP(nil)
 	for _, payload := range [][]byte{
 		[]byte("GET /ws HTTP/1.1\r\nHost: x\r\n\r\n"),
 		[]byte("POST /exec HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"),
@@ -498,14 +507,14 @@ func TestMuxBranchClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
-		if n, err := c.Read(make([]byte, 64)); !errors.Is(err, io.EOF) || n != 0 {
-			t.Fatalf("nil branch for %q: read n=%d err=%v, want 0 bytes + EOF", payload[:4], n, err)
+		buf := make([]byte, 64)
+		if n, err := c.Read(buf); !errors.Is(err, io.EOF) || n != 0 {
+			t.Fatalf("nil branch for %q: read n=%d err=%v bytes=%q, want 0 bytes + EOF", payload[:4], n, err, buf[:n])
 		}
 		_ = c.Close()
 	}
 
 	var wsHit, grpcHit, httpHit atomic.Bool
-	origWS, origGRPC, origHTTP := getBranchWS(), getBranchGRPC(), getBranchHTTP()
 	setBranchWS(branchRecorder(&wsHit))
 	setBranchGRPC(branchRecorder(&grpcHit))
 	setBranchHTTP(branchRecorder(&httpHit))
