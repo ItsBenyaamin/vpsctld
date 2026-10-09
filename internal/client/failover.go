@@ -22,6 +22,12 @@ var (
 	ErrShellHTTP = errors.New("shell not allowed")
 	// ErrUnsupportedProtocol pins or preference names a transport we have.
 	ErrUnsupportedProtocol = errors.New("unsupported protocol")
+	// ErrUnreachable wraps the last transport cause when the whole failover
+	// order failed (spec §6.3) — CLI exit 2.
+	ErrUnreachable = errors.New("all protocols unreachable")
+	// ErrFileTooLarge is the stable transfer-size refusal (spec §7) — CLI
+	// exit 4.
+	ErrFileTooLarge = errors.New("file too large")
 )
 
 // canonicalProtos is the failover ladder after the profile preference
@@ -107,7 +113,7 @@ func withFailoverOrder(ctx context.Context, order []string,
 		}
 		last = err
 	}
-	return "", last
+	return "", fmt.Errorf("%w: %v", ErrUnreachable, last)
 }
 
 // NoticeMessage renders one failover notice (spec §6.3/§7): callers print
@@ -128,21 +134,31 @@ func NoticeMessage(proto string, cause error, next string) string {
 	return b.String()
 }
 
-// exitClass maps terminal errors onto the CLI exit codes (spec §7):
-// busy/transport → 2, auth/identity → 3, ack-gated run failure → 5.
-func exitClass(err error) int {
+// ExitCode maps terminal errors onto the CLI exit classes (spec §7):
+// generic 1; unreachable/busy/protocol refusals 2; auth/identity 3;
+// file-too-large 4; ack-gated run failure 5.
+func ExitCode(err error) int {
 	switch {
 	case err == nil:
 		return 0
-	case errors.Is(err, ErrServerBusy):
-		return 2
-	case errors.Is(err, ErrAuthRejected),
+	case errors.Is(err, ErrFileTooLarge):
+		return 4
+	case errors.Is(err, ErrServerIdentity),
+		errors.Is(err, ErrAuthRejected),
 		errors.Is(err, ErrNotAuthorized),
-		errors.Is(err, ErrEnrollmentClosed),
-		errors.Is(err, ErrServerIdentity):
+		errors.Is(err, ErrEnrollmentClosed):
 		return 3
-	default:
+	case errors.Is(err, ErrServerBusy),
+		errors.Is(err, ErrUnreachable),
+		errors.Is(err, ErrShellHTTP),
+		errors.Is(err, ErrUnsupportedProtocol):
 		return 2
+	default:
+		var ri *RunInterruptedError
+		if errors.As(err, &ri) {
+			return ri.ExitCode()
+		}
+		return 1
 	}
 }
 

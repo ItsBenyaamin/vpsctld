@@ -205,6 +205,14 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "shell not allowed"})
 			return errShellHTTP
 		}
+	case "renew":
+		// Certificate renewal is TLS-only: the handshake-extracted SPKI is
+		// the identity being refreshed (H5). Noise-only transports (http,
+		// udp) have no client cert to renew.
+		if meta.HTTPCaller || len(meta.PeerPub) == 0 {
+			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "unknown session"})
+			return errors.New("renew requires a certificate-authenticated connection")
+		}
 	case "run", "put", "get":
 	default:
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "unknown session"})
@@ -261,6 +269,8 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 		return c.handlePut(ctx, fw, rw, entry, h)
 	case "get":
 		return c.handleGet(ctx, fw, rw, entry, h)
+	case "renew":
+		return c.handleRenew(fw, h, meta)
 	}
 	return errors.New("unreachable")
 }

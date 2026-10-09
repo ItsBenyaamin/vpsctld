@@ -1,0 +1,308 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"vpscontroller/internal/auth"
+	"vpscontroller/internal/config"
+	"vpscontroller/internal/pki"
+	"vpscontroller/internal/server"
+	"vpscontroller/internal/vault"
+)
+
+// fixturePass satisfies the ≥16-char passphrase policy (spec §4.13).
+const fixturePass = "correct horse battery staple"
+
+// setupFixture is a live enrollment server + its public enroll file, with
+// the file's ports rewritten to the ephemeral listener (plan T18 tests).
+type setupFixture struct {
+	dir      string
+	enroll   string
+	verifier []byte
+	port     int
+}
+
+func startSetupFixture(t *testing.T) *setupFixture {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "client.enroll")
+	if err := pki.Init(pki.InitOptions{
+		DataDir: dir, Host: "127.0.0.1", Passphrase: fixturePass, EnrollOut: p, Out: io.Discard,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := config.LoadVerifier(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := server.NewCore(cfg, verifier, dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	ln, err := core.ListenMux(ctx, dir, "127.0.0.1", 0)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cancel(); _ = ln.Close() })
+	port := ln.Addr().(*net.TCPAddr).Port
+	e, err := pki.ReadEnrollFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Port, e.UDPPort = port, port
+	if err := pki.WriteEnrollFile(p, *e); err != nil {
+		t.Fatal(err)
+	}
+	return &setupFixture{dir: dir, enroll: p, verifier: verifier, port: port}
+}
+
+// useTempConfigDir points the vault location at a scratch dir.
+func useTempConfigDir(t *testing.T) {
+	t.Helper()
+	d := t.TempDir()
+	old := userConfigDir
+	userConfigDir = func() (string, error) { return d, nil }
+	t.Cleanup(func() { userConfigDir = old })
+}
+
+func testVaultPath(t *testing.T) string {
+	t.Helper()
+	p, err := VaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// setupOnce runs the full interactive setup over a scripted stdin.
+func setupOnce(t *testing.T, fx *setupFixture, name, vaultPW string) {
+	t.Helper()
+	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\n" + name + "\n" + vaultPW + "\n" + vaultPW + "\n")
+	if err := Setup(SetupOpts{Stdin: in, Stdout: io.Discard}); err != nil {
+		t.Fatalf("setup %s: %v", name, err)
+	}
+}
+
+// TestSetupHappyPath (plan T18 test 1): vault 0600, reopens with the chosen
+// password, profile carries the enroll file's host/port + a signed cert.
+func TestSetupHappyPath(t *testing.T) {
+	fx := startSetupFixture(t)
+	useTempConfigDir(t)
+	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\ndev1\nvault pass one\nvault pass one\n")
+	var out bytes.Buffer
+	if err := Setup(SetupOpts{Stdin: in, Stdout: &out}); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	vp := testVaultPath(t)
+	st, err := os.Stat(vp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Errorf("vault perms = %o, want 0600", st.Mode().Perm())
+	}
+	s, err := vault.Open(vp, "vault pass one")
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s.Close()
+	profs := s.Data().Profiles
+	if len(profs) != 1 {
+		t.Fatalf("profiles = %d, want 1", len(profs))
+	}
+	if profs[0].Host != "127.0.0.1" || profs[0].Port != fx.port || len(profs[0].DeviceCert) == 0 || profs[0].Name != "dev1" {
+		t.Errorf("profile = %+v", profs[0])
+	}
+	if !strings.Contains(out.String(), "CA fingerprint") || !strings.Contains(out.String(), "Noise fingerprint") {
+		t.Errorf("setup output missing fingerprints:\n%s", out.String())
+	}
+}
+
+// TestSetupWrongPassphrase (plan T18 test 2): immediate stable string, no
+// vault written.
+func TestSetupWrongPassphrase(t *testing.T) {
+	fx := startSetupFixture(t)
+	useTempConfigDir(t)
+	in := strings.NewReader(fx.enroll + "\ny\nwrong wrong wrong wrong\nlate\nvp pass vp pass\nvp pass vp pass\n")
+	err := Setup(SetupOpts{Stdin: in, Stdout: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), "authentication rejected by server") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, statErr := os.Stat(testVaultPath(t)); !os.IsNotExist(statErr) {
+		t.Fatalf("vault must not be written on auth failure: %v", statErr)
+	}
+}
+
+// TestSetupMissingEnrollFile (plan T18 test 3): error carries the exact path.
+func TestSetupMissingEnrollFile(t *testing.T) {
+	useTempConfigDir(t)
+	missing := filepath.Join(t.TempDir(), "nope.enroll")
+	err := Setup(SetupOpts{Stdin: strings.NewReader(missing + "\n"), Stdout: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("err = %v, want exact path", err)
+	}
+}
+
+// TestSetupAddWrongVaultPassword (plan T18 test 4): --add against an
+// existing vault with the wrong unlock password → "wrong password", data
+// untouched.
+func TestSetupAddWrongVaultPassword(t *testing.T) {
+	fx := startSetupFixture(t)
+	useTempConfigDir(t)
+	setupOnce(t, fx, "dev1", "right vault pass")
+	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\ndev2\nnot the vault pass\n")
+	err := Setup(SetupOpts{Add: true, Stdin: in, Stdout: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), "wrong password") {
+		t.Fatalf("err = %v", err)
+	}
+	s, err := vault.Open(testVaultPath(t), "right vault pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if n := len(s.Data().Profiles); n != 1 {
+		t.Fatalf("profiles after failed add = %d, want 1", n)
+	}
+}
+
+// TestSetupAddSecondProfile (plan T18 test 5): --add appends; the first
+// profile is preserved.
+func TestSetupAddSecondProfile(t *testing.T) {
+	fx := startSetupFixture(t)
+	useTempConfigDir(t)
+	setupOnce(t, fx, "dev1", "vault pass")
+	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\ndev2\nvault pass\n")
+	if err := Setup(SetupOpts{Add: true, Stdin: in, Stdout: io.Discard}); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	s, err := vault.Open(testVaultPath(t), "vault pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	names := []string{s.Data().Profiles[0].Name, s.Data().Profiles[1].Name}
+	if len(s.Data().Profiles) != 2 || names[0] != "dev1" || names[1] != "dev2" {
+		t.Fatalf("profiles = %v", names)
+	}
+}
+
+// TestSetupGroupReadableVault (plan T18 test 6): Open refuses the vault
+// before any KDF work (spec §6.1 exact wording).
+func TestSetupGroupReadableVault(t *testing.T) {
+	fx := startSetupFixture(t)
+	useTempConfigDir(t)
+	setupOnce(t, fx, "dev1", "vault pass")
+	vp := testVaultPath(t)
+	if err := os.Chmod(vp, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\ndev2\nvault pass\n")
+	err := Setup(SetupOpts{Add: true, Stdin: in, Stdout: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), "vault permissions too open — run chmod 600 "+vp) {
+		t.Fatalf("err = %v, want chmod 600 wording with %s", err, vp)
+	}
+}
+
+// TestRenewCertRoundTrip (spec §5.1.1/H5 — plan T18 renew subcommand check):
+// the client re-signs its own cert over an authenticated session; the serial
+// (and therefore the allowlist entry) is unchanged and sessions still work.
+func TestRenewCertRoundTrip(t *testing.T) {
+	fx := startSetupFixture(t)
+	useTempConfigDir(t)
+	setupOnce(t, fx, "dev1", "vault pass")
+	s, err := vault.Open(testVaultPath(t), "vault pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := s.Data().Profiles[0]
+	s.Close()
+	verifier := auth.KDF(string(p.Passphrase), p.Salt)
+	old := p.DeviceCert
+
+	ctx := context.Background()
+	newCert, err := RenewCert(ctx, p, verifier)
+	if err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	if bytes.Equal(old, newCert) {
+		t.Fatal("certificate did not rotate")
+	}
+	oldCert, err := x509.ParseCertificate(mustPEM(t, old, "CERTIFICATE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newX, err := x509.ParseCertificate(mustPEM(t, newCert, "CERTIFICATE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldCert.SerialNumber.Cmp(newX.SerialNumber) != 0 {
+		t.Fatalf("serial changed: %s → %s", oldCert.SerialNumber, newX.SerialNumber)
+	}
+	cfg, err := config.Load(fx.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Authorized) != 1 || cfg.Authorized[0].Serial != fmt.Sprintf("%032x", newX.SerialNumber) {
+		t.Fatalf("allowlist after renew = %+v", cfg.Authorized)
+	}
+	p.DeviceCert = newCert
+	code, err := RunOnce(ctx, p, verifier, "echo ok", io.Discard)
+	if err != nil || code != 0 {
+		t.Fatalf("run after renew: code=%d err=%v", code, err)
+	}
+}
+
+func mustPEM(t *testing.T, pemBytes []byte, blockType string) []byte {
+	t.Helper()
+	block, _ := pem.Decode(pemBytes)
+	if block == nil || block.Type != blockType {
+		t.Fatalf("expected %s PEM block", blockType)
+	}
+	return block.Bytes
+}
+
+// TestRenewCSRUsesExistingKey: the renewal CSR must carry the SAME device
+// key (no key regeneration — H5 keeps serial + pubkey).
+func TestRenewCSRUsesExistingKey(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8(t, priv)})
+	csrPEM, err := renewCSR(keyPEM, "dev1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(csrPEM)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !priv.Public().(ed25519.PublicKey).Equal(csr.PublicKey) {
+		t.Fatal("renewal CSR pubkey differs from the stored device key")
+	}
+}
+
+func pkcs8(t *testing.T, priv ed25519.PrivateKey) []byte {
+	t.Helper()
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
+}

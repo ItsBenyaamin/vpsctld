@@ -5,7 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/term"
 
 	"vpscontroller/internal/protocol"
 	"vpscontroller/internal/vault"
@@ -150,11 +154,11 @@ func retryRun(ctx context.Context, p vault.Profile, verifier []byte, cmd string,
 			return 5, err
 		}
 		if isDefinitive(err) {
-			return exitClass(err), err
+			return ExitCode(err), err
 		}
 		last = err
 	}
-	return exitClass(last), last
+	return ExitCode(last), last
 }
 
 // ShellHooks are shellLoop's extension points: pinned transport, the
@@ -190,25 +194,33 @@ func shellOrder(order []string) []string {
 // idleWindow (spec §6.3). Identity/busy stop immediately.
 func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks ShellHooks) (int, error) {
 	order := shellOrder(failoverOrder(p.Protocol, hooks.Pinned))
+	// Keystroke clock: updated by the pumps; tests inject hooks.LastInput.
+	var lastLocal atomic.Int64
+	lastLocal.Store(time.Now().UnixNano())
+	lastInput := func() time.Time { return time.Unix(0, lastLocal.Load()) }
+	if hooks.LastInput != nil {
+		lastInput = hooks.LastInput
+	}
+	onLocal := func() { lastLocal.Store(time.Now().UnixNano()) }
 	for attempt := 0; ; attempt++ {
 		conn, err := openShell(ctx, p, verifier, order, hooks.Notice)
 		if err == nil {
 			if attempt > 0 && hooks.OnReconnect != nil {
 				hooks.OnReconnect(attempt)
 			}
-			code, perr := runShellPumps(conn)
+			code, perr := runShellPumps(conn, onLocal)
 			if perr == nil {
 				return code, nil
 			}
 			err = perr // transport loss from a live shell → reconnect path
 		}
 		if isFatal(err) {
-			return exitClass(err), err
+			return ExitCode(err), err
 		}
 		if attempt+1 >= maxShellAttempts {
 			return 2, fmt.Errorf("cannot reach %s:%d (%w)", p.Host, p.Port, err)
 		}
-		if hooks.LastInput != nil && time.Since(hooks.LastInput()) > idleWindow {
+		if time.Since(lastInput()) > idleWindow {
 			return 2, err // walk-away: stop authenticating (spec §6.3)
 		}
 		delay := Backoff(attempt)
@@ -248,8 +260,12 @@ func openShell(ctx context.Context, p vault.Profile, verifier []byte, order []st
 			_ = c.Close()
 			return err
 		}
+		cols, rows := 80, 24
+		if wdt, hgt, err := term.GetSize(int(os.Stdin.Fd())); err == nil && wdt > 0 && hgt > 0 {
+			cols, rows = wdt, hgt
+		}
 		if err := fw.JSON(protocol.TypeHello, protocol.Hello{
-			Session: "shell", OpID: op, Ts: time.Now().Unix(), Cols: 80, Rows: 24,
+			Session: "shell", OpID: op, Ts: time.Now().Unix(), Cols: cols, Rows: rows,
 		}); err != nil {
 			_ = c.Close()
 			return err

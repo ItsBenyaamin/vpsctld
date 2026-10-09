@@ -3,6 +3,7 @@ package pki
 import (
 	"bytes"
 	"crypto/ed25519"
+	"math/big"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
@@ -56,27 +57,47 @@ func ReadEnrollFile(path string) (*EnrollFile, error) {
 // SignCSR signs a 1-year ClientAuth certificate from a client's CSR.
 // The private key never leaves the client (spec §5.3).
 func SignCSR(csrPEM []byte, deviceName, dataDir string) (certPEM []byte, serialHex string, err error) {
-	block, _ := pem.Decode(csrPEM)
-	if block == nil {
-		return nil, "", errors.New("invalid csr: not PEM")
-	}
-	csr, err := x509.ParseCertificateRequest(block.Bytes)
-	if err != nil {
-		return nil, "", fmt.Errorf("invalid csr: %w", err)
-	}
-	if err := csr.CheckSignature(); err != nil {
-		return nil, "", fmt.Errorf("invalid csr signature: %w", err)
-	}
-	if _, ok := csr.PublicKey.(ed25519.PublicKey); !ok {
-		return nil, "", errors.New("csr key must be ed25519")
-	}
-	caCert, caKey, err := loadCA(dataDir)
-	if err != nil {
-		return nil, "", err
-	}
 	serial, err := newSerial()
 	if err != nil {
 		return nil, "", err
+	}
+	certPEM, err = signCSRWithSerial(csrPEM, deviceName, serial, dataDir)
+	if err != nil {
+		return nil, "", err
+	}
+	return certPEM, fmt.Sprintf("%032x", serial), nil
+}
+
+// RenewClientCert re-signs an EXISTING device's CSR with the SAME serial
+// (H5): the allowlist entry (serial + SPKI pin) never changes; only the
+// certificate's validity window refreshes. Callers must already have
+// verified the CSR's pubkey against the allowlisted SPKI.
+func RenewClientCert(csrPEM []byte, deviceName, serialHex, dataDir string) ([]byte, error) {
+	serial, ok := new(big.Int).SetString(serialHex, 16)
+	if !ok || serial.Sign() <= 0 {
+		return nil, errors.New("invalid serial")
+	}
+	return signCSRWithSerial(csrPEM, deviceName, serial, dataDir)
+}
+
+func signCSRWithSerial(csrPEM []byte, deviceName string, serial *big.Int, dataDir string) ([]byte, error) {
+	block, _ := pem.Decode(csrPEM)
+	if block == nil {
+		return nil, errors.New("invalid csr: not PEM")
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("invalid csr: %w", err)
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, fmt.Errorf("invalid csr signature: %w", err)
+	}
+	if _, ok := csr.PublicKey.(ed25519.PublicKey); !ok {
+		return nil, errors.New("csr key must be ed25519")
+	}
+	caCert, caKey, err := loadCA(dataDir)
+	if err != nil {
+		return nil, err
 	}
 	now := time.Now()
 	tmpl := &x509.Certificate{
@@ -89,7 +110,7 @@ func SignCSR(csrPEM []byte, deviceName, dataDir string) (certPEM []byte, serialH
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, csr.PublicKey, caKey)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return pemEncodeDER(der), fmt.Sprintf("%032x", serial), nil
+	return pemEncodeDER(der), nil
 }

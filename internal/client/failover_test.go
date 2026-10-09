@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,13 +156,38 @@ func TestRetryRunAllProtocolsDead(t *testing.T) {
 	}
 	p := vault.Profile{Protocol: "tcp"}
 	code, err := retryRun(context.Background(), p, []byte("v"), "echo x", io.Discard, "", nil, nil)
-	if err == nil || err.Error() != "udp dead" {
-		t.Fatalf("err = %v, want udp dead (last in order)", err)
+	if !errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "udp dead") {
+		t.Fatalf("err = %v, want ErrUnreachable wrapping udp dead (last in order)", err)
 	}
 	if code != 2 {
 		t.Fatalf("code = %d, want 2", code)
 	}
 	if want := maxRunAttempts * 5; calls != want {
 		t.Fatalf("calls = %d, want %d", calls, want)
+	}
+}
+
+// TestExitCode pins the CLI exit-class map (spec §7) used by vpsctl.
+func TestExitCode(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code int
+	}{
+		{nil, 0},
+		{ErrFileTooLarge, 4},
+		{ErrAuthRejected, 3},
+		{ErrNotAuthorized, 3},
+		{ErrEnrollmentClosed, 3},
+		{ErrServerIdentity, 3},
+		{ErrServerBusy, 2},
+		{ErrUnreachable, 2},
+		{ErrShellHTTP, 2},
+		{ErrUnsupportedProtocol, 2},
+		{&RunInterruptedError{}, 5},
+		{errors.New("boom"), 1},
+	} {
+		if got := ExitCode(tc.err); got != tc.code {
+			t.Errorf("ExitCode(%v) = %d, want %d", tc.err, got, tc.code)
+		}
 	}
 }

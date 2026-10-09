@@ -2,11 +2,11 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
-	"time"
 
 	"golang.org/x/term"
 
@@ -23,52 +23,24 @@ var shellOutput io.Writer = os.Stdout
 // running — the detach primitive (spec §4.9).
 const detachByte = 0x1d
 
-// Shell runs the interactive PTY session (spec §5.7) until the remote exits,
-// the connection drops, or the user detaches with Ctrl+]. verifier is the
-// pre-derived 32B passphrase key (no Argon2 per connection); onReconnect is
-// nil for the plain run; Task 16's reconnect loop wraps this function.
+// Shell runs the interactive PTY session (spec §5.7, §6.3): auto-failover
+// across protocols, reconnect with backoff (max 10 attempts, only while a
+// keystroke landed in the last 10 minutes), a fresh shell on every
+// reconnect. verifier is the pre-derived 32B passphrase key (no Argon2 per
+// connection); onReconnect fires after each successful reconnect.
 func Shell(ctx context.Context, p vault.Profile, verifier []byte, onReconnect func(attempt int)) (int, error) {
-	_ = onReconnect // layering point for Task 16
-	rw, err := dialFor(ctx, p)
-	if err != nil {
-		return 0, err
-	}
-	defer rw.Close()
-	fw := protocol.NewFrameWriter(rw)
-	if err := doChallenge(rw, fw, verifier); err != nil {
-		return 0, err
-	}
-	op, err := freshOpID()
-	if err != nil {
-		return 0, err
-	}
-	cols, rows := 80, 24
-	if wdt, hgt, err := term.GetSize(int(os.Stdin.Fd())); err == nil && wdt > 0 && hgt > 0 {
-		cols, rows = wdt, hgt
-	}
-	if err := fw.JSON(protocol.TypeHello, protocol.Hello{
-		Session: "shell", OpID: op, Ts: time.Now().Unix(), Cols: cols, Rows: rows,
-	}); err != nil {
-		return 0, err
-	}
-	// Ack first, then switch the TTY into raw mode (never in parallel — spec §4.9).
-	typ, payload, err := protocol.ReadFrame(rw)
-	if err != nil {
-		return 0, err
-	}
-	if typ == protocol.TypeError {
-		return 0, mapWireError(payload)
-	}
-	if typ != protocol.TypeAck {
-		return 0, errors.New("expected ack from server")
-	}
-	return runShellPumps(rw)
+	return shellLoop(ctx, p, verifier, ShellHooks{
+		OnReconnect: onReconnect,
+		Notice: func(msg string) {
+			fmt.Fprintln(os.Stderr, msg)
+		},
+	})
 }
 
 // runShellPumps is the live shell session after Ack: raw mode, the stdin
-// pump (Ctrl+] detach), and the filtered output loop — shared by Shell and
-// shellLoop's reconnect path (spec §5.7, §6.3).
-func runShellPumps(rw io.ReadWriteCloser) (int, error) {
+// pump (Ctrl+] detach), and the filtered output loop. onLocal (nil-safe)
+// fires on every local keystroke — shellLoop's idle-detach clock (spec §6.3).
+func runShellPumps(rw io.ReadWriteCloser, onLocal func()) (int, error) {
 	fw := protocol.NewFrameWriter(rw)
 	// captured once: the stdin pump runs concurrently with callers that may
 	// swap os.Stdin (tests), so the pump must not re-read the package var.
@@ -88,6 +60,9 @@ func runShellPumps(rw io.ReadWriteCloser) (int, error) {
 		for {
 			n, err := stdin.Read(buf)
 			if n > 0 {
+				if onLocal != nil {
+					onLocal()
+				}
 				data := buf[:n]
 				for i, b := range data {
 					if b == detachByte {

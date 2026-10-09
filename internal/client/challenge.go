@@ -61,6 +61,8 @@ func mapWireError(payload []byte) error {
 		return ErrEnrollmentClosed
 	case "shell not allowed":
 		return ErrShellHTTP
+	case "file too large":
+		return ErrFileTooLarge
 	default:
 		return errors.New(e.Msg)
 	}

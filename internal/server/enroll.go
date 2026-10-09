@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"log"
 	"crypto/x509"
 	"encoding/pem"
@@ -94,6 +95,61 @@ func (c *Core) handleEnroll(ctx context.Context, fw *frameWriter, h protocol.Hel
 	// then Exit{0} — no op entry (enroll is not deduplicated; re-enrolling
 	// the same key is idempotent by design).
 	log.Printf("device %q enrolled from %s serial=%s", dev.Name, clientIP, dev.Serial)
+	if err := fw.write(protocol.TypeStdout, certPEM); err != nil {
+		return err
+	}
+	return writeExit(fw, nil, 0)
+}
+
+// handleRenew re-signs an allowlisted device's CSR with the SAME serial
+// (spec §5.1.1/H5). The identity was already proven: the TLS chain passed
+// and authorized(meta) matched serial+SPKI; the CSR's pubkey must equal the
+// handshake-extracted SPKI or the renewal is rejected — a renew can never
+// register a new key.
+func (c *Core) handleRenew(fw *frameWriter, h protocol.Hello, meta ConnMeta) error {
+	if len(h.CSR) == 0 {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "invalid renewal request"})
+		return errors.New("invalid renewal request")
+	}
+	live, err := config.Load(c.dataDir)
+	if err != nil {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "cannot renew"})
+		return err
+	}
+	var serial, name string
+	for _, d := range live.Authorized {
+		if subtle.ConstantTimeCompare(d.TlsPub, meta.PeerPub) == 1 {
+			serial, name = d.Serial, d.Name
+			break
+		}
+	}
+	if serial == "" {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "device not authorized"})
+		log.Printf("renewal rejected from %s: not in allowlist", meta.ClientIP)
+		return errNotAuthorized
+	}
+	block, _ := pem.Decode(h.CSR)
+	if block == nil {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "cannot renew"})
+		return errors.New("invalid csr: not PEM")
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "cannot renew"})
+		return err
+	}
+	spki, err := x509.MarshalPKIXPublicKey(csr.PublicKey)
+	if err != nil || subtle.ConstantTimeCompare(spki, meta.PeerPub) != 1 {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "cannot renew"})
+		log.Printf("renewal rejected from %s: csr key does not match enrolled key", meta.ClientIP)
+		return errors.New("renewal key does not match enrolled key")
+	}
+	certPEM, err := pki.RenewClientCert(h.CSR, name, serial, c.dataDir)
+	if err != nil {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "cannot renew"})
+		return err
+	}
+	log.Printf("device %q certificate renewed from %s serial=%s", name, meta.ClientIP, serial)
 	if err := fw.write(protocol.TypeStdout, certPEM); err != nil {
 		return err
 	}
