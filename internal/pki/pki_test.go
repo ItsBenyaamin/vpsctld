@@ -61,8 +61,10 @@ func TestInitOutputContainsFingerprints(t *testing.T) {
 
 func TestInitEnrollFileCarriesBothPorts(t *testing.T) {
 	dir := t.TempDir()
-	Init(InitOptions{DataDir: dir, Host: "h", Port: 443, ListenPort: 8443,
-		Passphrase: "correct horse battery", EnrollOut: filepath.Join(dir, "client.enroll")})
+	if err := Init(InitOptions{DataDir: dir, Host: "h", Port: 443, ListenPort: 8443,
+		Passphrase: "correct horse battery", EnrollOut: filepath.Join(dir, "client.enroll")}); err != nil {
+		t.Fatal(err)
+	}
 	e, err := ReadEnrollFile(filepath.Join(dir, "client.enroll"))
 	if err != nil {
 		t.Fatal(err)
@@ -103,9 +105,11 @@ func TestInitRefusesOverwriteWithoutForce(t *testing.T) {
 
 func TestPassphraseNeverWrittenToDisk(t *testing.T) {
 	dir, pw := t.TempDir(), "correct horse battery staple"
-	Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: pw,
-		EnrollOut: filepath.Join(dir, "client.enroll")})
-	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+	if err := Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: pw,
+		EnrollOut: filepath.Join(dir, "client.enroll")}); err != nil {
+		t.Fatal(err)
+	}
+	_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			return nil
 		}
@@ -123,8 +127,10 @@ func TestPassphraseNeverWrittenToDisk(t *testing.T) {
 
 func TestSignCSRProducesVerifiableClientCert(t *testing.T) {
 	dir := t.TempDir()
-	Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: "correct horse battery",
-		EnrollOut: filepath.Join(dir, "client.enroll")})
+	if err := Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: "correct horse battery",
+		EnrollOut: filepath.Join(dir, "client.enroll")}); err != nil {
+		t.Fatal(err)
+	}
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	tmpl := x509.CertificateRequest{Subject: pkix.Name{CommonName: "laptop"}}
 	der, _ := x509.CreateCertificateRequest(rand.Reader, &tmpl, priv)
@@ -161,7 +167,9 @@ func TestSignCSRProducesVerifiableClientCert(t *testing.T) {
 
 func TestSignCSRRejectsNonEd25519(t *testing.T) {
 	dir := t.TempDir()
-	Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: "correct horse battery"})
+	if err := Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: "correct horse battery"}); err != nil {
+		t.Fatal(err)
+	}
 	// Build an RSA CSR — rejected.
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -177,11 +185,15 @@ func TestSignCSRRejectsNonEd25519(t *testing.T) {
 
 func TestEnrollFileVersionReject(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "e.json")
-	WriteEnrollFile(p, EnrollFile{Version: 99})
+	if err := WriteEnrollFile(p, EnrollFile{Version: 99}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := ReadEnrollFile(p); err == nil || !strings.Contains(err.Error(), "version") {
 		t.Fatalf("got %v", err)
 	}
-	WriteEnrollFile(p, EnrollFile{Version: 1, Host: "h"})
+	if err := WriteEnrollFile(p, EnrollFile{Version: 1, Host: "h"}); err != nil {
+		t.Fatal(err)
+	}
 	e, err := ReadEnrollFile(p)
 	if err != nil || e.Host != "h" {
 		t.Fatalf("%+v %v", e, err)
@@ -190,8 +202,10 @@ func TestEnrollFileVersionReject(t *testing.T) {
 
 func TestRenewRollsServerCertOnly(t *testing.T) {
 	dir := t.TempDir()
-	Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: "correct horse battery",
-		EnrollOut: filepath.Join(dir, "client.enroll")})
+	if err := Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: "correct horse battery",
+		EnrollOut: filepath.Join(dir, "client.enroll")}); err != nil {
+		t.Fatal(err)
+	}
 	before, _ := os.ReadFile(filepath.Join(dir, "keys", "server.crt"))
 	if err := Renew(dir); err != nil {
 		t.Fatal(err)

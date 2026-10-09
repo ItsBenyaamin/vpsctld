@@ -9,25 +9,34 @@ import (
 	"io"
 )
 
+// EncodeFrame returns the fully framed bytes ([1B type][4B BE length][payload])
+// with the same validation as WriteFrame — callers that must both record and
+// send a frame use it so the recorded bytes are exactly what went on the wire.
+func EncodeFrame(t Type, payload []byte) ([]byte, error) {
+	if !validTypes[t] {
+		return nil, fmt.Errorf("unknown frame type %#02x", byte(t))
+	}
+	if len(payload) > MaxPayload {
+		return nil, fmt.Errorf("payload too large: %d", len(payload))
+	}
+	if len(payload) > maxPayloadFor(t) {
+		return nil, fmt.Errorf("payload too large: %d > cap %d for type %#02x", len(payload), maxPayloadFor(t), byte(t))
+	}
+	out := make([]byte, 5+len(payload))
+	out[0] = byte(t)
+	binary.BigEndian.PutUint32(out[1:5], uint32(len(payload)))
+	copy(out[5:], payload)
+	return out, nil
+}
+
 // WriteFrame frames payload as [1B type][4B BE length][payload] and writes it.
 // Both the absolute MaxPayload ceiling and the per-type cap are enforced.
 func WriteFrame(w io.Writer, t Type, payload []byte) error {
-	if !validTypes[t] {
-		return fmt.Errorf("unknown frame type %#02x", byte(t))
-	}
-	if len(payload) > MaxPayload {
-		return fmt.Errorf("payload too large: %d", len(payload))
-	}
-	if len(payload) > maxPayloadFor(t) {
-		return fmt.Errorf("payload too large: %d > cap %d for type %#02x", len(payload), maxPayloadFor(t), byte(t))
-	}
-	var hdr [5]byte
-	hdr[0] = byte(t)
-	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
-	if _, err := w.Write(hdr[:]); err != nil {
+	b, err := EncodeFrame(t, payload)
+	if err != nil {
 		return err
 	}
-	_, err := w.Write(payload)
+	_, err = w.Write(b)
 	return err
 }
 

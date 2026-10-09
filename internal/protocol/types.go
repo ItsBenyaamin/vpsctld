@@ -28,9 +28,9 @@ const (
 const MaxPayload = 1 << 20
 
 const (
-	controlCap    = 4 << 10       // control frames (JSON) ≤ 4 KiB
-	stdioCap      = 32 << 10      // Stdin/Stdout ≤ 32 KiB
-	fileChunkCap  = 64<<10 + 8    // FileChunk ≤ 64 KiB + 8B offset prefix
+	controlCap   = 4 << 10    // control frames (JSON) ≤ 4 KiB
+	stdioCap     = 32 << 10   // Stdin/Stdout ≤ 32 KiB
+	fileChunkCap = 64<<10 + 8 // FileChunk ≤ 64 KiB + 8B offset prefix
 )
 
 var validTypes = map[Type]bool{
@@ -60,14 +60,14 @@ type Hello struct {
 	Cols       int    `json:"cols,omitempty"`
 	Rows       int    `json:"rows,omitempty"`
 	Cmd        string `json:"cmd,omitempty"`
-	Name       string `json:"name,omitempty"`       // put/get target path
-	Size       int64  `json:"size,omitempty"`       // put size
-	Offset     int64  `json:"offset,omitempty"`     // transfer resume offset
-	SHA256     string `json:"sha256,omitempty"`     // whole-file hash
-	CSR        []byte `json:"csr,omitempty"`        // enroll: PEM CSR
-	NoisePub   []byte `json:"noise_pub,omitempty"`  // enroll: client Noise static pub
+	Name       string `json:"name,omitempty"`        // put/get target path
+	Size       int64  `json:"size,omitempty"`        // put size
+	Offset     int64  `json:"offset,omitempty"`      // transfer resume offset
+	SHA256     string `json:"sha256,omitempty"`      // whole-file hash
+	CSR        []byte `json:"csr,omitempty"`         // enroll: PEM CSR
+	NoisePub   []byte `json:"noise_pub,omitempty"`   // enroll: client Noise static pub
 	DeviceName string `json:"device_name,omitempty"` // enroll: device name
-	OfferID    string `json:"offer_id,omitempty"`   // http multi-batch put binding (M9)
+	OfferID    string `json:"offer_id,omitempty"`    // http multi-batch put binding (M9)
 }
 
 // Resize requests a PTY window size change.

@@ -1,0 +1,325 @@
+// Package server implements the vpsctld session core: transport-agnostic
+// challenge authentication, allowlist checks, single-session admission, at-
+// most-once operation dedup, and the session handlers (spec §5.5–§5.10).
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"vpscontroller/internal/auth"
+	"vpscontroller/internal/config"
+	"vpscontroller/internal/protocol"
+)
+
+// ConnMeta is what the listener proved or knows before ServeConn runs.
+// TLS listeners set NeedsChallenge + PeerSerial + PeerPub (SPKI from the
+// verified chain); noise listeners (http/udp) prove the HMAC themselves and
+// set PassphraseOK (+ the handshake-extracted NoisePeer static).
+type ConnMeta struct {
+	NeedsChallenge bool
+	PassphraseOK   bool
+	PeerSerial     string
+	PeerPub        []byte
+	NoisePeer      [32]byte
+	HasNoisePeer   bool
+	HTTPCaller     bool // http one-shot: session-kind matrix forbids shell
+}
+
+var (
+	errAuthFailed    = errors.New("authentication failed")
+	errNotAuthorized = errors.New("device not authorized")
+	errBusy          = errors.New("server busy — another session is active")
+	errEnrollClosed  = errors.New("enrollment closed")
+	errStale         = errors.New("stale request")
+	errShellHTTP     = errors.New("shell not allowed")
+)
+
+// freshnessWindow is the allowed |now − ts| skew (spec §5.6, §7).
+const freshnessWindow = 60
+
+// Core serves connections. All ephemeral state (throttle counters, op cache,
+// the single session slot) is bounded, in-memory, and lost on restart
+// (spec §5.10).
+type Core struct {
+	cfg      *config.Server // settings snapshot; allowlist reads always re-load
+	verifier []byte         // pre-derived 32B Argon2id key — no KDF per conn
+	dataDir  string
+	ops      *opCache
+	slots    chan struct{}
+	throttle *auth.Throttle
+	budget   *auth.Budget
+	cfgMu    sync.Mutex // guards cfg.Authorized write-through
+}
+
+// NewCore builds the daemon core. verifier is the pre-derived 32-byte
+// Argon2id output (config.LoadVerifier / auth.KDF in tests).
+func NewCore(cfg *config.Server, verifier []byte, dataDir string) *Core {
+	max := cfg.MaxSessions
+	if max <= 0 {
+		max = 1
+	}
+	return &Core{
+		cfg:      cfg,
+		verifier: verifier,
+		dataDir:  dataDir,
+		ops:      newOpCache(),
+		slots:    make(chan struct{}, max),
+		throttle: auth.NewThrottle(5, time.Minute),
+		budget:   auth.NewBudget(30, time.Minute),
+	}
+}
+
+// Allow is the non-blocking accept-time pre-check: per-IP throttle plus a
+// free session slot (plan Task 9).
+func (c *Core) Allow(ip string) bool {
+	if !c.throttle.Allow(ip) {
+		return false
+	}
+	return len(c.slots) < cap(c.slots)
+}
+
+// ServeConn runs the full frame protocol on rw (plan Task 9 order):
+// deadline → challenge → Hello(+ts) → enroll | identity gate → session
+// matrix → slot → Ack+dedup → dispatch. rw is always closed on return.
+func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMeta) error {
+	defer rw.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	fw := newFrameWriter(rw)
+	defer fw.stopIdle()
+
+	// 1. bounded handshake window
+	setDeadline(rw, time.Now().Add(time.Duration(c.cfg.HandshakeSec)*time.Second))
+
+	// 2. transport auth proof
+	if meta.NeedsChallenge {
+		nonce := make([]byte, 32)
+		if _, err := rand.Read(nonce); err != nil {
+			return err
+		}
+		if err := fw.write(protocol.TypeChallenge, nonce); err != nil {
+			return err
+		}
+		typ, resp, err := protocol.ReadFrame(rw)
+		fw.touch()
+		if err != nil || typ != protocol.TypeResponse || !auth.Verify(c.verifier, nonce, resp) {
+			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
+			return errAuthFailed
+		}
+	} else if !meta.PassphraseOK {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
+		return errAuthFailed
+	}
+
+	// 3. Hello: ≤4 KiB strict JSON, op_id validated in protocol.ReadJSON,
+	// freshness required
+	var h protocol.Hello
+	if err := protocol.ReadJSON(rw, protocol.TypeHello, &h); err != nil {
+		return err
+	}
+	fw.touch()
+	if deltaSec(time.Now().Unix(), h.Ts) > freshnessWindow {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "stale request"})
+		return errStale
+	}
+
+	// handshake done: clear the deadline, arm the idle watchdog
+	setDeadline(rw, time.Time{})
+	fw.armIdle(rw, time.Duration(c.cfg.IdleSec)*time.Second)
+
+	// 4. enroll path: passphrase-proven only; bypasses both the identity
+	// gate (bootstrap: no cert exists yet) and the session slot (bounded:
+	// one CSR, one response — spec §5.3, §5.10)
+	if h.Session == "enroll" {
+		return c.handleEnroll(ctx, fw, h)
+	}
+
+	// 5. identity gate — allowlist re-read from disk on every connection
+	// (C1 SPKI pin for TLS, M3 handshake-static for noise — spec §5.10)
+	if !c.authorized(meta) {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "device not authorized"})
+		return errNotAuthorized
+	}
+
+	// 6. session-kind matrix
+	switch h.Session {
+	case "shell":
+		if meta.HTTPCaller {
+			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "shell not allowed"})
+			return errShellHTTP
+		}
+	case "run":
+	default:
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "unknown session"})
+		return fmt.Errorf("unknown session %q", h.Session)
+	}
+
+	// 7. single session slot (enroll already bypassed above): taken →
+	// exact busy string, close, no failover (spec §5.10, §7)
+	release, ok := c.acquireSlot()
+	if !ok {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "server busy — another session is active"})
+		return errBusy
+	}
+	defer release()
+
+	// 8. Ack + at-most-once dedup (spec §5.9): first sight owns execution;
+	// duplicates wait for completion and replay the recorded frames
+	entry, isNew := c.ops.lookupOrReserve(h.OpID)
+	if err := fw.json(protocol.TypeAck, protocol.Ack{OpID: h.OpID}); err != nil {
+		return err
+	}
+	if !isNew {
+		if h.Session == "shell" {
+			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "duplicate session id"})
+			return errors.New("duplicate session id")
+		}
+		select {
+		case <-entry.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		fw.touch()
+		if entry.isUncacheable() {
+			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "connection lost — command was executed"})
+			return errors.New("connection lost — command was executed")
+		}
+		return entry.replayTo(rw)
+	}
+	defer entry.finish()
+
+	// 9. dispatch — handlers always write exactly one TypeExit
+	switch h.Session {
+	case "shell":
+		return c.shell(ctx, fw, rw, entry, h)
+	case "run":
+		return c.run(ctx, fw, entry, h)
+	}
+	return errors.New("unreachable")
+}
+
+// authorized re-reads config.json (fresh — never a cached snapshot) and
+// applies the identity rules: a TLS peer must match its SPKI pin; a noise
+// peer must match the handshake-extracted static; a peer with no identity at
+// all is never admitted (the application-level cert gate behind
+// VerifyIfGiven, invariant 1).
+func (c *Core) authorized(meta ConnMeta) bool {
+	live, err := config.Load(c.dataDir)
+	if err != nil {
+		return false // fail closed
+	}
+	switch {
+	case meta.PeerSerial != "":
+		return live.IsAuthorized(meta.PeerSerial, meta.PeerPub)
+	case meta.HasNoisePeer:
+		return live.HasNoisePeer(meta.NoisePeer)
+	default:
+		return false
+	}
+}
+
+func (c *Core) acquireSlot() (func(), bool) {
+	select {
+	case c.slots <- struct{}{}:
+		return func() { <-c.slots }, true
+	default:
+		return nil, false
+	}
+}
+
+// setDeadline is a no-op for streams without deadlines (spec §7 defines the
+// handshake/idle windows in terms of them).
+func setDeadline(rw any, t time.Time) {
+	if d, ok := rw.(interface{ SetDeadline(time.Time) error }); ok {
+		_ = d.SetDeadline(t)
+	}
+}
+
+func deltaSec(a, b int64) int64 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
+// frameWriter serializes frame writes and drives the idle watchdog: any
+// write (or explicit touch after a read) resets the close-on-idle timer.
+type frameWriter struct {
+	w io.Writer
+
+	mu     sync.Mutex
+	timer  *time.Timer
+	idle   time.Duration
+	tmu    sync.Mutex
+	closer io.Closer
+}
+
+func newFrameWriter(w io.Writer) *frameWriter { return &frameWriter{w: w} }
+
+func (f *frameWriter) write(t protocol.Type, payload []byte) error {
+	b, err := protocol.EncodeFrame(t, payload)
+	if err != nil {
+		return err
+	}
+	return f.raw(b)
+}
+
+func (f *frameWriter) json(t protocol.Type, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return f.write(t, b)
+}
+
+// raw writes pre-encoded framed bytes (record-once/send-once semantics).
+func (f *frameWriter) raw(b []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := f.w.Write(b); err != nil {
+		return err
+	}
+	f.touchLocked()
+	return nil
+}
+
+// armIdle closes the connection after idle of no activity (spec §5.10:
+// 10-min idle timeout).
+func (f *frameWriter) armIdle(closer io.Closer, idle time.Duration) {
+	f.tmu.Lock()
+	defer f.tmu.Unlock()
+	f.closer = closer
+	f.idle = idle
+	f.timer = time.AfterFunc(idle, func() { _ = closer.Close() })
+}
+
+// touch resets the idle timer; lock-free so a blocked write can never stall
+// a reader that is only marking activity.
+func (f *frameWriter) touch() {
+	f.tmu.Lock()
+	defer f.tmu.Unlock()
+	f.touchLocked()
+}
+
+func (f *frameWriter) touchLocked() {
+	if f.timer != nil {
+		f.timer.Reset(f.idle)
+	}
+}
+
+func (f *frameWriter) stopIdle() {
+	f.tmu.Lock()
+	defer f.tmu.Unlock()
+	if f.timer != nil {
+		f.timer.Stop()
+		f.timer = nil
+	}
+}
