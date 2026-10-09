@@ -1,0 +1,67 @@
+package client
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+
+	"vpscontroller/internal/auth"
+	"vpscontroller/internal/protocol"
+)
+
+// ErrServerBusy is terminal: no failover (spec §6.3) — the session slot is
+// server-wide, so another server cannot help.
+var ErrServerBusy = errors.New("server busy — another session is active")
+
+// doChallenge performs the challenge/response frame pair on a fresh
+// connection: read Challenge(32-byte nonce), answer HMAC(verifier, nonce).
+// A rejected response (TypeError) surfaces as the stable auth message.
+func doChallenge(rw io.Reader, w *protocol.FrameWriter, verifier []byte) error {
+	typ, nonce, err := protocol.ReadFrame(rw)
+	if err != nil {
+		return errors.New("authentication rejected by server")
+	}
+	if typ == protocol.TypeError {
+		return mapWireError(nonce)
+	}
+	if typ != protocol.TypeChallenge || len(nonce) != 32 {
+		return errors.New("authentication rejected by server")
+	}
+	if err := w.Write(protocol.TypeResponse, auth.Response(verifier, nonce)); err != nil {
+		return err
+	}
+	return nil
+}
+
+// mapWireError converts the server's stable error payload (spec §7) into the
+// client's long-form message, or the verbatim server string when unknown.
+func mapWireError(payload []byte) error {
+	var e protocol.ErrorMsg
+	if json.Unmarshal(payload, &e) != nil || e.Msg == "" {
+		return errors.New("server error")
+	}
+	switch e.Msg {
+	case "device not authorized":
+		return errors.New("device not authorized — re-enroll with vpsctl setup")
+	case "authentication failed":
+		return errors.New("authentication rejected by server")
+	case "server busy — another session is active":
+		return ErrServerBusy
+	case "enrollment closed":
+		return errors.New("enrollment closed")
+	default:
+		return errors.New(e.Msg)
+	}
+}
+
+// freshOpID returns the idempotency key required in every Hello: 16 random
+// bytes, hex-encoded (spec §5.9).
+func freshOpID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}

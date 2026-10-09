@@ -190,14 +190,14 @@ func Init(o InitOptions) error {
 			return err
 		}
 		return WriteEnrollFile(enrollOut, EnrollFile{
-			Version:         1,
-			Host:            o.Host,
-			Port:            o.Port,
-			UDPPort:         o.UDPPort,
-			Protocol:        o.DefaultProtocol,
-			ServerNoisePub:  noisePriv.PublicKey().Bytes(),
-			ServerVerifyCA:  pemEncode(caCert),
-			Salt:            salt,
+			Version:        1,
+			Host:           o.Host,
+			Port:           o.Port,
+			UDPPort:        o.UDPPort,
+			Protocol:       o.DefaultProtocol,
+			ServerNoisePub: noisePriv.PublicKey().Bytes(),
+			ServerVerifyCA: pemEncode(caCert),
+			Salt:           salt,
 		})
 	})
 	if err != nil {

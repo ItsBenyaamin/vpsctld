@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	caValidity  = 5 * 365 * 24 * time.Hour // CA: 5 years
-	certValidity = 365 * 24 * time.Hour    // issued certs: 1 year
+	caValidity   = 5 * 365 * 24 * time.Hour // CA: 5 years
+	certValidity = 365 * 24 * time.Hour     // issued certs: 1 year
 )
 
 func writeFile0600(path string, data []byte) error {

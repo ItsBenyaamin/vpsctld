@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"vpscontroller/internal/auth"
@@ -56,6 +57,15 @@ type Core struct {
 	throttle *auth.Throttle
 	budget   *auth.Budget
 	cfgMu    sync.Mutex // guards cfg.Authorized write-through
+
+	// Mux gates (Task 10, spec §5.5): concurrent-connection caps, the
+	// handshake-window semaphore, and its observed peak (test-visible).
+	connMu sync.Mutex
+	conns  map[string]int
+	total  int
+	hsSem  chan struct{}
+	hsAct  atomic.Int64
+	hsPeak atomic.Int64
 }
 
 // NewCore builds the daemon core. verifier is the pre-derived 32-byte
@@ -73,6 +83,8 @@ func NewCore(cfg *config.Server, verifier []byte, dataDir string) *Core {
 		slots:    make(chan struct{}, max),
 		throttle: auth.NewThrottle(5, time.Minute),
 		budget:   auth.NewBudget(30, time.Minute),
+		conns:    make(map[string]int),
+		hsSem:    make(chan struct{}, maxHandshakes),
 	}
 }
 

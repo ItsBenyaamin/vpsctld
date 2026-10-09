@@ -1,0 +1,378 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/binary"
+	"fmt"
+	"log"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// BranchHandler is the hook shape for the non-raw TCP protocols behind the
+// same TLS endpoint (spec §5.5): WebSocket (Task 11), gRPC (Task 12), HTTP
+// one-shot (Task 13). Each task registers its branch with setBranch* in
+// init(); a nil branch means the mux closes matching connections
+// immediately. Handlers receive the connection plus a bufio.Reader that
+// already holds peeked classification bytes, and must manage their own
+// deadlines (the handshake-window deadline is still armed on conn).
+type BranchHandler func(c *Core, ctx context.Context, conn net.Conn, br *bufio.Reader) error
+
+// Branches are written once in production (init) but tests swap them while
+// connections are in flight — an RWMutex keeps the race detector happy.
+var (
+	branchMu   sync.RWMutex
+	branchWS   BranchHandler
+	branchGRPC BranchHandler
+	branchHTTP BranchHandler
+)
+
+func setBranchWS(h BranchHandler) {
+	branchMu.Lock()
+	branchWS = h
+	branchMu.Unlock()
+}
+
+func setBranchGRPC(h BranchHandler) {
+	branchMu.Lock()
+	branchGRPC = h
+	branchMu.Unlock()
+}
+
+func setBranchHTTP(h BranchHandler) {
+	branchMu.Lock()
+	branchHTTP = h
+	branchMu.Unlock()
+}
+
+func getBranchWS() BranchHandler {
+	branchMu.RLock()
+	defer branchMu.RUnlock()
+	return branchWS
+}
+
+func getBranchGRPC() BranchHandler {
+	branchMu.RLock()
+	defer branchMu.RUnlock()
+	return branchGRPC
+}
+
+func getBranchHTTP() BranchHandler {
+	branchMu.RLock()
+	defer branchMu.RUnlock()
+	return branchHTTP
+}
+
+const (
+	// H1/H4: caps on concurrently held connections (spec §5.10) — excess is
+	// closed immediately, before any crypto.
+	maxConnsGlobal = 128
+	maxConnsPerIP  = 4
+
+	// maxHandshakes bounds how many connections may be inside the
+	// classification/handshake window at once (spec §5.10): the 17th
+	// connection waits, then is dropped — it is limited, never wedged.
+	maxHandshakes = 16
+
+	// branchMagic is the raw-branch classifier written by the client
+	// immediately after the handshake (M5): the mux never guesses from the
+	// first byte whether to run TLS — a pre-classification probe sees only
+	// 0x16 or this magic, nothing else is answered.
+	branchMagic = "VPSCT\x01"
+)
+
+// ListenMux runs the single TCP listener that carries all four TCP
+// protocols (spec §5.5) and returns it. port 0 is supported (tests).
+func (c *Core) ListenMux(ctx context.Context, dataDir, bind string, port int) (net.Listener, error) {
+	tlsCfg, err := tlsServerConfig(dataDir, false)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(bind, strconv.Itoa(port)))
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return // listener closed
+			}
+			go c.handleConn(ctx, conn, tlsCfg)
+		}
+	}()
+	return ln, nil
+}
+
+func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config) {
+	defer conn.Close()
+
+	// 1/2: concurrent caps (H1/H4) — the cheapest checks first.
+	host, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
+	if !c.enterConn(host) {
+		return
+	}
+	defer c.leaveConn(host)
+
+	// 3: per-IP throttle (handshake failures burn attempts) plus the global
+	// auth budget (spec §5.10).
+	if !c.throttle.Allow(host) {
+		return
+	}
+	if !c.budget.Allow() {
+		return
+	}
+
+	// 4: handshake-window semaphore — bounded wait, then drop.
+	handshakeWindow := time.Duration(c.cfg.HandshakeSec) * time.Second
+	if handshakeWindow <= 0 {
+		handshakeWindow = 5 * time.Second
+	}
+	release, ok := c.acquireHandshake()
+	if !ok {
+		return
+	}
+	defer release()
+	// The slot covers classification + TLS handshake only, so slow session
+	// work can never starve new connections' admission.
+
+	// bounded I/O through classification and handshake
+	_ = conn.SetDeadline(time.Now().Add(handshakeWindow))
+
+	br := bufio.NewReader(conn)
+	remote := probePROXY(br, conn) // loopback nginx only — never forwarded headers
+
+	first, err := br.Peek(1)
+	if err != nil {
+		return
+	}
+	bc := &bufConn{Conn: conn, r: br}
+
+	switch {
+	case first[0] == 0x16: // TLS handshake record (spec §5.5)
+		tlsConn := tls.Server(bc, tlsCfg)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			c.throttle.Fail(remote)
+			log.Printf("authentication failed from %s: %v", remote, err)
+			return
+		}
+		release() // window free before the session runs
+		c.classifyTLS(ctx, tlsConn)
+	case isHTTPMethod(first[0]):
+		release()
+		h := getBranchHTTP()
+		if h == nil {
+			return
+		}
+		_ = h(c, ctx, bc, br)
+	default:
+		// Unknown byte: closed, never attempted as TLS (M5). Distinguishing
+		// "garbage" from "valid ClientHello" is observable at the TLS layer
+		// anyway — the non-guessing rule buys enumeration resistance only.
+		return
+	}
+}
+
+// classifyTLS routes a completed TLS connection by what follows the
+// handshake: the raw-branch magic → frame protocol, HTTP/2 preface → gRPC,
+// GET/other HTTP verbs → ws/http branches, anything else → closed.
+//
+// Classification reads the DECRYPTED stream: post-handshake bytes are TLS
+// application data, so peeking the raw socket would only ever see record
+// headers. raw wraps the decrypted view so every buffered byte classification
+// pulled in stays readable by the branch or ServeConn. The magic check runs
+// first: it needs exactly len(branchMagic) bytes (one client write), so a raw
+// client waiting for the Challenge is never stalled in a wider peek — a fill
+// that blocks to the deadline would poison the reader.
+func (c *Core) classifyTLS(ctx context.Context, tlsConn *tls.Conn) {
+	tbr := bufio.NewReader(tlsConn)
+	raw := &bufConn{Conn: tlsConn, r: tbr}
+	if bytes.HasPrefix(peekOr(tbr, len(branchMagic)), []byte(branchMagic)) {
+		if _, err := tbr.Discard(len(branchMagic)); err != nil {
+			return
+		}
+		state := tlsConn.ConnectionState()
+		meta := ConnMeta{NeedsChallenge: true}
+		if len(state.PeerCertificates) > 0 {
+			cert := state.PeerCertificates[0]
+			meta.PeerSerial = fmt.Sprintf("%032x", cert.SerialNumber)
+			if spki, err := x509.MarshalPKIXPublicKey(cert.PublicKey); err == nil {
+				meta.PeerPub = spki
+			}
+		}
+		// No certificate: the bootstrap enroll path still proceeds (the
+		// passphrase challenge gates it in ServeConn); a certless non-enroll
+		// session dies at the identity gate before any handler runs.
+		_ = c.ServeConn(ctx, raw, meta)
+		return
+	}
+	if p, err := tbr.Peek(14); err == nil && bytes.Equal(p, []byte("PRI * HTTP/2.0")) {
+		h := getBranchGRPC()
+		if h == nil {
+			return
+		}
+		_ = h(c, ctx, raw, tbr)
+		return
+	}
+	first, err := tbr.Peek(1)
+	if err != nil {
+		return
+	}
+	switch {
+	case first[0] == 'G': // GET → WebSocket upgrade branch (spec §4.7)
+		h := getBranchWS()
+		if h == nil {
+			return
+		}
+		_ = h(c, ctx, raw, tbr)
+	case isHTTPMethod(first[0]): // POST/HEAD/… → HTTP one-shot branch
+		h := getBranchHTTP()
+		if h == nil {
+			return
+		}
+		_ = h(c, ctx, raw, tbr)
+	default:
+		// nothing else is a valid post-handshake prefix — close
+	}
+}
+
+func peekOr(br *bufio.Reader, n int) []byte {
+	p, _ := br.Peek(n)
+	return p
+}
+
+func isHTTPMethod(b byte) bool {
+	switch b {
+	case 'P', 'G', 'H', 'D', 'O', 'C', 'T': // POST PUT GET HEAD DELETE OPTIONS CONNECT TRACE
+		return true
+	}
+	return false
+}
+
+// bufConn continues reading from a bufio.Reader that already holds peeked
+// bytes (spec §5.5 mux classification).
+type bufConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+
+func (c *Core) enterConn(host string) bool {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	if c.total >= maxConnsGlobal || c.conns[host] >= maxConnsPerIP {
+		return false
+	}
+	c.total++
+	c.conns[host]++
+	return true
+}
+
+func (c *Core) leaveConn(host string) {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	c.total--
+	if n := c.conns[host]; n <= 1 {
+		delete(c.conns, host)
+	} else {
+		c.conns[host] = n - 1
+	}
+}
+
+func (c *Core) acquireHandshake() (func(), bool) {
+	select {
+	case c.hsSem <- struct{}{}:
+		n := c.hsAct.Add(1)
+		for {
+			peak := c.hsPeak.Load()
+			if n <= peak || c.hsPeak.CompareAndSwap(peak, n) {
+				break
+			}
+		}
+		// Idempotent: handleConn frees the slot before the session runs AND
+		// on every exit path via defer — a second receive would wedge the
+		// goroutine and steal another connection's slot.
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				<-c.hsSem
+				c.hsAct.Add(-1)
+			})
+		}, true
+	default:
+		return nil, false
+	}
+}
+
+// proxyV2Sig is the 12-byte PROXY protocol v2 signature.
+var proxyV2Sig = []byte("\r\n\r\n\x00\r\nQUIT\n")
+
+// probePROXY consumes a PROXY protocol v2 header when — and only when — it
+// arrives from loopback (nginx on the same host, spec §5.5). The socket
+// address is authoritative everywhere else; forwarded headers on the public
+// socket are never trusted.
+func probePROXY(br *bufio.Reader, conn net.Conn) string {
+	socketHost := func() string {
+		host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
+		if err != nil {
+			return conn.RemoteAddr().String()
+		}
+		return host
+	}
+	if !isLoopback(socketHost()) {
+		return socketHost()
+	}
+	// Only a PROXY v2 header can begin with \r — a TLS/HTTP/garbage client
+	// that sends fewer than 12 bytes is never held waiting for more.
+	if first, err := br.Peek(1); err != nil || first[0] != '\r' {
+		return socketHost()
+	}
+	if sig, err := br.Peek(len(proxyV2Sig)); err != nil || !bytes.Equal(sig, proxyV2Sig) {
+		return socketHost()
+	}
+	head, err := br.Peek(16) // sig(12) + ver/cmd + fam/proto + addr length
+	if err != nil {
+		return socketHost()
+	}
+	if head[12]>>4 != 2 { // not version 2
+		return socketHost()
+	}
+	total := 16 + int(binary.BigEndian.Uint16(head[14:16]))
+	full, err := br.Peek(total)
+	if err != nil {
+		return socketHost()
+	}
+	if _, err := br.Discard(total); err != nil {
+		return socketHost()
+	}
+	if full[12]&0x0F != 1 { // LOCAL or unknown command → socket address
+		return socketHost()
+	}
+	switch {
+	case full[13]>>4 == 2 && total >= 16+12: // TCP/IPv4: src(4) dst(4) ports(4)
+		return net.IP(full[16:20]).String()
+	case full[13]>>4 == 3 && total >= 16+36: // TCP/IPv6: src(16) dst(16) ports(4)
+		return net.IP(full[16:32]).String()
+	}
+	return socketHost()
+}
+
+func isLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// handshakePeak reports the observed max concurrent handshake-window
+// occupants — a test-visible H4 counter.
+func (c *Core) handshakePeak() int64 { return c.hsPeak.Load() }
