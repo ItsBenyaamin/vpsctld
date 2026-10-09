@@ -1,0 +1,89 @@
+package auth
+
+import (
+	"bytes"
+	"testing"
+	"time"
+)
+
+func TestKDFDeterministicAndDistinct(t *testing.T) {
+	salt := []byte("0123456789abcdef0123456789abcdef")
+	a, b := KDF("pass-one", salt), KDF("pass-one", salt)
+	if !bytes.Equal(a, b) {
+		t.Fatal("KDF not deterministic")
+	}
+	if bytes.Equal(a, KDF("pass-two", salt)) {
+		t.Fatal("KDF collision across passwords")
+	}
+	if len(a) != 32 {
+		t.Fatalf("len %d", len(a))
+	}
+}
+
+func TestChallengeVerify(t *testing.T) {
+	key := KDF("secret", []byte("salt"))
+	nonce := bytes.Repeat([]byte{7}, 32)
+	resp := Response(key, nonce)
+	if !Verify(key, nonce, resp) {
+		t.Fatal("valid response rejected")
+	}
+	if Verify(key, nonce, make([]byte, 32)) {
+		t.Fatal("bogus response accepted")
+	}
+	if Verify(key, nonce, resp[:16]) {
+		t.Fatal("short response accepted")
+	}
+	other := KDF("secret2", []byte("salt"))
+	if Verify(other, nonce, resp) {
+		t.Fatal("wrong key accepted")
+	}
+}
+
+func TestThrottle(t *testing.T) {
+	th := NewThrottle(2, time.Minute)
+	ip := "1.2.3.4"
+	if !th.Allow(ip) {
+		t.Fatal("fresh ip blocked")
+	}
+	th.Fail(ip)
+	th.Fail(ip)
+	if th.Allow(ip) {
+		t.Fatal("ip not blocked after max fails")
+	}
+	if !th.Allow("5.6.7.8") {
+		t.Fatal("other ip affected")
+	}
+	th.Succeed(ip)
+	if !th.Allow(ip) {
+		t.Fatal("not reset after success")
+	}
+}
+
+func TestThrottleWindowExpiry(t *testing.T) {
+	th := NewThrottle(1, 20*time.Millisecond)
+	th.Fail("1.2.3.4")
+	if th.Allow("1.2.3.4") {
+		t.Fatal("should be blocked")
+	}
+	time.Sleep(40 * time.Millisecond)
+	if !th.Allow("1.2.3.4") {
+		t.Fatal("window did not expire")
+	}
+}
+
+func TestGlobalBudget(t *testing.T) {
+	b := NewBudget(3, time.Minute)
+	b.Fail()
+	b.Fail()
+	if !b.Allow() {
+		t.Fatal("under budget but blocked")
+	}
+	b.Fail() // reaches max → blocked with backoff
+	if b.Allow() {
+		t.Fatal("over budget but allowed")
+	}
+	b.Succeed()
+	if !b.Allow() {
+		t.Fatal("success did not clear backoff")
+	}
+}
