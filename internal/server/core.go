@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/flynn/noise"
 
 	"vpscontroller/internal/auth"
 	"vpscontroller/internal/config"
@@ -66,6 +69,13 @@ type Core struct {
 	hsSem  chan struct{}
 	hsAct  atomic.Int64
 	hsPeak atomic.Int64
+
+	// http/udp (Tasks 13–14): handshake seen-cache (spec §5.9) and the
+	// lazily loaded server Noise static (keys/noise.key).
+	seen      *seenCache
+	noiseOnce sync.Once
+	noisePriv *noise.DHKey
+	noiseErr  error
 }
 
 // NewCore builds the daemon core. verifier is the pre-derived 32-byte
@@ -85,6 +95,7 @@ func NewCore(cfg *config.Server, verifier []byte, dataDir string) *Core {
 		budget:   auth.NewBudget(30, time.Minute),
 		conns:    make(map[string]int),
 		hsSem:    make(chan struct{}, maxHandshakes),
+		seen:     newSeenCache(1024, 2*time.Minute),
 	}
 }
 
@@ -138,14 +149,25 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 		return err
 	}
 	fw.touch()
-	if deltaSec(time.Now().Unix(), h.Ts) > freshnessWindow {
-		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "stale request"})
-		return errStale
-	}
 
 	// handshake done: clear the deadline, arm the idle watchdog
 	setDeadline(rw, time.Time{})
 	fw.armIdle(rw, time.Duration(c.cfg.IdleSec)*time.Second)
+
+	return c.serveAfterHello(ctx, fw, rw, meta, h, nil)
+}
+
+// serveAfterHello is everything ServeConn does after the Hello frame —
+// freshness, enroll, identity gate, session matrix, the single slot, Ack +
+// dedup, dispatch — reached by every transport. TLS passes msg1 = nil (the
+// challenge nonce binds the presentation); http/udp pass the presenting
+// request bytes so a byte-identical replay is rejected even with a fresh ts
+// (spec §5.9 layer 2).
+func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadWriteCloser, meta ConnMeta, h protocol.Hello, msg1 []byte) error {
+	if deltaSec(time.Now().Unix(), h.Ts) > freshnessWindow {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "stale request"})
+		return errStale
+	}
 
 	// 4. enroll path: passphrase-proven only; bypasses both the identity
 	// gate (bootstrap: no cert exists yet) and the session slot (bounded:
@@ -186,6 +208,10 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 	// 8. Ack + at-most-once dedup (spec §5.9): first sight owns execution;
 	// duplicates wait for completion and replay the recorded frames
 	entry, isNew := c.ops.lookupOrReserve(h.OpID)
+	if len(msg1) > 0 && !entry.setMsg1(sha256.Sum256(msg1)) {
+		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
+		return errAuthFailed
+	}
 	if err := fw.json(protocol.TypeAck, protocol.Ack{OpID: h.OpID}); err != nil {
 		return err
 	}

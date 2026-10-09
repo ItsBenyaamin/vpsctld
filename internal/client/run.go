@@ -40,28 +40,43 @@ func RunOnce(ctx context.Context, p vault.Profile, verifier []byte, cmd string, 
 	}); err != nil {
 		return 0, err
 	}
-	typ, payload, err := protocol.ReadFrame(rw)
+	if err := awaitAck(rw); err != nil {
+		return 0, err
+	}
+	// execution imminent — clear the deadline; the server enforces idle.
+	if conn, ok := rw.(net.Conn); ok {
+		_ = conn.SetDeadline(time.Time{})
+	}
+	return consumeRunFrames(rw, w)
+}
+
+// awaitAck reads the first frame after Hello: Ack → nil, Error → mapped
+// wire error, anything else → protocol violation (spec §5.7).
+func awaitAck(r io.Reader) error {
+	typ, payload, err := protocol.ReadFrame(r)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			return 0, err
+			return err
 		}
-		return 0, fmt.Errorf("waiting for server: %w", err)
+		return fmt.Errorf("waiting for server: %w", err)
 	}
 	switch typ {
 	case protocol.TypeAck:
-		// execution imminent — clear the deadline; the server enforces idle.
-		if conn, ok := rw.(net.Conn); ok {
-			_ = conn.SetDeadline(time.Time{})
-		}
+		return nil
 	case protocol.TypeError:
-		return 0, mapWireError(payload)
+		return mapWireError(payload)
 	default:
-		return 0, fmt.Errorf("expected ack from server, got frame type 0x%02x", typ)
+		return fmt.Errorf("expected ack from server, got frame type 0x%02x", typ)
 	}
+}
 
+// consumeRunFrames streams stdout to w until TypeExit (returns the remote
+// exit code) or a wire error — the shared run-session frame loop for every
+// transport.
+func consumeRunFrames(r io.Reader, w io.Writer) (int, error) {
 	filter := &oscFilter{}
 	for {
-		typ, payload, err := protocol.ReadFrame(rw)
+		typ, payload, err := protocol.ReadFrame(r)
 		if err != nil {
 			// Command was acknowledged but the connection died mid-execution:
 			// partial output + this distinct message, exit 5 (spec §7).
