@@ -27,7 +27,7 @@ func init() { setBranchGRPC((*Core).handleGRPC) }
 const grpcChunk = 16 << 10 // Write = Send ≤16 KiB (plan T12)
 
 func (c *Core) handleGRPC(ctx context.Context, conn net.Conn, br *bufio.Reader) error {
-	meta := ConnMeta{NeedsChallenge: true}
+	meta := ConnMeta{NeedsChallenge: true, ClientIP: hostOf(conn.RemoteAddr().String())}
 	if tc := tlsUnderlying(conn); tc != nil {
 		meta = connMetaFromTLS(tc)
 	}

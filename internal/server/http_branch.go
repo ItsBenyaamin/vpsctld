@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log"
 	"bufio"
 	"bytes"
 	"context"
@@ -86,6 +87,7 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 	so, peer, err := c.acceptOneShot(msg1)
 	if err != nil {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
+		log.Printf("authentication failed from %s", hostOf(r.RemoteAddr))
 		return
 	}
 	plaintext, err := so.OpenRequest(sealed)
@@ -96,6 +98,7 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 	h, err := parseHTTPPayload(so.Transcript(), plaintext, c.verifier)
 	if err != nil {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
+		log.Printf("authentication failed from %s", hostOf(r.RemoteAddr))
 		return
 	}
 
@@ -106,6 +109,7 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		HTTPCaller:   true,
 		HasNoisePeer: true,
 		NoisePeer:    peer,
+		ClientIP:     hostOf(r.RemoteAddr),
 	}
 	_ = c.serveAfterHello(ctx, fw, resp, meta, h, msg1)
 

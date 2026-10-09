@@ -26,7 +26,7 @@ func init() { setBranchWS((*Core).handleWS) }
 // handshake (spec §5.10): NeedsChallenge always, plus the serial + SPKI pin
 // extracted from the peer chain when one was presented.
 func connMetaFromTLS(tlsConn *tls.Conn) ConnMeta {
-	meta := ConnMeta{NeedsChallenge: true}
+	meta := ConnMeta{NeedsChallenge: true, ClientIP: hostOf(tlsConn.RemoteAddr().String())}
 	st := tlsConn.ConnectionState()
 	if len(st.PeerCertificates) > 0 {
 		cert := st.PeerCertificates[0]
@@ -100,7 +100,7 @@ func (c *Core) serveWS(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return false
 	}
-	meta := ConnMeta{NeedsChallenge: true}
+	meta := ConnMeta{NeedsChallenge: true, ClientIP: hostOf(conn.RemoteAddr().String())}
 	if tc := tlsUnderlying(conn); tc != nil {
 		meta = connMetaFromTLS(tc)
 	}

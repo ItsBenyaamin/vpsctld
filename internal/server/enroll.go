@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -17,7 +18,7 @@ import (
 // the passphrase challenge. The allowlist mutation is flock-guarded
 // read-modify-write, never from a snapshot, so it cannot resurrect a revoked
 // device (C3, spec §5.10).
-func (c *Core) handleEnroll(ctx context.Context, fw *frameWriter, h protocol.Hello) error {
+func (c *Core) handleEnroll(ctx context.Context, fw *frameWriter, h protocol.Hello, clientIP string) error {
 	_ = ctx
 	live, err := config.Load(c.dataDir)
 	if err != nil {
@@ -26,6 +27,7 @@ func (c *Core) handleEnroll(ctx context.Context, fw *frameWriter, h protocol.Hel
 	}
 	if live.EnrollmentClosed {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "enrollment closed"})
+		log.Printf("enrollment rejected (closed) from %s", clientIP)
 		return errEnrollClosed
 	}
 	if h.DeviceName == "" || len(h.CSR) == 0 || len(h.NoisePub) != 32 {
@@ -69,6 +71,7 @@ func (c *Core) handleEnroll(ctx context.Context, fw *frameWriter, h protocol.Hel
 		return s.AddDevice(dev)
 	}); err != nil {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: err.Error()})
+		log.Printf("enrollment rejected from %s: %v", clientIP, err)
 		return err
 	}
 
@@ -90,6 +93,7 @@ func (c *Core) handleEnroll(ctx context.Context, fw *frameWriter, h protocol.Hel
 	// One signed cert, one response: cert PEM as a single Stdout frame,
 	// then Exit{0} — no op entry (enroll is not deduplicated; re-enrolling
 	// the same key is idempotent by design).
+	log.Printf("device %q enrolled from %s serial=%s", dev.Name, clientIP, dev.Serial)
 	if err := fw.write(protocol.TypeStdout, certPEM); err != nil {
 		return err
 	}

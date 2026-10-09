@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,7 +35,17 @@ type ConnMeta struct {
 	PeerPub        []byte
 	NoisePeer      [32]byte
 	HasNoisePeer   bool
-	HTTPCaller     bool // http one-shot: session-kind matrix forbids shell
+	HTTPCaller     bool   // http one-shot: session-kind matrix forbids shell
+	ClientIP       string // source IP for auth-event logging (spec §8.7)
+}
+
+// hostOf extracts the host part of an "ip:port" string for auth logs.
+func hostOf(addr string) string {
+	h, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return h
 }
 
 var (
@@ -135,10 +147,12 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 		fw.touch()
 		if err != nil || typ != protocol.TypeResponse || !auth.Verify(c.verifier, nonce, resp) {
 			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
+			log.Printf("authentication failed from %s", meta.ClientIP)
 			return errAuthFailed
 		}
 	} else if !meta.PassphraseOK {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
+		log.Printf("authentication failed from %s", meta.ClientIP)
 		return errAuthFailed
 	}
 
@@ -173,13 +187,14 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 	// gate (bootstrap: no cert exists yet) and the session slot (bounded:
 	// one CSR, one response — spec §5.3, §5.10)
 	if h.Session == "enroll" {
-		return c.handleEnroll(ctx, fw, h)
+		return c.handleEnroll(ctx, fw, h, meta.ClientIP)
 	}
 
 	// 5. identity gate — allowlist re-read from disk on every connection
 	// (C1 SPKI pin for TLS, M3 handshake-static for noise — spec §5.10)
 	if !c.authorized(meta) {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "device not authorized"})
+		log.Printf("device not authorized from %s serial=%q", meta.ClientIP, meta.PeerSerial)
 		return errNotAuthorized
 	}
 
@@ -201,9 +216,11 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 	release, ok := c.acquireSlot()
 	if !ok {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "server busy — another session is active"})
+		log.Printf("session busy — rejected %s from %s", h.Session, meta.ClientIP)
 		return errBusy
 	}
 	defer release()
+	log.Printf("session %s ok from %s serial=%q", h.Session, meta.ClientIP, meta.PeerSerial)
 
 	// 8. Ack + at-most-once dedup (spec §5.9): first sight owns execution;
 	// duplicates wait for completion and replay the recorded frames

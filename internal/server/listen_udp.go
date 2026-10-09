@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log"
 	"context"
 	"net"
 	"sync"
@@ -181,6 +182,7 @@ func (c *Core) serveUDPSession(ctx context.Context, addr net.Addr, tbl *udpTable
 		if r.err != nil || r.typ != protocol.TypeResponse || !auth.Verify(c.verifier, hash, r.payload) {
 			fw := newFrameWriter(e.sess)
 			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
+			log.Printf("authentication failed from %s", hostOf(addr.String()))
 			c.throttle.Fail(addr.String())
 			return
 		}
@@ -191,6 +193,7 @@ func (c *Core) serveUDPSession(ctx context.Context, addr net.Addr, tbl *udpTable
 		PassphraseOK: true, // HMAC(verifier, handshakeHash) proven above
 		HasNoisePeer: true,
 		NoisePeer:    pub,
+		ClientIP:     hostOf(addr.String()),
 	})
 }
 
