@@ -1,0 +1,268 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"vpscontroller/internal/protocol"
+	"vpscontroller/internal/vault"
+)
+
+// RunInterruptedError: an Ack was received, then the connection failed —
+// the command was (or may have been) executed, so it is never retried
+// (spec §6.3/§7, exit 5).
+type RunInterruptedError struct {
+	cause error
+}
+
+func (e *RunInterruptedError) Error() string { return "connection lost (command was executed)" }
+
+// ExitCode is the CLI exit class for an interrupted run (spec §7).
+func (e *RunInterruptedError) ExitCode() int { return 5 }
+
+func (e *RunInterruptedError) Unwrap() error { return e.cause }
+
+// newInterrupted wraps the wire-level cause without changing the stable
+// message.
+func newInterrupted(cause error) *RunInterruptedError {
+	return &RunInterruptedError{cause: cause}
+}
+
+const (
+	// maxRunAttempts bounds retryRun: one full failover walk per attempt,
+	// Backoff between attempts (spec §6.3 ladder 1s→30s).
+	maxRunAttempts = 7
+	// maxShellAttempts caps shellLoop reconnects (spec §6.3: max 10).
+	maxShellAttempts = 10
+	// idleWindow: reconnect only while a keystroke landed in the last
+	// 10 minutes (spec §6.3) — a walk-away session stops authenticating.
+	idleWindow = 10 * time.Minute
+)
+
+// sleepFn is the retry/reconnect clock — tests inject a no-op instead of
+// real sleeping (plan T16: "clock injected").
+var sleepFn = time.Sleep
+
+// dialFn opens one stream connection for a protocol (spec §6.3 registry).
+type dialFn func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error)
+
+// protoDials maps every stream protocol to its dialer. Tests swap entries
+// to inject dead/live transports without sockets (plan T16); http is not
+// here — it is one-shot (no stream), handled by protoFns.
+var protoDials = map[string]dialFn{
+	"tcp":  Dial,
+	"ws":   func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) { return DialWS(ctx, p) },
+	"grpc": func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) { return DialGRPC(ctx, p) },
+	"udp":  DialUDP,
+}
+
+// runFn executes one full run over one protocol: acked reports whether a
+// TypeAck was received — retryRun only retries when it is false.
+type runFn func(ctx context.Context, p vault.Profile, verifier []byte, opID, cmd string, stdout io.Writer) (code int, acked bool, err error)
+
+// streamRunner adapts a stream dialer into a runFn: dial → challenge →
+// Hello{run} → Ack → stream stdout.
+func streamRunner(dial dialFn) runFn {
+	return func(ctx context.Context, p vault.Profile, verifier []byte, opID, cmd string, stdout io.Writer) (int, bool, error) {
+		conn, err := dial(ctx, p)
+		if err != nil {
+			return 0, false, err
+		}
+		defer func() { _ = conn.Close() }()
+		fw := protocol.NewFrameWriter(conn)
+		if err := doChallenge(conn, fw, verifier); err != nil {
+			return 0, false, err
+		}
+		if err := fw.JSON(protocol.TypeHello, protocol.Hello{
+			Session: "run", OpID: opID, Ts: time.Now().Unix(), Cmd: cmd,
+		}); err != nil {
+			return 0, false, err
+		}
+		if err := awaitAck(conn); err != nil {
+			return 0, false, err
+		}
+		code, err := consumeRunFrames(conn, stdout)
+		return code, true, err
+	}
+}
+
+// protoFns maps every protocol — including one-shot http — to its runner.
+// Tests swap entries to inject dead/live transports (plan T16).
+var protoFns = map[string]runFn{
+	"tcp":  streamRunner(protoDials["tcp"]),
+	"ws":   streamRunner(protoDials["ws"]),
+	"grpc": streamRunner(protoDials["grpc"]),
+	"udp":  streamRunner(protoDials["udp"]),
+	"http": func(ctx context.Context, p vault.Profile, verifier []byte, opID, cmd string, stdout io.Writer) (int, bool, error) {
+		return runHTTPOp(ctx, p, verifier, opID, cmd, stdout)
+	},
+}
+
+// retryRun executes cmd with one op_id shared across every attempt and
+// protocol (server dedup makes cross-protocol retries safe, spec §5.9),
+// retrying only while no TypeAck was received. After an Ack any failure
+// ends the run with exit class 5 (spec §6.3, never re-executed).
+func retryRun(ctx context.Context, p vault.Profile, verifier []byte, cmd string,
+	stdout io.Writer, pinned string,
+	onNotice func(proto string, cause error, next string),
+	onAttempt func(n int)) (int, error) {
+	op, err := freshOpID()
+	if err != nil {
+		return 1, err
+	}
+	var code int
+	var anyAcked bool
+	fn := func(ctx context.Context, proto string) error {
+		rf, ok := protoFns[proto]
+		if !ok {
+			return errUnsupported(proto)
+		}
+		c, acked, err := rf(ctx, p, verifier, op, cmd, stdout)
+		if acked {
+			anyAcked = true
+		}
+		if err == nil {
+			code = c
+		}
+		return err
+	}
+	var last error
+	for attempt := 0; attempt < maxRunAttempts; attempt++ {
+		if attempt > 0 {
+			sleepFn(Backoff(attempt - 1))
+		}
+		if onAttempt != nil {
+			onAttempt(attempt + 1)
+		}
+		_, err := withFailover(ctx, p, pinned, onNotice, fn)
+		if err == nil {
+			return code, nil
+		}
+		if anyAcked {
+			// Ack seen somewhere in this attempt: never re-run (spec §6.3)
+			var ri *RunInterruptedError
+			if errors.As(err, &ri) {
+				return ri.ExitCode(), ri
+			}
+			return 5, err
+		}
+		if isDefinitive(err) {
+			return exitClass(err), err
+		}
+		last = err
+	}
+	return exitClass(last), last
+}
+
+// ShellHooks are shellLoop's extension points: pinned transport, the
+// keystroke clock that gates reconnects, the TUI's reconnect notice, and
+// an optional renderer for retry notices (spec §6.3).
+type ShellHooks struct {
+	Pinned      string
+	LastInput   func() time.Time
+	OnReconnect func(attempt int)
+	Notice      func(msg string)
+}
+
+// isFatal stops shellLoop without retrying: identity failures and the
+// server-wide busy slot (spec §6.3).
+func isFatal(err error) bool {
+	return errors.Is(err, ErrServerIdentity) || errors.Is(err, ErrServerBusy)
+}
+
+// shellOrder is the failover order minus http — one-shot, no PTY.
+func shellOrder(order []string) []string {
+	out := order[:0:0]
+	for _, proto := range order {
+		if proto != "http" {
+			out = append(out, proto)
+		}
+	}
+	return out
+}
+
+// shellLoop runs the interactive shell with failover per connection and
+// reconnect across connections: Backoff between attempts, at most
+// maxShellAttempts, and only while a local keystroke landed within
+// idleWindow (spec §6.3). Identity/busy stop immediately.
+func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks ShellHooks) (int, error) {
+	order := shellOrder(failoverOrder(p.Protocol, hooks.Pinned))
+	for attempt := 0; ; attempt++ {
+		conn, err := openShell(ctx, p, verifier, order, hooks.Notice)
+		if err == nil {
+			if attempt > 0 && hooks.OnReconnect != nil {
+				hooks.OnReconnect(attempt)
+			}
+			code, perr := runShellPumps(conn)
+			if perr == nil {
+				return code, nil
+			}
+			err = perr // transport loss from a live shell → reconnect path
+		}
+		if isFatal(err) {
+			return exitClass(err), err
+		}
+		if attempt+1 >= maxShellAttempts {
+			return 2, fmt.Errorf("cannot reach %s:%d (%w)", p.Host, p.Port, err)
+		}
+		if hooks.LastInput != nil && time.Since(hooks.LastInput()) > idleWindow {
+			return 2, err // walk-away: stop authenticating (spec §6.3)
+		}
+		delay := Backoff(attempt)
+		if hooks.Notice != nil {
+			hooks.Notice(fmt.Sprintf("cannot reach %s:%d (%v); retrying in %s", p.Host, p.Port, err, delay))
+		}
+		sleepFn(delay)
+	}
+}
+
+// openShell dials + authenticates one new shell session through the
+// failover walk; on success the caller owns conn.
+func openShell(ctx context.Context, p vault.Profile, verifier []byte, order []string,
+	onNotice func(msg string)) (io.ReadWriteCloser, error) {
+	notice := func(proto string, cause error, next string) {
+		if onNotice != nil {
+			onNotice(NoticeMessage(proto, cause, next))
+		}
+	}
+	var conn io.ReadWriteCloser
+	_, err := withFailoverOrder(ctx, order, notice, func(ctx context.Context, proto string) error {
+		dial, ok := protoDials[proto]
+		if !ok {
+			return errUnsupported(proto)
+		}
+		c, err := dial(ctx, p)
+		if err != nil {
+			return err
+		}
+		fw := protocol.NewFrameWriter(c)
+		if err := doChallenge(c, fw, verifier); err != nil {
+			_ = c.Close()
+			return err
+		}
+		op, err := freshOpID()
+		if err != nil {
+			_ = c.Close()
+			return err
+		}
+		if err := fw.JSON(protocol.TypeHello, protocol.Hello{
+			Session: "shell", OpID: op, Ts: time.Now().Unix(), Cols: 80, Rows: 24,
+		}); err != nil {
+			_ = c.Close()
+			return err
+		}
+		if err := awaitAck(c); err != nil {
+			_ = c.Close()
+			return err
+		}
+		conn = c
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
+}

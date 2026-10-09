@@ -29,9 +29,6 @@ const detachByte = 0x1d
 // nil for the plain run; Task 16's reconnect loop wraps this function.
 func Shell(ctx context.Context, p vault.Profile, verifier []byte, onReconnect func(attempt int)) (int, error) {
 	_ = onReconnect // layering point for Task 16
-	// captured once: the stdin pump runs concurrently with callers that may
-	// swap os.Stdin (tests), so the pump must not re-read the package var.
-	stdin := os.Stdin
 	rw, err := dialFor(ctx, p)
 	if err != nil {
 		return 0, err
@@ -46,7 +43,7 @@ func Shell(ctx context.Context, p vault.Profile, verifier []byte, onReconnect fu
 		return 0, err
 	}
 	cols, rows := 80, 24
-	if wdt, hgt, err := term.GetSize(int(stdin.Fd())); err == nil && wdt > 0 && hgt > 0 {
+	if wdt, hgt, err := term.GetSize(int(os.Stdin.Fd())); err == nil && wdt > 0 && hgt > 0 {
 		cols, rows = wdt, hgt
 	}
 	if err := fw.JSON(protocol.TypeHello, protocol.Hello{
@@ -65,7 +62,17 @@ func Shell(ctx context.Context, p vault.Profile, verifier []byte, onReconnect fu
 	if typ != protocol.TypeAck {
 		return 0, errors.New("expected ack from server")
 	}
+	return runShellPumps(rw)
+}
 
+// runShellPumps is the live shell session after Ack: raw mode, the stdin
+// pump (Ctrl+] detach), and the filtered output loop — shared by Shell and
+// shellLoop's reconnect path (spec §5.7, §6.3).
+func runShellPumps(rw io.ReadWriteCloser) (int, error) {
+	fw := protocol.NewFrameWriter(rw)
+	// captured once: the stdin pump runs concurrently with callers that may
+	// swap os.Stdin (tests), so the pump must not re-read the package var.
+	stdin := os.Stdin
 	// Raw mode only when stdin really is a TTY — piped stdin (e2e, tests)
 	// simply runs without it.
 	if fd := stdin.Fd(); term.IsTerminal(int(fd)) {

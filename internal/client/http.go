@@ -69,39 +69,48 @@ func RunHTTP(ctx context.Context, p vault.Profile, verifier []byte, cmd string, 
 	if err != nil {
 		return 0, err
 	}
+	code, _, err := runHTTPOp(ctx, p, verifier, op, cmd, w)
+	return code, err
+}
+
+// runHTTPOp is RunHTTP with a caller-supplied op_id (retryRun shares one
+// id across attempts and protocols, spec §5.9); acked reports whether the
+// sealed response carried an Ack.
+func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd string, w io.Writer) (code int, acked bool, err error) {
 	body, finish, err := BuildHTTPBody(p, verifier, protocol.Hello{
 		Session: "run", OpID: op, Ts: time.Now().Unix(), Cmd: cmd,
 	})
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	u := url.URL{Scheme: "http", Host: net.JoinHostPort(p.Host, strconv.Itoa(p.Port)), Path: "/"}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return 0, httpWireError(resp.StatusCode, respBody)
+		return 0, false, httpWireError(resp.StatusCode, respBody)
 	}
 	frames, err := finish(respBody)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	r := bytes.NewReader(frames)
 	if err := awaitAck(r); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return consumeRunFrames(r, w)
+	code, err = consumeRunFrames(r, w)
+	return code, true, err
 }
 
 // httpWireError maps a non-200 one-shot status back through the wire-error

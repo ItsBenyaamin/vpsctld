@@ -2,6 +2,7 @@ package client
 
 import (
 	"crypto/rand"
+	"fmt"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,9 @@ func doChallenge(rw io.Reader, w *protocol.FrameWriter, verifier []byte) error {
 	}
 	typ, nonce, err := protocol.ReadFrame(rw)
 	if err != nil {
-		return errors.New("authentication rejected by server")
+		// no frame at all is transport-class (server dropped us — throttle,
+		// restart, censorship), never an auth verdict: it must fail over
+		return fmt.Errorf("waiting for server: %w", err)
 	}
 	if typ == protocol.TypeError {
 		return mapWireError(nonce)
@@ -49,13 +52,15 @@ func mapWireError(payload []byte) error {
 	}
 	switch e.Msg {
 	case "device not authorized":
-		return errors.New("device not authorized — re-enroll with vpsctl setup")
+		return ErrNotAuthorized
 	case "authentication failed":
-		return errors.New("authentication rejected by server")
+		return ErrAuthRejected
 	case "server busy — another session is active":
 		return ErrServerBusy
 	case "enrollment closed":
-		return errors.New("enrollment closed")
+		return ErrEnrollmentClosed
+	case "shell not allowed":
+		return ErrShellHTTP
 	default:
 		return errors.New(e.Msg)
 	}

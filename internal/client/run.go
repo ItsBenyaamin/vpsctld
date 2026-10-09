@@ -80,7 +80,7 @@ func consumeRunFrames(r io.Reader, w io.Writer) (int, error) {
 		if err != nil {
 			// Command was acknowledged but the connection died mid-execution:
 			// partial output + this distinct message, exit 5 (spec §7).
-			return 5, errors.New("connection lost (command was executed)")
+			return 5, newInterrupted(err)
 		}
 		switch typ {
 		case protocol.TypeStdout:
