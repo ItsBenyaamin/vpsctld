@@ -1,0 +1,179 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+// Device is one enrolled client identity (public material only — spec §4).
+type Device struct {
+	Name       string    `json:"name"`
+	Serial     string    `json:"serial"`
+	TlsPub     []byte    `json:"tls_pub"`   // SPKI pin (C1)
+	NoisePub   []byte    `json:"noise_pub"` // Noise static public key
+	EnrolledAt time.Time `json:"enrolled_at"`
+}
+
+// Server is the non-secret server config (config.json).
+type Server struct {
+	Host             string   `json:"host"`
+	Bind             string   `json:"bind"`
+	DefaultProtocol  string   `json:"default_protocol"`
+	Port             int      `json:"port"`        // advertised/dialed TCP port
+	ListenPort       int      `json:"listen_port"` // TCP mux bind (0 → Port)
+	UDPPort          int      `json:"udp_port"`    // UDP bind+advertise (0 → Port)
+	Salt             []byte   `json:"salt"`
+	HandshakeSec     int      `json:"handshake_sec"`
+	IdleSec          int      `json:"idle_sec"`
+	MaxSessions      int      `json:"max_sessions"`
+	MaxTransferBytes int64    `json:"max_transfer_bytes"`
+	EnrollmentClosed bool     `json:"enrollment_closed"` // H2 window
+	Authorized       []Device `json:"authorized"`
+}
+
+func configPath(dir string) string { return filepath.Join(dir, "config.json") }
+
+// Load reads config.json after running the permission guard (spec §7).
+func Load(dir string) (*Server, error) {
+	if err := CheckPerms(dir); err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(configPath(dir))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, errors.New("config not found — run vpsctld init")
+		}
+		return nil, err
+	}
+	var s Server
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, fmt.Errorf("config corrupt: %w", err)
+	}
+	s.applyDefaults()
+	return &s, nil
+}
+
+// loadNoPerms reads config.json without the permission guard — used only at
+// init time while files are still being written.
+func loadNoPerms(dir string) (*Server, error) {
+	b, err := os.ReadFile(configPath(dir))
+	if err != nil {
+		return nil, err
+	}
+	var s Server
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, err
+	}
+	s.applyDefaults()
+	return &s, nil
+}
+
+func (s *Server) applyDefaults() {
+	if s.DefaultProtocol == "" {
+		s.DefaultProtocol = "tcp"
+	}
+	if s.Port == 0 {
+		s.Port = 443
+	}
+	if s.ListenPort == 0 {
+		s.ListenPort = s.Port
+	}
+	if s.UDPPort == 0 {
+		s.UDPPort = s.Port
+	}
+	if s.Bind == "" {
+		s.Bind = "0.0.0.0"
+	}
+	if s.HandshakeSec == 0 {
+		s.HandshakeSec = 5
+	}
+	if s.IdleSec == 0 {
+		s.IdleSec = 600
+	}
+	if s.MaxSessions == 0 {
+		s.MaxSessions = 1
+	}
+	if s.MaxTransferBytes == 0 {
+		s.MaxTransferBytes = 10 << 30
+	}
+}
+
+// Save writes config.json atomically (temp + rename), mode 0600.
+func (s *Server) Save(dir string) error {
+	s.applyDefaults()
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(configPath(dir), b, 0o600)
+}
+
+// CheckPerms enforces dir 0700 (root-owned when running as root) and 0600 on
+// every file under keys/ (spec §5.2, §7 exact wording).
+func CheckPerms(dir string) error {
+	st, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if st.Mode().Perm() != 0o700 {
+		return errors.New("dataDir permissions too open — must be 0700 root-owned")
+	}
+	if os.Geteuid() == 0 {
+		if sys, ok := st.Sys().(*syscall.Stat_t); !ok || sys.Uid != 0 {
+			return errors.New("dataDir permissions too open — must be 0700 root-owned")
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "keys"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		p := filepath.Join(dir, "keys", e.Name())
+		fs, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		if fs.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("insecure permissions on %s — run chmod 600 %s", p, p)
+		}
+	}
+	return nil
+}
+
+// writeFileAtomic writes data to a temp file in the same dir and renames it.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".tmp*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
