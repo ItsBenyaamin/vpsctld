@@ -5,9 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/binary"
-	"fmt"
 	"log"
 	"net"
 	"strconv"
@@ -201,19 +199,10 @@ func (c *Core) classifyTLS(ctx context.Context, tlsConn *tls.Conn) {
 		if _, err := tbr.Discard(len(branchMagic)); err != nil {
 			return
 		}
-		state := tlsConn.ConnectionState()
-		meta := ConnMeta{NeedsChallenge: true}
-		if len(state.PeerCertificates) > 0 {
-			cert := state.PeerCertificates[0]
-			meta.PeerSerial = fmt.Sprintf("%032x", cert.SerialNumber)
-			if spki, err := x509.MarshalPKIXPublicKey(cert.PublicKey); err == nil {
-				meta.PeerPub = spki
-			}
-		}
 		// No certificate: the bootstrap enroll path still proceeds (the
 		// passphrase challenge gates it in ServeConn); a certless non-enroll
 		// session dies at the identity gate before any handler runs.
-		_ = c.ServeConn(ctx, raw, meta)
+		_ = c.ServeConn(ctx, raw, connMetaFromTLS(tlsConn))
 		return
 	}
 	if p, err := tbr.Peek(14); err == nil && bytes.Equal(p, []byte("PRI * HTTP/2.0")) {

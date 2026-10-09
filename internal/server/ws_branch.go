@@ -1,0 +1,180 @@
+package server
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// The WebSocket branch behind the mux's TLS endpoint (spec §5.5, plan T11):
+// the upgrade request itself classified us ('G'), the sniffed bytes are fed
+// to a one-shot http.Server so websocket.Accept gets a real ResponseWriter,
+// and the resulting message stream is wrapped back into the frame stream
+// ServeConn already speaks.
+
+func init() { setBranchWS((*Core).handleWS) }
+
+// connMetaFromTLS builds the identity half of ConnMeta from a completed TLS
+// handshake (spec §5.10): NeedsChallenge always, plus the serial + SPKI pin
+// extracted from the peer chain when one was presented.
+func connMetaFromTLS(tlsConn *tls.Conn) ConnMeta {
+	meta := ConnMeta{NeedsChallenge: true}
+	st := tlsConn.ConnectionState()
+	if len(st.PeerCertificates) > 0 {
+		cert := st.PeerCertificates[0]
+		meta.PeerSerial = fmt.Sprintf("%032x", cert.SerialNumber)
+		if spki, err := x509.MarshalPKIXPublicKey(cert.PublicKey); err == nil {
+			meta.PeerPub = spki
+		}
+	}
+	return meta
+}
+
+// tlsUnderlying unwraps the mux's buffered wrappers to the *tls.Conn.
+func tlsUnderlying(conn net.Conn) *tls.Conn {
+	for {
+		switch v := conn.(type) {
+		case *tls.Conn:
+			return v
+		case *bufConn:
+			conn = v.Conn
+		default:
+			return nil
+		}
+	}
+}
+
+// handleWS runs one established TLS connection through a single-request
+// http.Server, then waits for the session handler to finish — ServeConn may
+// run for hours; handleConn's caps must not free the slot under it.
+func (c *Core) handleWS(ctx context.Context, conn net.Conn, br *bufio.Reader) error {
+	var once sync.Once
+	done := make(chan struct{})
+	finish := func() { once.Do(func() { close(done) }) }
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer finish()
+			c.serveWS(ctx, w, r, conn)
+		}),
+		ConnState: func(_ net.Conn, st http.ConnState) {
+			if st == http.StateClosed {
+				// The request died before the handler ran (malformed request)
+				// — without this, handleWS would wait forever.
+				finish()
+			}
+		},
+	}
+	err := srv.Serve(newOneShotListener(&bufConn{Conn: conn, r: br}))
+	<-done
+	return err
+}
+
+// serveWS is the upgrade handler: /ws only, browsers (any Origin header)
+// refused before the handshake, then the frame protocol over the message
+// stream (plan T11; M5 — the real client never sends Origin).
+func (c *Core) serveWS(ctx context.Context, w http.ResponseWriter, r *http.Request, conn net.Conn) {
+	if r.URL.Path != "/ws" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Header.Get("Origin") != "" {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	meta := ConnMeta{NeedsChallenge: true}
+	if tc := tlsUnderlying(conn); tc != nil {
+		meta = connMetaFromTLS(tc)
+	}
+	_ = c.ServeConn(ctx, newWSConn(ctx, ws, conn), meta)
+}
+
+// wsConn adapts a websocket.Conn to the stream ServeConn expects: Write is
+// one binary message per frame; Read reassembles the byte stream across
+// message boundaries (partial client frames across messages are normal —
+// plan T11). Deadlines pass through to the mux connection, which arms and
+// clears the handshake window.
+type wsConn struct {
+	ctx context.Context
+	ws  *websocket.Conn
+	raw net.Conn
+	buf []byte
+}
+
+func newWSConn(ctx context.Context, ws *websocket.Conn, raw net.Conn) *wsConn {
+	return &wsConn{ctx: ctx, ws: ws, raw: raw}
+}
+
+func (w *wsConn) Read(p []byte) (int, error) {
+	for len(w.buf) == 0 {
+		typ, data, err := w.ws.Read(w.ctx)
+		if err != nil {
+			return 0, err
+		}
+		if typ == websocket.MessageBinary || typ == websocket.MessageText {
+			w.buf = data
+		}
+	}
+	n := copy(p, w.buf)
+	w.buf = w.buf[n:]
+	return n, nil
+}
+
+func (w *wsConn) Write(p []byte) (int, error) {
+	if err := w.ws.Write(w.ctx, websocket.MessageBinary, p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (w *wsConn) Close() error { return w.ws.Close(websocket.StatusNormalClosure, "") }
+
+func (w *wsConn) SetDeadline(t time.Time) error      { return w.raw.SetDeadline(t) }
+func (w *wsConn) SetReadDeadline(t time.Time) error  { return w.raw.SetReadDeadline(t) }
+func (w *wsConn) SetWriteDeadline(t time.Time) error { return w.raw.SetWriteDeadline(t) }
+
+// oneShotListener hands exactly one already-established connection to an
+// http.Server, then reports the listener closed. Shared by the ws branch
+// (T11) and the cleartext HTTP branch (T13).
+type oneShotListener struct {
+	conn net.Conn
+
+	mu        sync.Mutex
+	delivered bool
+	closed    bool
+}
+
+func newOneShotListener(c net.Conn) *oneShotListener {
+	return &oneShotListener{conn: c}
+}
+
+func (l *oneShotListener) Accept() (net.Conn, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.delivered || l.closed {
+		return nil, net.ErrClosed
+	}
+	l.delivered = true
+	return l.conn, nil
+}
+
+func (l *oneShotListener) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	return nil
+}
+
+func (l *oneShotListener) Addr() net.Addr { return l.conn.LocalAddr() }

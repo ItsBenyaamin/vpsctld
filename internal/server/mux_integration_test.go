@@ -505,13 +505,14 @@ func TestMuxBranchClassification(t *testing.T) {
 	}
 
 	var wsHit, grpcHit, httpHit atomic.Bool
+	origWS, origGRPC, origHTTP := getBranchWS(), getBranchGRPC(), getBranchHTTP()
 	setBranchWS(branchRecorder(&wsHit))
 	setBranchGRPC(branchRecorder(&grpcHit))
 	setBranchHTTP(branchRecorder(&httpHit))
 	t.Cleanup(func() {
-		setBranchWS(nil)
-		setBranchGRPC(nil)
-		setBranchHTTP(nil)
+		setBranchWS(origWS)
+		setBranchGRPC(origGRPC)
+		setBranchHTTP(origHTTP)
 	})
 
 	for _, tc := range []struct {
