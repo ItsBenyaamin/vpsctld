@@ -8,6 +8,13 @@ package client
 //
 // Only OSC sequences are removed; CSI sequences (cursor movement, colors) and
 // every other byte pass through untouched so the terminal renders normally.
+// NewOSCFilter returns a stateful OSC 52 filter (spec §4.14) for output paths
+// that don't flow through the frame loop (TUI replay rendering).
+func NewOSCFilter() func([]byte) []byte {
+	f := &oscFilter{}
+	return f.filter
+}
+
 type oscFilter struct {
 	state int
 }

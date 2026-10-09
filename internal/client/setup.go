@@ -143,27 +143,7 @@ func Setup(o SetupOpts) error {
 		return errors.New("device name required")
 	}
 
-	// Keys + CSR in-process; the private key never leaves this machine
-	// (spec §5.3). Enrollment runs before the vault is created so a failed
-	// auth leaves no vault behind (plan T18 test 2).
-	_, devPriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return err
-	}
-	noisePriv, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		return err
-	}
-	csrPEM, err := buildCSR(devPriv, deviceName)
-	if err != nil {
-		return err
-	}
-	verifier := auth.KDF(connPass, e.Salt)
-	certPEM, err := Enroll(context.Background(), e.Host, e.Port, e.ServerVerifyCA, verifier, deviceName, csrPEM, noisePriv.PublicKey().Bytes())
-	if err != nil {
-		return err
-	}
-	serial, err := certSerialHex(certPEM)
+	profile, err := EnrollProfile(e, connPass, deviceName)
 	if err != nil {
 		return err
 	}
@@ -201,7 +181,40 @@ func Setup(o SetupOpts) error {
 		defer store.Close()
 	}
 
-	store.Data().Profiles = append(store.Data().Profiles, vault.Profile{
+	store.Data().Profiles = append(store.Data().Profiles, profile)
+	if store.Data().Settings.DefaultProfile == "" {
+		store.Data().Settings.DefaultProfile = deviceName
+	}
+	return store.Save()
+}
+
+// EnrollProfile runs the CSR enrollment core (keys → CSR → server enroll →
+// serial) and returns the ready-to-store profile. Shared by `vpsctl setup`
+// and the TUI enrollment wizard (plan T20) — the private key never leaves
+// this machine (spec §5.3).
+func EnrollProfile(e *pki.EnrollFile, connPass, deviceName string) (vault.Profile, error) {
+	_, devPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return vault.Profile{}, err
+	}
+	noisePriv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return vault.Profile{}, err
+	}
+	csrPEM, err := buildCSR(devPriv, deviceName)
+	if err != nil {
+		return vault.Profile{}, err
+	}
+	verifier := auth.KDF(connPass, e.Salt)
+	certPEM, err := Enroll(context.Background(), e.Host, e.Port, e.ServerVerifyCA, verifier, deviceName, csrPEM, noisePriv.PublicKey().Bytes())
+	if err != nil {
+		return vault.Profile{}, err
+	}
+	serial, err := certSerialHex(certPEM)
+	if err != nil {
+		return vault.Profile{}, err
+	}
+	return vault.Profile{
 		ID:               deviceName,
 		Name:             deviceName,
 		Host:             e.Host,
@@ -217,9 +230,5 @@ func Setup(o SetupOpts) error {
 		Salt:             e.Salt,
 		AuthorizedSerial: serial,
 		UpdatedAt:        time.Now().UTC(),
-	})
-	if store.Data().Settings.DefaultProfile == "" {
-		store.Data().Settings.DefaultProfile = deviceName
-	}
-	return store.Save()
+	}, nil
 }

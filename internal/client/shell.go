@@ -19,6 +19,15 @@ import (
 // (M6): remote output can never touch our clipboard.
 var shellOutput io.Writer = os.Stdout
 
+// SetShellOutput redirects remote stdout (after OSC 52 filtering) to w and
+// returns a function that restores the previous writer. The TUI recording
+// layer uses this to tee the live shell into the vault transcript.
+func SetShellOutput(w io.Writer) func() {
+	prev := shellOutput
+	shellOutput = w
+	return func() { shellOutput = prev }
+}
+
 // detachByte (Ctrl+]) closes the local end while the remote bash keeps
 // running — the detach primitive (spec §4.9).
 const detachByte = 0x1d

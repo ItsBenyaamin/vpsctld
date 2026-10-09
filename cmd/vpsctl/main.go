@@ -16,6 +16,7 @@ import (
 
 	"vpscontroller/internal/auth"
 	"vpscontroller/internal/client"
+	"vpscontroller/internal/tui"
 	"vpscontroller/internal/vault"
 )
 
@@ -32,7 +33,11 @@ func main() {
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	if len(args) == 0 {
 		// TUI (Task 20) — no arguments launches the full-screen app.
-		return 1, errors.New("TUI not built yet — use vpsctl shell/run/put/get (see vpsctl version)")
+		vp, err := client.VaultPath()
+		if err != nil {
+			return 1, err
+		}
+		return 0, tui.RunApp(vp)
 	}
 	switch args[0] {
 	case "setup":
@@ -411,7 +416,7 @@ func cmdSyncServe(args []string, stdin io.Reader, stdout io.Writer) (int, error)
 		return fail(err)
 	}
 	port := l.Addr().(*net.TCPAddr).Port
-	for _, ip := range lanIPs() {
+	for _, ip := range client.LanIPs() {
 		fmt.Fprintf(stdout, "  %s\n", net.JoinHostPort(ip, fmt.Sprint(port)))
 	}
 	fmt.Fprintf(stdout, "pairing code: %s\nexpires in %s, single use\n", client.FormatCode(code), syncTimeout)
@@ -421,32 +426,6 @@ func cmdSyncServe(args []string, stdin io.Reader, stdout io.Writer) (int, error)
 	}
 	fmt.Fprintln(stdout, "sync complete")
 	return 0, nil
-}
-
-// lanIPs lists non-loopback IPv4 candidates for the printed sync address.
-func lanIPs() []string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipnet, ok := a.(*net.IPNet)
-			if !ok || ipnet.IP.To4() == nil {
-				continue
-			}
-			out = append(out, ipnet.IP.String())
-		}
-	}
-	return out
 }
 
 func cmdSyncJoin(args []string, stdin io.Reader, stdout io.Writer) (int, error) {

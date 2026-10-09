@@ -33,6 +33,32 @@ var errPairing = errors.New("pairing failed (wrong code or expired)")
 // CodeAttemptsErr reports a pairing failure (see errPairing).
 func CodeAttemptsErr() error { return errPairing }
 
+// LanIPs lists non-loopback IPv4 candidates for the printed sync address.
+func LanIPs() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok || ipnet.IP.To4() == nil {
+				continue
+			}
+			out = append(out, ipnet.IP.String())
+		}
+	}
+	return out
+}
+
 // GenCode returns a 32-hex-char (128-bit) pairing code from crypto/rand
 // (spec §6.5).
 func GenCode() (string, error) {

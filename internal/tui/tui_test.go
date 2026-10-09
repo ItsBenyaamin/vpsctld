@@ -1,0 +1,217 @@
+package tui
+
+import (
+	"bytes"
+	"path/filepath"
+	"regexp"
+	"testing"
+	"time"
+
+	"github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/exp/teatest"
+
+	"vpscontroller/internal/vault"
+)
+
+const testPass = "correct horse"
+
+// newTestVault creates an encrypted vault in a temp dir, optionally mutated
+// before sealing, and returns its path (lock released).
+func newTestVault(t *testing.T, mutate func(*vault.Data)) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "vault.vps")
+	st, err := vault.Create(path, testPass)
+	if err != nil {
+		t.Fatalf("create vault: %v", err)
+	}
+	if mutate != nil {
+		mutate(st.Data())
+		if err := st.Save(); err != nil {
+			t.Fatalf("save vault: %v", err)
+		}
+	}
+	st.Close()
+	return path
+}
+
+func newTestModel(t *testing.T, path string) (*teatest.TestModel, *Model) {
+	t.Helper()
+	m := NewModel(path)
+	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(100, 30))
+	t.Cleanup(func() { _ = tm.Quit() })
+	return tm, m
+}
+
+func boot(t *testing.T, tm *teatest.TestModel) {
+	t.Helper()
+	tm.Type(testPass)
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	// Wait for the LAST home item — one frame delivers the whole menu, and
+	// Output() is a consuming reader (plan T20 note). bcrypt cost 12 under
+	// -race can exceed 3s, hence 5s.
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
+		return bytes.Contains(b, []byte("Quit"))
+	}, teatest.WithDuration(5*time.Second))
+}
+
+func waitFor(t *testing.T, tm *teatest.TestModel, substr string) {
+	t.Helper()
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
+		return bytes.Contains(b, []byte(substr))
+	}, teatest.WithDuration(5*time.Second))
+}
+
+func TestBootWrongPassword(t *testing.T) {
+	path := newTestVault(t, nil)
+	tm, _ := newTestModel(t, path)
+	tm.Type("nope")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitFor(t, tm, "wrong password")
+}
+
+func TestBootCorrectPasswordShowsHome(t *testing.T) {
+	path := newTestVault(t, nil)
+	tm, _ := newTestModel(t, path)
+	// boot waits for "Quit" (last item) — the same frame contains every
+	// homeItems entry, which is what this test asserts.
+	boot(t, tm)
+}
+
+func TestNavSettingsThenEscBackHome(t *testing.T) {
+	path := newTestVault(t, nil)
+	tm, _ := newTestModel(t, path)
+	boot(t, tm)
+	tm.Type("7")
+	waitFor(t, tm, "protocol:")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEsc})
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	fm := tm.FinalModel(t, teatest.WithFinalTimeout(2*time.Second))
+	m, ok := fm.(*Model)
+	if !ok {
+		t.Fatalf("final model is %T, want *Model", fm)
+	}
+	if m.page != pageHome {
+		t.Fatalf("page = %v, want home after esc from settings", m.page)
+	}
+}
+
+func TestProtocolPreferencePersistsAcrossReopen(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{
+			ID: "vps", Name: "vps", Host: "example.com", Port: 8443, UDPPort: 8443,
+			Protocol: "tcp",
+		}}
+		d.Settings.DefaultProfile = "vps"
+	})
+	tm, _ := newTestModel(t, path)
+	boot(t, tm)
+	tm.Type("7")
+	waitFor(t, tm, "protocol: tcp")
+	tm.Send(tea.KeyMsg{Type: tea.KeyRight})
+	waitFor(t, tm, "protocol: ws")
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(2*time.Second))
+
+	tm2, _ := newTestModel(t, path)
+	boot(t, tm2)
+	// Differential rendering may not re-emit an unchanged status bar —
+	// assert the reloaded model state directly.
+	tm2.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	fm2 := tm2.FinalModel(t, teatest.WithFinalTimeout(2*time.Second))
+	m2 := fm2.(*Model)
+	if m2.protocol() != "ws" {
+		t.Fatalf("reloaded protocol = %q, want ws", m2.protocol())
+	}
+}
+
+func TestSessionsListAndFilter(t *testing.T) {
+	now := time.Now().UTC()
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Sessions = []vault.SessionRec{
+			{ID: "1", Name: "alpha-backup", Kind: "run",
+				CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour)},
+			{ID: "2", Name: "beta-run", Kind: "shell",
+				CreatedAt: now, UpdatedAt: now},
+		}
+	})
+	tm, _ := newTestModel(t, path)
+	boot(t, tm)
+	tm.Type("4")
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
+		return bytes.Contains(b, []byte("alpha-backup")) && bytes.Contains(b, []byte("beta-run"))
+	}, teatest.WithDuration(3*time.Second))
+	tm.Type("/")
+	tm.Type("beta")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	fm := tm.FinalModel(t, teatest.WithFinalTimeout(2*time.Second))
+	m := fm.(*Model)
+	if m.sessions.filter != "beta" {
+		t.Fatalf("filter = %q, want %q", m.sessions.filter, "beta")
+	}
+	visible := m.sessions.visible(m.store.Data().Sessions)
+	if len(visible) != 1 || visible[0].Name != "beta-run" {
+		t.Fatalf("visible = %v, want only beta-run", visible)
+	}
+}
+
+func TestSyncServeCodeFormat(t *testing.T) {
+	path := newTestVault(t, nil)
+	tm, _ := newTestModel(t, path)
+	boot(t, tm)
+	tm.Type("5")
+	waitFor(t, tm, "serve this vault")
+	tm.Type("s")
+	// Trailing ANSI erase-line ([K) follows the code — match the line prefix.
+	re := regexp.MustCompile(`(?m)^[0-9a-f]{32}`)
+	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
+		return re.Match(b)
+	}, teatest.WithDuration(3*time.Second))
+}
+
+// TestTranscriptOSC52Filter is the sessionview filter unit test (plan T20):
+// BEL-terminated and ST-terminated OSC 52 sequences are stripped; benign CSI
+// (SGR color) passes through untouched.
+func TestTranscriptOSC52Filter(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"bel", "before\x1b]52;c;SGVsbG8=\x07after", "beforeafter"},
+		{"st", "before\x1b]52;c;SGVsbG8=\x1b\\after", "beforeafter"},
+		{"sgr untouched", "\x1b[31mred\x1b[0m", "\x1b[31mred\x1b[0m"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := newTranscriptRecorder()
+			if _, err := rec.Write([]byte(c.in)); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if got := string(rec.Bytes()); got != c.want {
+				t.Fatalf("transcript = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestTranscriptStdinNeverRecorded is the direction test (plan T20, spec
+// §4.14): keystrokes typed into the run command input (the local→remote
+// direction) must never appear in the transcript writer, which only ever
+// receives bytes copied conn→local stdout.
+func TestTranscriptStdinNeverRecorded(t *testing.T) {
+	m := NewModel("unused.vps")
+	m.page = pageSessionView
+	m.view.mode = svRun
+	m.view.rec = newTranscriptRecorder()
+	for _, r := range "supersecret" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m.Update(runOutputMsg{data: []byte("prompt: ")})
+	if bytes.Contains(m.view.transcript(), []byte("supersecret")) {
+		t.Fatal("stdin bytes reached the transcript writer")
+	}
+	if !bytes.Contains(m.view.transcript(), []byte("prompt: ")) {
+		t.Fatal("stdout bytes missing from transcript")
+	}
+}
