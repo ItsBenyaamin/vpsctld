@@ -190,7 +190,7 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "shell not allowed"})
 			return errShellHTTP
 		}
-	case "run":
+	case "run", "put", "get":
 	default:
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "unknown session"})
 		return fmt.Errorf("unknown session %q", h.Session)
@@ -240,6 +240,10 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 		return c.shell(ctx, fw, rw, entry, h)
 	case "run":
 		return c.run(ctx, fw, entry, h)
+	case "put":
+		return c.handlePut(ctx, fw, rw, entry, h)
+	case "get":
+		return c.handleGet(ctx, fw, rw, entry, h)
 	}
 	return errors.New("unreachable")
 }
