@@ -1,0 +1,95 @@
+package pki
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+)
+
+// EnrollFile is the PUBLIC bootstrap file (spec §5.3). It contains no
+// secrets; it does need to be authentic (H3 — verify fingerprints at setup).
+type EnrollFile struct {
+	Version        int    `json:"version"`
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	UDPPort        int    `json:"udp_port"`
+	Protocol       string `json:"protocol"`
+	ServerNoisePub []byte `json:"server_noise_pub"`
+	ServerVerifyCA []byte `json:"server_verify_ca_pem"`
+	Salt           []byte `json:"salt"`
+}
+
+// WriteEnrollFile writes the public JSON enrollment file (0644).
+func WriteEnrollFile(path string, e EnrollFile) error {
+	b, err := json.MarshalIndent(e, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile0644(path, b)
+}
+
+// ReadEnrollFile strict-decodes the enrollment file and gates the version.
+func ReadEnrollFile(path string) (*EnrollFile, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var e EnrollFile
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&e); err != nil {
+		return nil, fmt.Errorf("unsupported enrollment file version: %w", err)
+	}
+	if e.Version != 1 {
+		return nil, errors.New("unsupported enrollment file version")
+	}
+	return &e, nil
+}
+
+// SignCSR signs a 1-year ClientAuth certificate from a client's CSR.
+// The private key never leaves the client (spec §5.3).
+func SignCSR(csrPEM []byte, deviceName, dataDir string) (certPEM []byte, serialHex string, err error) {
+	block, _ := pem.Decode(csrPEM)
+	if block == nil {
+		return nil, "", errors.New("invalid csr: not PEM")
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid csr: %w", err)
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, "", fmt.Errorf("invalid csr signature: %w", err)
+	}
+	if _, ok := csr.PublicKey.(ed25519.PublicKey); !ok {
+		return nil, "", errors.New("csr key must be ed25519")
+	}
+	caCert, caKey, err := loadCA(dataDir)
+	if err != nil {
+		return nil, "", err
+	}
+	serial, err := newSerial()
+	if err != nil {
+		return nil, "", err
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkixName(deviceName),
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(certValidity),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, csr.PublicKey, caKey)
+	if err != nil {
+		return nil, "", err
+	}
+	return pemEncodeDER(der), fmt.Sprintf("%032x", serial), nil
+}

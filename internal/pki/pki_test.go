@@ -1,0 +1,220 @@
+package pki
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestInitCreatesTrustStoreWithoutClientKeys(t *testing.T) {
+	dir := t.TempDir()
+	if err := Init(InitOptions{DataDir: dir, Host: "vps.example.com", Port: 443,
+		Passphrase: "correct horse battery", EnrollOut: filepath.Join(dir, "client.enroll")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"config.json", "client.enroll",
+		"keys/ca.crt", "keys/ca.key", "keys/server.crt", "keys/server.key",
+		"keys/noise.key", "keys/verifier"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Fatalf("missing %s: %v", f, err)
+		}
+	}
+	for _, f := range []string{"master.key", "secret.enc", "keys/client.crt", "keys/client.key"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			t.Fatalf("%s must never exist", f)
+		}
+	}
+	st, _ := os.Stat(dir)
+	if st.Mode().Perm() != 0o700 {
+		t.Fatalf("dataDir perm %o, want 0700", st.Mode().Perm())
+	}
+	st, _ = os.Stat(filepath.Join(dir, "keys", "ca.key"))
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("perm %o", st.Mode().Perm())
+	}
+}
+
+func TestInitOutputContainsFingerprints(t *testing.T) {
+	dir := t.TempDir()
+	var out bytes.Buffer
+	if err := Init(InitOptions{DataDir: dir, Host: "h", Port: 443,
+		Passphrase: "correct horse battery", GenPassphrase: true, Out: &out}); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	if !strings.Contains(s, "CA fingerprint:") || !strings.Contains(s, "Noise fingerprint:") {
+		t.Fatalf("missing fingerprints in output:\n%s", s)
+	}
+	if !strings.Contains(s, "PUBLIC") {
+		t.Fatalf("missing public-file warning:\n%s", s)
+	}
+}
+
+func TestInitEnrollFileCarriesBothPorts(t *testing.T) {
+	dir := t.TempDir()
+	Init(InitOptions{DataDir: dir, Host: "h", Port: 443, ListenPort: 8443,
+		Passphrase: "correct horse battery", EnrollOut: filepath.Join(dir, "client.enroll")})
+	e, err := ReadEnrollFile(filepath.Join(dir, "client.enroll"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Port != 443 || e.UDPPort != 443 {
+		t.Fatalf("advertised ports: tcp=%d udp=%d, want 443/443 (advertised ≠ listen 8443)", e.Port, e.UDPPort)
+	}
+	if e.Protocol != "tcp" {
+		t.Fatalf("default protocol %q", e.Protocol)
+	}
+	if len(e.ServerNoisePub) != 32 || len(e.Salt) != 32 || !bytes.Contains(e.ServerVerifyCA, []byte("BEGIN CERTIFICATE")) {
+		t.Fatalf("enroll file incomplete: %+v", e)
+	}
+}
+
+func TestInitRejectsShortPassphrase(t *testing.T) {
+	err := Init(InitOptions{DataDir: t.TempDir(), Host: "h", Port: 443, Passphrase: "short"})
+	if err == nil || !strings.Contains(err.Error(), "passphrase too short — minimum 16 characters") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestInitRefusesOverwriteWithoutForce(t *testing.T) {
+	dir := t.TempDir()
+	opts := InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: "correct horse battery"}
+	if err := Init(opts); err != nil {
+		t.Fatal(err)
+	}
+	err := Init(opts)
+	if err == nil || err.Error() != "already initialized — use --force to overwrite" {
+		t.Fatalf("got %v", err)
+	}
+	opts.Force = true
+	if err := Init(opts); err != nil {
+		t.Fatalf("--force failed: %v", err)
+	}
+}
+
+func TestPassphraseNeverWrittenToDisk(t *testing.T) {
+	dir, pw := t.TempDir(), "correct horse battery staple"
+	Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: pw,
+		EnrollOut: filepath.Join(dir, "client.enroll")})
+	filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return nil
+		}
+		b, _ := os.ReadFile(path)
+		if bytes.Contains(b, []byte(pw)) {
+			t.Errorf("passphrase plaintext in %s", path)
+		}
+		return nil
+	})
+	v, _ := os.ReadFile(filepath.Join(dir, "keys", "verifier"))
+	if len(v) != 32 || bytes.Equal(v, []byte(pw)) {
+		t.Fatalf("verifier len %d", len(v))
+	}
+}
+
+func TestSignCSRProducesVerifiableClientCert(t *testing.T) {
+	dir := t.TempDir()
+	Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: "correct horse battery",
+		EnrollOut: filepath.Join(dir, "client.enroll")})
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	tmpl := x509.CertificateRequest{Subject: pkix.Name{CommonName: "laptop"}}
+	der, _ := x509.CreateCertificateRequest(rand.Reader, &tmpl, priv)
+	certPEM, serial, err := SignCSR(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), "laptop", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serial == "" {
+		t.Fatal("empty serial")
+	}
+	block, _ := pem.Decode(certPEM)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM, _ := os.ReadFile(filepath.Join(dir, "keys", "ca.crt"))
+	caBlock, _ := pem.Decode(caPEM)
+	caCert, _ := x509.ParseCertificate(caBlock.Bytes)
+	pool := x509.NewCertPool()
+	pool.AddCert(caCert)
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		t.Fatal(err)
+	}
+	if cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
+		t.Fatal("missing ClientAuth EKU")
+	}
+	if time.Until(cert.NotAfter) > 366*24*time.Hour {
+		t.Fatal("client cert lifetime > 1y")
+	}
+	if cert.Subject.CommonName != "laptop" {
+		t.Fatalf("CN %q", cert.Subject.CommonName)
+	}
+}
+
+func TestSignCSRRejectsNonEd25519(t *testing.T) {
+	dir := t.TempDir()
+	Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: "correct horse battery"})
+	// Build an RSA CSR — rejected.
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := x509.CertificateRequest{Subject: pkix.Name{CommonName: "x"}}
+	der, _ := x509.CreateCertificateRequest(rand.Reader, &tmpl, key)
+	_, _, err = SignCSR(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), "x", dir)
+	if err == nil || err.Error() != "csr key must be ed25519" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestEnrollFileVersionReject(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "e.json")
+	WriteEnrollFile(p, EnrollFile{Version: 99})
+	if _, err := ReadEnrollFile(p); err == nil || !strings.Contains(err.Error(), "version") {
+		t.Fatalf("got %v", err)
+	}
+	WriteEnrollFile(p, EnrollFile{Version: 1, Host: "h"})
+	e, err := ReadEnrollFile(p)
+	if err != nil || e.Host != "h" {
+		t.Fatalf("%+v %v", e, err)
+	}
+}
+
+func TestRenewRollsServerCertOnly(t *testing.T) {
+	dir := t.TempDir()
+	Init(InitOptions{DataDir: dir, Host: "h", Port: 443, Passphrase: "correct horse battery",
+		EnrollOut: filepath.Join(dir, "client.enroll")})
+	before, _ := os.ReadFile(filepath.Join(dir, "keys", "server.crt"))
+	if err := Renew(dir); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "keys", "server.crt"))
+	if bytes.Equal(before, after) {
+		t.Fatal("server cert unchanged after renew")
+	}
+	// client certs are never touched server-side (H5): no such files exist
+	if _, err := os.Stat(filepath.Join(dir, "keys", "client.crt")); err == nil {
+		t.Fatal("client certs must never exist server-side")
+	}
+}
+
+func TestGenPassphraseEntropy(t *testing.T) {
+	a, err := GenPassphrase()
+	if err != nil || len(a) != 24 {
+		t.Fatalf("%q %v", a, err)
+	}
+	if b, _ := GenPassphrase(); a == b {
+		t.Fatal("not random")
+	}
+	if err := VerifyPassphrasePolicy(a); err != nil {
+		t.Fatalf("generator output rejected: %v", err)
+	}
+}

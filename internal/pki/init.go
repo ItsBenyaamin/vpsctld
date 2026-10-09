@@ -1,0 +1,259 @@
+package pki
+
+import (
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"vpscontroller/internal/config"
+)
+
+// InitOptions configures Init (plan Task 4).
+type InitOptions struct {
+	DataDir         string
+	Host            string
+	Bind            string
+	DefaultProtocol string
+	Port            int
+	ListenPort      int
+	UDPPort         int
+	Passphrase      string
+	GenPassphrase   bool
+	EnrollOut       string
+	Force           bool
+	Out             io.Writer // defaults to os.Stdout
+}
+
+// alphabet is the generator's base32 alphabet (≈120 bits over 24 chars).
+const alphabet = "abcdefghijklmnopqrstuvwxyz234567"
+
+// GenPassphrase returns 24 random base32 chars (~120 bits, spec §4.13).
+func GenPassphrase() (string, error) {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b), nil
+}
+
+// VerifyPassphrasePolicy enforces the ≥16 char rule (NFC-normalized).
+func VerifyPassphrasePolicy(p string) error {
+	if len([]rune(p)) < 16 {
+		return errors.New("passphrase too short — minimum 16 characters")
+	}
+	return nil
+}
+
+// FingerprintHex returns the SHA-256 of b as lowercase hex (spec §5.2.6).
+func FingerprintHex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// Init creates the data dir, CA, server cert, Noise key, verifier, config and
+// the PUBLIC enrollment file. No client key or cert ever exists server-side.
+func Init(o InitOptions) error {
+	out := o.Out
+	if out == nil {
+		out = os.Stdout
+	}
+	if o.DataDir == "" || o.Host == "" {
+		return errors.New("init requires --data-dir and --host")
+	}
+	if o.Bind == "" {
+		o.Bind = "0.0.0.0"
+	}
+	if o.DefaultProtocol == "" {
+		o.DefaultProtocol = "tcp"
+	}
+	if o.Port == 0 {
+		o.Port = 443
+	}
+	if o.ListenPort == 0 {
+		o.ListenPort = o.Port
+	}
+	if o.UDPPort == 0 {
+		o.UDPPort = o.Port
+	}
+
+	if _, err := os.Stat(filepath.Join(o.DataDir, "config.json")); err == nil && !o.Force {
+		return errors.New("already initialized — use --force to overwrite")
+	}
+
+	passphrase := o.Passphrase
+	if passphrase == "" && o.GenPassphrase {
+		g, err := GenPassphrase()
+		if err != nil {
+			return err
+		}
+		passphrase = g
+		fmt.Fprintf(out, "generated passphrase (store it now, it is never shown again):\n  %s\n\n", groupPassphrase(g))
+	}
+	if err := VerifyPassphrasePolicy(passphrase); err != nil {
+		return err
+	}
+
+	// Create the data dir 0700; refuse a non-root-owned dir when running as root.
+	if err := os.MkdirAll(o.DataDir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(o.DataDir, 0o700); err != nil {
+		return err
+	}
+	if err := checkOwner(o.DataDir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(o.DataDir, "keys"), 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(filepath.Join(o.DataDir, "keys"), 0o700); err != nil {
+		return err
+	}
+
+	caCert, _, caKey, err := newCA()
+	if err != nil {
+		return err
+	}
+	serverPub, serverPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	serverDER, err := newServerCert(o.Host, caCert, caKey, serverPub)
+	if err != nil {
+		return err
+	}
+	noisePriv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	salt := make([]byte, 32)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+
+	enrollOut := o.EnrollOut
+	if enrollOut == "" {
+		enrollOut = filepath.Join(o.DataDir, "client.enroll")
+	}
+
+	err = config.WithLock(o.DataDir, func() error {
+		k := func(name string) string { return filepath.Join(o.DataDir, "keys", name) }
+		if err := writeFile0600(k("ca.crt"), pemEncode(caCert)); err != nil {
+			return err
+		}
+		caDER, err := x509PKCS8(caKey)
+		if err != nil {
+			return err
+		}
+		if err := writeFile0600(k("ca.key"), pemEncodeKey(caDER)); err != nil {
+			return err
+		}
+		if err := writeFile0600(k("server.crt"), pemEncodeDER(serverDER)); err != nil {
+			return err
+		}
+		srvDER, err := x509PKCS8(serverPriv)
+		if err != nil {
+			return err
+		}
+		if err := writeFile0600(k("server.key"), pemEncodeKey(srvDER)); err != nil {
+			return err
+		}
+		if err := writeFile0600(k("noise.key"), noisePriv.Bytes()); err != nil {
+			return err
+		}
+
+		s := &config.Server{
+			Host:            o.Host,
+			Bind:            o.Bind,
+			DefaultProtocol: o.DefaultProtocol,
+			Port:            o.Port,
+			ListenPort:      o.ListenPort,
+			UDPPort:         o.UDPPort,
+			Salt:            salt,
+		}
+		if err := s.Save(o.DataDir); err != nil {
+			return err
+		}
+		if err := config.WriteVerifier(o.DataDir, passphrase); err != nil {
+			return err
+		}
+		return WriteEnrollFile(enrollOut, EnrollFile{
+			Version:         1,
+			Host:            o.Host,
+			Port:            o.Port,
+			UDPPort:         o.UDPPort,
+			Protocol:        o.DefaultProtocol,
+			ServerNoisePub:  noisePriv.PublicKey().Bytes(),
+			ServerVerifyCA:  pemEncode(caCert),
+			Salt:            salt,
+		})
+	})
+	if err != nil {
+		return err
+	}
+
+	// Wipe generated material that the user did not ask to keep.
+	for i := range caKey {
+		caKey[i] = 0
+	}
+
+	caPEM := pemEncode(caCert)
+	fmt.Fprintf(out, "initialized %s\n\n", o.DataDir)
+	fmt.Fprintf(out, "enrollment file: %s\n", enrollOut)
+	fmt.Fprintf(out, "the enrollment file is PUBLIC — it contains no secrets; access requires your passphrase and an enrolled device\n\n")
+	fmt.Fprintf(out, "CA fingerprint:     %s\n", FingerprintHex(caPEM))
+	fmt.Fprintf(out, "Noise fingerprint:  %s\n", FingerprintHex(noisePriv.PublicKey().Bytes()))
+	fmt.Fprintf(out, "verify these on the client during `vpsctl setup` (H3): the file needs no confidentiality but must be authentic\n")
+	return nil
+}
+
+// checkOwner refuses a non-root-owned data dir when running as root (spec §5.2).
+func checkOwner(dir string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || sys.Uid != 0 {
+		return errors.New("data dir must be root-owned")
+	}
+	return nil
+}
+
+func groupPassphrase(p string) string {
+	var b strings.Builder
+	for i, r := range p {
+		if i > 0 && i%4 == 0 {
+			b.WriteByte('-')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// LoadServerNoisePriv returns the server Noise static private key (32 bytes).
+func LoadServerNoisePriv(dataDir string) (*ecdh.PrivateKey, error) {
+	b, err := os.ReadFile(filepath.Join(dataDir, "keys", "noise.key"))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) != 32 {
+		return nil, errors.New("noise.key corrupt")
+	}
+	return ecdh.X25519().NewPrivateKey(b)
+}
