@@ -7,4 +7,7 @@ require (
 	golang.org/x/text v0.42.0
 )
 
-require golang.org/x/sys v0.48.0 // indirect
+require (
+	github.com/flynn/noise v1.1.0 // indirect
+	golang.org/x/sys v0.48.0 // indirect
+)
