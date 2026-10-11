@@ -274,6 +274,12 @@ func TestInitRejectsBadHostAndProtocol(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "--protocol") {
 		t.Fatalf("bad protocol err = %v, want --protocol rejection", err)
 	}
+	// wsn is in the allowlist (cleartext Noise-WebSocket, wsn design).
+	wsnDir := t.TempDir()
+	if err := Init(InitOptions{DataDir: wsnDir, Host: "vps.example.com", Port: 443,
+		DefaultProtocol: "wsn", Passphrase: "correct horse battery"}); err != nil {
+		t.Fatalf("wsn protocol rejected: %v", err)
+	}
 }
 
 func TestRenewRejectsBadHost(t *testing.T) {

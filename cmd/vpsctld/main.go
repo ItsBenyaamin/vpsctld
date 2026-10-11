@@ -120,7 +120,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		return errors.New("init requires a domain (--host) or a public IP (--ip)")
 	}
 	switch *proto {
-	case "tcp", "ws", "grpc", "http", "udp":
+	case "tcp", "ws", "grpc", "wsn", "http", "udp":
 	default:
 		return fmt.Errorf("unsupported protocol: %s", *proto)
 	}
@@ -254,7 +254,7 @@ func cmdServer(args []string, stdout io.Writer) error {
 	if _, err := core.ListenUDP(ctx, net.JoinHostPort("0.0.0.0", strconv.Itoa(cfg.UDPPort))); err != nil {
 		return err
 	}
-	log.Printf("listening tcp-mux on %s:%d (tcp/ws/grpc/http), udp on 0.0.0.0:%d",
+	log.Printf("listening tcp-mux on %s:%d (tcp/ws/grpc/wsn/http), udp on 0.0.0.0:%d",
 		cfg.Bind, cfg.ListenPort, cfg.UDPPort)
 	<-ctx.Done()
 	return nil

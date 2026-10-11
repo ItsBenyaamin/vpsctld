@@ -102,7 +102,7 @@ func authKDF(prof vault.Profile) []byte {
 
 // pinFlag adds the --protocol pin (spec §6.2: disables auto-failover).
 func pinFlag(fs *flag.FlagSet) *string {
-	return fs.String("protocol", "", "pin one protocol {tcp,ws,grpc,http,udp} — disables auto-failover")
+	return fs.String("protocol", "", "pin one protocol {tcp,ws,grpc,wsn,http,udp} — disables auto-failover")
 }
 
 // connectFlag adds the --connect address pin: "domain" or "ip". Both stay
@@ -113,7 +113,7 @@ func connectFlag(fs *flag.FlagSet) *string {
 
 func checkPin(pin string) error {
 	switch pin {
-	case "", "tcp", "ws", "grpc", "http", "udp":
+	case "", "tcp", "ws", "grpc", "wsn", "http", "udp":
 		return nil
 	default:
 		return fmt.Errorf("unsupported protocol: %s", pin)

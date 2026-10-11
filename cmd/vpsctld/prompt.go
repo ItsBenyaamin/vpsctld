@@ -180,7 +180,7 @@ func wizardInit(stdin io.Reader, out io.Writer, s initSettings) (initSettings, e
 	if s.udpPort, err = askPort(br, out, "udp port (0 = same as advertised)", s.udpPort, 0); err != nil {
 		return s, err
 	}
-	if s.protocol, err = askLine(br, out, "starting protocol (tcp/ws/grpc/http/udp)", s.protocol); err != nil {
+	if s.protocol, err = askLine(br, out, "starting protocol (tcp/ws/grpc/wsn/http/udp)", s.protocol); err != nil {
 		return s, err
 	}
 	if s.genPass, err = askBool(br, out, "generate a passphrase for me?", s.genPass); err != nil {

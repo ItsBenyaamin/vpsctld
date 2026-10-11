@@ -25,8 +25,8 @@ func TestE2EMatrix(t *testing.T) {
 	cfgDir := filepath.Join(t.TempDir(), "client")
 	setupClient(t, srv, cfgDir, "device1", srv.caFP)
 
-	protos := []string{"tcp", "ws", "grpc", "http", "udp"}
-	shellProtos := map[string]bool{"tcp": true, "ws": true, "grpc": true, "udp": true}
+	protos := []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
+	shellProtos := map[string]bool{"tcp": true, "ws": true, "grpc": true, "wsn": true, "udp": true}
 
 	localDir := t.TempDir()
 	localPut := filepath.Join(localDir, "put.txt")
@@ -90,7 +90,7 @@ func TestE2EMatrix(t *testing.T) {
 	}
 	// Shell last: a killed shell can leave the server-side session slot
 	// briefly held, which would flakily block the next protocol's run.
-	for _, proto := range []string{"tcp", "ws", "grpc", "udp"} {
+	for _, proto := range []string{"tcp", "ws", "grpc", "wsn", "udp"} {
 		if !shellProtos[proto] {
 			continue
 		}

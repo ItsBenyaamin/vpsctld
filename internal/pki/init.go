@@ -87,9 +87,9 @@ func Init(o InitOptions) error {
 		o.DefaultProtocol = "tcp"
 	}
 	switch o.DefaultProtocol {
-	case "tcp", "ws", "grpc", "http", "udp":
+	case "tcp", "ws", "grpc", "wsn", "http", "udp":
 	default:
-		return fmt.Errorf("--protocol %q is not a known protocol (tcp, ws, grpc, http, udp)", o.DefaultProtocol)
+		return fmt.Errorf("--protocol %q is not a known protocol (tcp, ws, grpc, wsn, http, udp)", o.DefaultProtocol)
 	}
 	if o.Port == 0 {
 		o.Port = 443

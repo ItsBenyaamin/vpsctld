@@ -27,7 +27,7 @@ const (
 var homeItems = []string{"New Shell", "New Run", "Files", "Sessions", "Sync", "Vault", "Settings", "Quit"}
 
 // protocolOrder is the left/right cycle for the Settings protocol field.
-var protocolOrder = []string{"tcp", "ws", "grpc", "http", "udp"}
+var protocolOrder = []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
 
 // Model is the root TUI state (one page at a time, plan T20).
 type Model struct {
