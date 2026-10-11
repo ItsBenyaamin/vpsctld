@@ -27,6 +27,14 @@ var branchMagic = []byte("VPSCT\x01")
 //nolint:staticcheck // ST1005: spec §7 fixes this stable message verbatim, period included.
 var ErrServerIdentity = errors.New("server identity check FAILED — wrong host or not our CA. Not retrying.")
 
+// ErrServerIdentityDomain is ErrServerIdentity when the failure happened on
+// the enrolled DOMAIN and no other target remains: the name may sit behind
+// a TLS-terminating proxy (Cloudflare, nginx proxy_pass), so the failover
+// walk continues to the remaining transports — including cleartext wsn/http
+// (wsn design §3). Identity failure at the IP stays plain ErrServerIdentity
+// (terminal).
+var ErrServerIdentityDomain = fmt.Errorf("identity check failed on the domain (a TLS-terminating proxy may be in front): %w", ErrServerIdentity)
+
 // firstNonEmpty returns the first non-empty argument.
 func firstNonEmpty(vs ...string) string {
 	for _, v := range vs {
@@ -107,15 +115,20 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 }
 
 // dialAddrs walks the profile's dial targets through try once each and
-// returns the first successful connection. An identity error stops the walk
-// (wrong host / foreign CA — never retried, never failed over, spec §7); any
-// other error falls through to the next address. With no second address it
-// surfaces the cause directly so callers keep matching sentinels like
+// returns the first successful connection. An identity error at the IP (or
+// the single shared address) stops the walk (wrong host / foreign CA —
+// never retried, never failed over, spec §7). At the DOMAIN it keeps
+// walking: the name may sit behind a TLS-terminating proxy while the direct
+// IP is still genuine (wsn design §3); exhaustion there surfaces
+// ErrServerIdentityDomain so failover continues to cleartext transports.
+// Any other error falls through to the next address. With no second address
+// it surfaces the cause directly so callers keep matching sentinels like
 // ErrUDPHandshake.
 func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 	try func(ctx context.Context, addr string) (io.ReadWriteCloser, error)) (io.ReadWriteCloser, error) {
 	targets := dialTargets(p, connect)
 	var last error
+	var identityOnDomain bool
 	for _, addr := range targets {
 		c, err := try(ctx, addr)
 		if err == nil {
@@ -123,11 +136,22 @@ func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 		}
 		last = err
 		if isIdentityError(err) {
-			return nil, err
+			// At the IP (or the single shared address) identity is
+			// terminal. At the domain, keep walking: the direct IP may
+			// still be genuine (wsn design §3).
+			if addr == p.IP || addr != p.Host {
+				return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
+			}
+			identityOnDomain = true
+			continue
 		}
+		identityOnDomain = false // a transport failure re-classes the last error
 	}
 	if last == nil {
 		return nil, errors.New("profile has no dial address")
+	}
+	if identityOnDomain {
+		return nil, fmt.Errorf("%w: %v", ErrServerIdentityDomain, last)
 	}
 	return nil, last
 }
@@ -147,6 +171,7 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 	targets := dialTargets(vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Connect: connect}, connect)
 	var last error
 	var lastAddr string
+	var identityOnDomain bool
 	for _, addr := range targets {
 		c, err := dialTLS(ctx, addr, identity, e.Port, e.ServerVerifyCA, nil)
 		if err == nil {
@@ -154,8 +179,16 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 		}
 		last, lastAddr = err, addr
 		if isIdentityError(err) {
-			return nil, err
+			// Same rule as dialAddrs (wsn design §3): terminal at the IP
+			// (or the shared single address); at the domain keep walking
+			// and, on exhaustion, let Enroll fall back to wsn.
+			if addr == e.IP || addr != e.Host {
+				return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
+			}
+			identityOnDomain = true
+			continue
 		}
+		identityOnDomain = false
 		// Out of budget: a fallback attempt would only fail on the expired
 		// context and clobber the error that names the real address.
 		if ctx.Err() != nil {
@@ -164,6 +197,9 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 	}
 	if last == nil {
 		return nil, errors.New("enrollment file has no dial address")
+	}
+	if identityOnDomain {
+		return nil, fmt.Errorf("%w: %v", ErrServerIdentityDomain, last)
 	}
 	if errors.Is(last, context.DeadlineExceeded) || errors.Is(last, os.ErrDeadlineExceeded) {
 		return nil, fmt.Errorf("cannot reach server at %s:%d — check the address and that vpsctld is running (timed out after %s)",

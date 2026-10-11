@@ -67,7 +67,7 @@ func isDefinitive(err error) bool {
 	switch {
 	case err == nil:
 		return false
-	case errors.Is(err, ErrServerIdentity),
+	case errors.Is(err, ErrServerIdentity) && !errors.Is(err, ErrServerIdentityDomain),
 		errors.Is(err, ErrServerBusy),
 		errors.Is(err, ErrAuthRejected),
 		errors.Is(err, ErrNotAuthorized),
