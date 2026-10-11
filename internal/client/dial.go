@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 
 	"vpscontroller/internal/pki"
@@ -145,18 +146,28 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 	// for target ordering — same preference + fallback rules either way.
 	targets := dialTargets(vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Connect: connect}, connect)
 	var last error
+	var lastAddr string
 	for _, addr := range targets {
 		c, err := dialTLS(ctx, addr, identity, e.Port, e.ServerVerifyCA, nil)
 		if err == nil {
 			return c, nil
 		}
-		last = err
+		last, lastAddr = err, addr
 		if isIdentityError(err) {
 			return nil, err
+		}
+		// Out of budget: a fallback attempt would only fail on the expired
+		// context and clobber the error that names the real address.
+		if ctx.Err() != nil {
+			break
 		}
 	}
 	if last == nil {
 		return nil, errors.New("enrollment file has no dial address")
+	}
+	if errors.Is(last, context.DeadlineExceeded) || errors.Is(last, os.ErrDeadlineExceeded) {
+		return nil, fmt.Errorf("cannot reach server at %s:%d — check the address and that vpsctld is running (timed out after %s)",
+			lastAddr, e.Port, enrollTimeout)
 	}
 	return nil, last
 }

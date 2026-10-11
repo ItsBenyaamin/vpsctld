@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"time"
@@ -27,7 +26,7 @@ func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []b
 	defer cancel()
 	rw, err := DialEnroll(ctx, e, connect)
 	if err != nil {
-		return nil, enrollDialErr(e, err)
+		return nil, err
 	}
 	defer rw.Close()
 	// The dial above honors ctx; the frame exchange below does not, so pin
@@ -79,14 +78,4 @@ func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []b
 			// ignore keepalive-class frames
 		}
 	}
-}
-
-// enrollDialErr turns a timed-out enrollment dial into a message that names
-// the address, instead of a bare i/o timeout that reads like a hang.
-func enrollDialErr(e *pki.EnrollFile, err error) error {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
-		return fmt.Errorf("cannot reach server at %s:%d — check the address and that vpsctld is running (timed out after %s)",
-			firstNonEmpty(e.Host, e.IP), e.Port, enrollTimeout)
-	}
-	return err
 }

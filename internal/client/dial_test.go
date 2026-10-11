@@ -1,8 +1,16 @@
 package client
 
 import (
+	"context"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"vpscontroller/internal/pki"
 	"vpscontroller/internal/vault"
 )
 
@@ -67,5 +75,56 @@ func TestIdentityHost(t *testing.T) {
 	}
 	if got := (vault.Profile{IP: "203.0.113.7"}).IdentityHost(); got != "203.0.113.7" {
 		t.Fatalf("IdentityHost() = %q, want the ip when there is no domain", got)
+	}
+}
+
+// TestDialEnrollTimeoutNamesTheDialedAddress: when the first target burns
+// the whole deadline (server accepts, then stays silent), the error must
+// name the address that actually failed — never the fallback, which only
+// "failed" because the budget was already gone. Setup prints
+// "contacting <addr>…" first; the timeout error must agree with it.
+func TestDialEnrollTimeoutNamesTheDialedAddress(t *testing.T) {
+	dir := t.TempDir()
+	if err := pki.Init(pki.InitOptions{
+		DataDir: dir, Host: "localhost", Passphrase: fixturePass,
+		EnrollOut: filepath.Join(dir, "skip.enroll"), Out: io.Discard,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	caPEM, err := os.ReadFile(filepath.Join(dir, "keys", "ca.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	e := &pki.EnrollFile{
+		Version: 1, Host: "localhost", IP: "127.0.0.1", Port: port, UDPPort: port,
+		ServerVerifyCA: caPEM, ServerNoisePub: make([]byte, 32), Salt: make([]byte, 32),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err = DialEnroll(ctx, e, "ip")
+	if err == nil {
+		t.Fatal("silent server must time out")
+	}
+	if !strings.Contains(err.Error(), "127.0.0.1:") {
+		t.Errorf("error must name the dialed address, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "localhost:") {
+		t.Errorf("error must not blame the fallback that only failed after the deadline: %v", err)
 	}
 }
