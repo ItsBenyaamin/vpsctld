@@ -317,7 +317,8 @@ func TestE2ESync(t *testing.T) {
 	// Instead drive serve, scrape the code from stdout, then join.
 	serveCmd := exec.Command(bin.vpsctl, "sync", "serve")
 	serveCmd.Env = clientEnv(dirA)
-	serveCmd.Stdin = strings.NewReader(vaultPass + "\n")
+	// stdin order: vault password, then the serve-side H4 confirmation y.
+	serveCmd.Stdin = strings.NewReader(vaultPass + "\ny\n")
 	serveOut := newSyncOutput()
 	serveCmd.Stdout = serveOut
 	serveCmd.Stderr = serveOut
@@ -364,7 +365,8 @@ func TestE2ESync(t *testing.T) {
 	// Fresh serve for the happy path.
 	serveCmd2 := exec.Command(bin.vpsctl, "sync", "serve")
 	serveCmd2.Env = clientEnv(dirA)
-	serveCmd2.Stdin = strings.NewReader(vaultPass + "\n")
+	// stdin order: vault password, then the serve-side H4 confirmation y.
+	serveCmd2.Stdin = strings.NewReader(vaultPass + "\ny\n")
 	serveOut2 := newSyncOutput()
 	serveCmd2.Stdout = serveOut2
 	serveCmd2.Stderr = serveOut2

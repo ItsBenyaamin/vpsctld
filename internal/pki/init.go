@@ -9,10 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"vpscontroller/internal/config"
 )
@@ -21,6 +21,8 @@ import (
 type InitOptions struct {
 	DataDir         string
 	Host            string
+	IP              string // public IP (direct dial, no reverse proxy)
+	ReverseProxy    bool   // domain is reachable through nginx/etc
 	Bind            string
 	DefaultProtocol string
 	Port            int
@@ -71,6 +73,9 @@ func Init(o InitOptions) error {
 	}
 	if o.DataDir == "" || o.Host == "" {
 		return errors.New("init requires --data-dir and --host")
+	}
+	if o.IP != "" && net.ParseIP(o.IP) == nil {
+		return fmt.Errorf("--ip %q is not a valid IP address", o.IP)
 	}
 	if o.Bind == "" {
 		o.Bind = "0.0.0.0"
@@ -130,7 +135,7 @@ func Init(o InitOptions) error {
 	if err != nil {
 		return err
 	}
-	serverDER, err := newServerCert(o.Host, caCert, caKey, serverPub)
+	serverDER, err := newServerCert(o.Host, o.IP, caCert, caKey, serverPub)
 	if err != nil {
 		return err
 	}
@@ -176,6 +181,8 @@ func Init(o InitOptions) error {
 
 		s := &config.Server{
 			Host:            o.Host,
+			IP:              o.IP,
+			ReverseProxy:    o.ReverseProxy,
 			Bind:            o.Bind,
 			DefaultProtocol: o.DefaultProtocol,
 			Port:            o.Port,
@@ -192,6 +199,8 @@ func Init(o InitOptions) error {
 		return WriteEnrollFile(enrollOut, EnrollFile{
 			Version:        1,
 			Host:           o.Host,
+			IP:             o.IP,
+			ReverseProxy:   o.ReverseProxy,
 			Port:           o.Port,
 			UDPPort:        o.UDPPort,
 			Protocol:       o.DefaultProtocol,
@@ -219,21 +228,7 @@ func Init(o InitOptions) error {
 	return nil
 }
 
-// checkOwner refuses a non-root-owned data dir when running as root (spec §5.2).
-func checkOwner(dir string) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	st, err := os.Stat(dir)
-	if err != nil {
-		return err
-	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || sys.Uid != 0 {
-		return errors.New("data dir must be root-owned")
-	}
-	return nil
-}
+// checkOwner is platform-specific (owner_unix.go / owner_windows.go).
 
 func groupPassphrase(p string) string {
 	var b strings.Builder

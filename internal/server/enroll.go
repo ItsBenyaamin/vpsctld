@@ -3,10 +3,10 @@ package server
 import (
 	"context"
 	"crypto/subtle"
-	"log"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"log"
 
 	"vpscontroller/internal/config"
 	"vpscontroller/internal/pki"
@@ -29,10 +29,12 @@ func (c *Core) handleEnroll(ctx context.Context, fw *frameWriter, h protocol.Hel
 	if live.EnrollmentClosed {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "enrollment closed"})
 		log.Printf("enrollment rejected (closed) from %s", clientIP)
+		c.authFail(clientIP) // post-challenge rejects also burn (review #4)
 		return errEnrollClosed
 	}
 	if h.DeviceName == "" || len(h.CSR) == 0 || len(h.NoisePub) != 32 {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "invalid enrollment request"})
+		c.authFail(clientIP)
 		return errors.New("invalid enrollment request")
 	}
 
@@ -73,6 +75,7 @@ func (c *Core) handleEnroll(ctx context.Context, fw *frameWriter, h protocol.Hel
 	}); err != nil {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: err.Error()})
 		log.Printf("enrollment rejected from %s: %v", clientIP, err)
+		c.authFail(clientIP)
 		return err
 	}
 
@@ -106,6 +109,13 @@ func (c *Core) handleEnroll(ctx context.Context, fw *frameWriter, h protocol.Hel
 // and authorized(meta) matched serial+SPKI; the CSR's pubkey must equal the
 // handshake-extracted SPKI or the renewal is rejected — a renew can never
 // register a new key.
+//
+// ORDERING INVARIANT (M-7): reachable ONLY from serveAfterHello's dispatch
+// (step 9), i.e. strictly AFTER authorized(meta) — the SPKI match against
+// meta.PeerPub below is the second half of the identity check, not a stand-
+// alone one. Never call this from a transport before the allowlist gate: a
+// renew must not be reachable by any peer that has not already matched an
+// allowlisted serial+SPKI on this very connection.
 func (c *Core) handleRenew(fw *frameWriter, h protocol.Hello, meta ConnMeta) error {
 	if len(h.CSR) == 0 {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "invalid renewal request"})

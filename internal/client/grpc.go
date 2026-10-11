@@ -29,11 +29,11 @@ func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
-	cfg, err := clientTLSConfig(p.Host, p.ServerVerifyCA, &cert)
+	cfg, err := clientTLSConfig(p.IdentityHost(), p.ServerVerifyCA, &cert)
 	if err != nil {
 		return nil, err
 	}
-	addr := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	addr := net.JoinHostPort(p.DialHost(), strconv.Itoa(p.Port))
 
 	d := tls.Dialer{Config: cfg}
 	tc, err := d.DialContext(ctx, "tcp", addr)

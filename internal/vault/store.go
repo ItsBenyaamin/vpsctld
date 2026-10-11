@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 
 	"golang.org/x/crypto/bcrypt"
@@ -255,6 +257,10 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
+// atomicWrite writes the vault via temp-file + rename with fsync on both the
+// temp file and the containing directory (M-3): without a dir fsync a crash
+// right after the rename can leave the vault zero-length or half-written on
+// ext4 — every profile lost, permanently, with no backup slot.
 func atomicWrite(path string, b []byte) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
@@ -264,11 +270,40 @@ func atomicWrite(path string, b []byte) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("cannot enforce 0600: %w", err)
 	}
+	if err := syncTempFile(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return nil
+	return syncDir(filepath.Dir(path))
+}
+
+// syncTempFile fsyncs an already-closed file's contents.
+func syncTempFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+// syncDir fsyncs a directory so a completed rename's dirent is durable.
+// No-op on Windows: FlushFileBuffers on a directory handle fails with
+// ERROR_ACCESS_DENIED there, which would fail every vault save (review #3).
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 func zero(b []byte) {

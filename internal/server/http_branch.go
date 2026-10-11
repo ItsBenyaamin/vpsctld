@@ -1,12 +1,12 @@
 package server
 
 import (
-	"log"
 	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"sync"
@@ -62,25 +62,47 @@ func (c *Core) handleHTTPClear(ctx context.Context, conn net.Conn, br *bufio.Rea
 // (wrong verifier) — those are plain HTTP statuses.
 func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || (r.URL.Path != "/" && r.URL.Path != "/exec") {
-		http.NotFound(w, r) // neutral 404 — a garbage probe sees a boring server
+		http.NotFound(w, r) // neutral 404 — a garbage probe sees a boring server.
+		// Deliberately NOT authFail (H1): Internet-wide path scanners hit
+		// every address with GETs; recording those would let the whole
+		// Internet drain the global budget and lock the operator out.
+		// Failure accounting starts where a request could have
+		// authenticated.
+		return
+	}
+	// H1 (budget-blocked admission): while the global failure budget is
+	// blocked, cleartext HTTP — which carries no certificate — is starved
+	// before the body is even read. Legit clients fail over to a TLS
+	// transport, where the identity bypass in ServeConn lets them through
+	// and their success clears the block. Not recorded again: a
+	// blocked-state drop must not extend the block.
+	if !c.budget.Allow() {
+		log.Printf("budget blocked: request from %s dropped", hostOf(r.RemoteAddr))
+		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxHTTPBody)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+		c.authFail(hostOf(r.RemoteAddr)) // H1: oversize/aborted body = garbage probe
 		return
 	}
 	msg1, sealed, err := noiseconn.SplitHandshakeBody(body)
 	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		c.authFail(hostOf(r.RemoteAddr)) // H1: malformed body counts against the budget
 		return
 	}
 
 	// Seen-cache first — zero Noise work, zero execution on replay
 	// (spec §5.9 layer 1).
 	if c.seen.hit(seenKey(msg1)) {
+		// H1: a byte-identical msg1 can only be a replay — clients mint a
+		// fresh ephemeral per attempt and never resend identical bytes —
+		// so it burns an attempt like any other reject.
 		http.Error(w, "authentication failed", http.StatusConflict)
+		c.authFail(hostOf(r.RemoteAddr))
 		return
 	}
 
@@ -88,19 +110,26 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 	if err != nil {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		log.Printf("authentication failed from %s", hostOf(r.RemoteAddr))
+		c.authFail(hostOf(r.RemoteAddr)) // H1: bad IK msg1 = one burned attempt
 		return
 	}
 	plaintext, err := so.OpenRequest(sealed)
 	if err != nil {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
+		c.authFail(hostOf(r.RemoteAddr)) // H1: sealed payload fails to open
 		return
 	}
 	h, err := parseHTTPPayload(so.Transcript(), plaintext, c.verifier)
 	if err != nil {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		log.Printf("authentication failed from %s", hostOf(r.RemoteAddr))
+		c.authFail(hostOf(r.RemoteAddr)) // H1: transcript HMAC failure
 		return
 	}
+	// The transcript HMAC is this transport's challenge equivalent: clear
+	// both failure counters (spec §4 invariant 8 — availability-first),
+	// exactly like the TLS challenge path does in ServeConn.
+	c.authSucceed(hostOf(r.RemoteAddr))
 
 	resp := &respConn{}
 	fw := newFrameWriter(resp)

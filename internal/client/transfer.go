@@ -307,6 +307,12 @@ func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, loca
 			if derr != nil || off != want {
 				return fmt.Errorf("invalid chunk offset from server")
 			}
+			if want+int64(len(data)) > offer.Size {
+				// M-1: cap the receive at the server-advertised size — a hostile
+				// or broken server streaming past its own Offer must never grow
+				// the local file unbounded (disk-fill from the receive side).
+				return fmt.Errorf("server streamed %d bytes past the advertised size", want+int64(len(data))-offer.Size)
+			}
 			if _, err := hash.Write(data); err != nil {
 				return err
 			}
@@ -321,6 +327,9 @@ func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, loca
 			var done protocol.FileDone
 			if err := json.Unmarshal(payload, &done); err != nil {
 				return fmt.Errorf("bad file done from server")
+			}
+			if want != offer.Size {
+				return fmt.Errorf("incomplete transfer: got %d of %d bytes", want, offer.Size)
 			}
 			if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), done.SHA256) {
 				return errors.New("sha256 mismatch")

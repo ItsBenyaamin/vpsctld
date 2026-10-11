@@ -120,8 +120,14 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 		}
 	}()
 
-	// main loop: remote output → filtered stdout; Exit/Error → done.
-	filter := &oscFilter{}
+	// main loop: remote output → filtered stdout; Exit/Error → done. This
+	// is a live PTY: OSC (clipboard/title/hyperlink) is still stripped on
+	// every path (spec §4.14), but DEC private-mode CSI toggles pass
+	// through — full-screen programs (vim, less, tmux) cannot work without
+	// them. The residual risk (a hostile server reconfiguring terminal
+	// modes during an interactive session) is documented in osc52.go and
+	// audit.md M-2.
+	filter := newPTYFilter()
 	for {
 		typ, payload, err := protocol.ReadFrame(rw)
 		if err != nil {

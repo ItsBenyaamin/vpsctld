@@ -260,7 +260,7 @@ func TestRevokeRenewEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
-	_, err = client.Enroll(ctx, "127.0.0.1", port, caPEM, verifier, "late", csrPEM, noiseKey.PublicKey().Bytes())
+	_, err = client.Enroll(ctx, &pki.EnrollFile{Host: "127.0.0.1", Port: port, ServerVerifyCA: caPEM}, "", verifier, "late", csrPEM, noiseKey.PublicKey().Bytes())
 	if err == nil || !strings.Contains(err.Error(), "enrollment closed") {
 		t.Fatalf("enroll over closed window err = %v", err)
 	}

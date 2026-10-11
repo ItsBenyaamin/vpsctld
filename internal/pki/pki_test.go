@@ -207,7 +207,7 @@ func TestRenewRollsServerCertOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(filepath.Join(dir, "keys", "server.crt"))
-	if err := Renew(dir); err != nil {
+	if err := Renew(dir, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.ReadFile(filepath.Join(dir, "keys", "server.crt"))

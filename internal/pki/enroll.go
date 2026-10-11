@@ -3,13 +3,13 @@ package pki
 import (
 	"bytes"
 	"crypto/ed25519"
-	"math/big"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"time"
 )
@@ -19,6 +19,8 @@ import (
 type EnrollFile struct {
 	Version        int    `json:"version"`
 	Host           string `json:"host"`
+	IP             string `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
+	ReverseProxy   bool   `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
 	Port           int    `json:"port"`
 	UDPPort        int    `json:"udp_port"`
 	Protocol       string `json:"protocol"`

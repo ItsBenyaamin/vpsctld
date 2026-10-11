@@ -1,0 +1,71 @@
+package client
+
+import (
+	"testing"
+
+	"vpscontroller/internal/vault"
+)
+
+// The address model (design review 2026-10-11): reverse_proxy means the
+// domain is reachable, so prefer it; without one the direct IP is preferred.
+// The non-preferred address always stays as the fallback, and --connect
+// pins the order for one invocation.
+func TestDialTargetsOrdering(t *testing.T) {
+	both := vault.Profile{Host: "edge.example.com", IP: "203.0.113.7"}
+	cases := []struct {
+		name string
+		p    vault.Profile
+		want []string
+	}{
+		{"reverse proxy prefers domain", vault.Profile{Host: both.Host, IP: both.IP, ReverseProxy: true},
+			[]string{"edge.example.com", "203.0.113.7"}},
+		{"no reverse proxy prefers ip", vault.Profile{Host: both.Host, IP: both.IP},
+			[]string{"203.0.113.7", "edge.example.com"}},
+		{"pin domain inverts a no-proxy profile", vault.Profile{Host: both.Host, IP: both.IP, Connect: "domain"},
+			[]string{"edge.example.com", "203.0.113.7"}},
+		{"pin ip inverts a reverse-proxy profile", vault.Profile{Host: both.Host, IP: both.IP, ReverseProxy: true, Connect: "ip"},
+			[]string{"203.0.113.7", "edge.example.com"}},
+		{"ip only yields one target", vault.Profile{IP: "203.0.113.7"},
+			[]string{"203.0.113.7"}},
+		{"domain only yields one target", vault.Profile{Host: "edge.example.com"},
+			[]string{"edge.example.com"}},
+		// Host and IP identical means there is only one address to try.
+		{"host equal to ip collapses to one", vault.Profile{Host: "203.0.113.7", IP: "203.0.113.7", ReverseProxy: true},
+			[]string{"203.0.113.7"}},
+		{"empty profile yields no targets", vault.Profile{}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := dialTargets(c.p, "")
+			if len(got) != len(c.want) {
+				t.Fatalf("dialTargets() = %v, want %v", got, c.want)
+			}
+			for i := range got {
+				if got[i] != c.want[i] {
+					t.Fatalf("dialTargets() = %v, want %v", got, c.want)
+				}
+			}
+		})
+	}
+}
+
+// The connect parameter (per-invocation) must beat the profile's stored
+// Connect, so `vpsctl --connect` on the command line always wins.
+func TestDialTargetsParameterBeatsProfile(t *testing.T) {
+	p := vault.Profile{Host: "edge.example.com", IP: "203.0.113.7", ReverseProxy: true, Connect: "ip"}
+	got := dialTargets(p, "domain")
+	if len(got) != 2 || got[0] != "edge.example.com" {
+		t.Fatalf("parameter lost to profile: got %v, want domain first", got)
+	}
+}
+
+// IdentityHost drives the TLS ServerName: the domain when one exists, so a
+// client dialing by IP still validates the cert against the domain.
+func TestIdentityHost(t *testing.T) {
+	if got := (vault.Profile{Host: "edge.example.com", IP: "203.0.113.7"}).IdentityHost(); got != "edge.example.com" {
+		t.Fatalf("IdentityHost() = %q, want the domain", got)
+	}
+	if got := (vault.Profile{IP: "203.0.113.7"}).IdentityHost(); got != "203.0.113.7" {
+		t.Fatalf("IdentityHost() = %q, want the ip when there is no domain", got)
+	}
+}

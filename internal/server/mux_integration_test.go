@@ -116,8 +116,8 @@ func (f *muxFixture) enroll(name string) vault.Profile {
 		f.t.Fatal(err)
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
-	certPEM, err := client.Enroll(context.Background(), "127.0.0.1", f.port,
-		f.caPEM, f.verifier, name, csrPEM, noiseKey.PublicKey().Bytes())
+	certPEM, err := client.Enroll(context.Background(), &pki.EnrollFile{Host: "127.0.0.1", Port: f.port, ServerVerifyCA: f.caPEM}, "",
+		f.verifier, name, csrPEM, noiseKey.PublicKey().Bytes())
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func TestMuxClosedEnrollmentRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
-	_, err = client.Enroll(testCtx(t), "127.0.0.1", f.port, f.caPEM, f.verifier,
+	_, err = client.Enroll(testCtx(t), &pki.EnrollFile{Host: "127.0.0.1", Port: f.port, ServerVerifyCA: f.caPEM}, "", f.verifier,
 		"late", csrPEM, noiseKey.PublicKey().Bytes())
 	if err == nil || err.Error() != "enrollment closed" {
 		t.Fatalf("err = %v, want enrollment closed", err)

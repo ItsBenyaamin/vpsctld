@@ -57,14 +57,14 @@ func (s *sessionViewState) view() string {
 		if s.cmd == "" {
 			out += "command: " + s.cmdInput + "█\n"
 		} else {
-			out += dimStyle.Render("$ " + s.cmd) + "\n"
+			out += dimStyle.Render("$ "+s.cmd) + "\n"
 			out += string(s.transcript())
 			if s.done {
 				out += fmt.Sprintf("\n[exit %d]", s.exitCode)
 			}
 		}
 	case svReplay:
-		out += dimStyle.Render("replay — " + s.name) + "\n"
+		out += dimStyle.Render("replay — "+s.name) + "\n"
 		out += string(s.replay)
 	}
 	return paneStyle.Render(out)
@@ -77,10 +77,10 @@ type shellExec struct {
 	inner func() error
 }
 
-func (c shellExec) Run() error               { return c.inner() }
-func (c shellExec) SetStdin(io.Reader)       {}
-func (c shellExec) SetStdout(io.Writer)      {}
-func (c shellExec) SetStderr(io.Writer)      {}
+func (c shellExec) Run() error          { return c.inner() }
+func (c shellExec) SetStdin(io.Reader)  {}
+func (c shellExec) SetStdout(io.Writer) {}
+func (c shellExec) SetStderr(io.Writer) {}
 
 func (s *sessionViewState) startShell(m *Model) tea.Cmd {
 	if m.store == nil {

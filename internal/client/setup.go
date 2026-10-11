@@ -72,10 +72,11 @@ func certSerialHex(certPEM []byte) (string, error) {
 
 // SetupOpts configures Setup (spec §6.2, H3 fingerprint verification).
 type SetupOpts struct {
-	EnrollPath  string   // empty → prompt
-	Fingerprint string   // non-empty → assert against CA or Noise fingerprint instead of prompting
-	Add         bool     // enroll into an existing vault
-	DeviceName  string   // empty → prompt
+	EnrollPath  string // empty → prompt
+	Fingerprint string // non-empty → assert against CA or Noise fingerprint instead of prompting
+	Add         bool   // enroll into an existing vault
+	Connect     string // "domain"/"ip"/"" — pins the address used for enrollment and stored on the profile
+	DeviceName  string // empty → prompt
 	Stdin       io.Reader
 	Stdout      io.Writer
 }
@@ -115,6 +116,17 @@ func Setup(o SetupOpts) error {
 	noiseFP := pki.FingerprintHex(e.ServerNoisePub)
 	fmt.Fprintf(out, "CA fingerprint:     %s\n", caFP)
 	fmt.Fprintf(out, "Noise fingerprint:  %s\n", noiseFP)
+	// Show the address we are about to dial BEFORE asking for secrets: a
+	// wrong or unreachable target is the single most common setup failure,
+	// and it is silent without this line (design review 2026-10-11).
+	targets := dialTargets(vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Connect: o.Connect}, o.Connect)
+	if len(targets) > 0 {
+		fmt.Fprintf(out, "enrolling via:      %s:%d", targets[0], e.Port)
+		if len(targets) > 1 {
+			fmt.Fprintf(out, " (fallback %s:%d)", targets[1], e.Port)
+		}
+		fmt.Fprintln(out)
+	}
 	if fp := strings.ToLower(strings.TrimSpace(o.Fingerprint)); fp != "" {
 		if fp != caFP && fp != noiseFP {
 			return errors.New("fingerprint does not match — expected the SHA-256 shown by vpsctld init")
@@ -143,7 +155,7 @@ func Setup(o SetupOpts) error {
 		return errors.New("device name required")
 	}
 
-	profile, err := EnrollProfile(e, connPass, deviceName)
+	profile, err := EnrollProfile(e, connPass, deviceName, o.Connect)
 	if err != nil {
 		return err
 	}
@@ -192,7 +204,7 @@ func Setup(o SetupOpts) error {
 // serial) and returns the ready-to-store profile. Shared by `vpsctl setup`
 // and the TUI enrollment wizard (plan T20) — the private key never leaves
 // this machine (spec §5.3).
-func EnrollProfile(e *pki.EnrollFile, connPass, deviceName string) (vault.Profile, error) {
+func EnrollProfile(e *pki.EnrollFile, connPass, deviceName, connect string) (vault.Profile, error) {
 	_, devPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return vault.Profile{}, err
@@ -206,7 +218,7 @@ func EnrollProfile(e *pki.EnrollFile, connPass, deviceName string) (vault.Profil
 		return vault.Profile{}, err
 	}
 	verifier := auth.KDF(connPass, e.Salt)
-	certPEM, err := Enroll(context.Background(), e.Host, e.Port, e.ServerVerifyCA, verifier, deviceName, csrPEM, noisePriv.PublicKey().Bytes())
+	certPEM, err := Enroll(context.Background(), e, connect, verifier, deviceName, csrPEM, noisePriv.PublicKey().Bytes())
 	if err != nil {
 		return vault.Profile{}, err
 	}
@@ -218,6 +230,9 @@ func EnrollProfile(e *pki.EnrollFile, connPass, deviceName string) (vault.Profil
 		ID:               deviceName,
 		Name:             deviceName,
 		Host:             e.Host,
+		IP:               e.IP,
+		ReverseProxy:     e.ReverseProxy,
+		Connect:          connect,
 		Port:             e.Port,
 		UDPPort:          e.UDPPort,
 		Protocol:         e.Protocol,

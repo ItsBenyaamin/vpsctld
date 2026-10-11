@@ -2,10 +2,10 @@ package client
 
 import (
 	"crypto/rand"
-	"fmt"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 
 	"vpscontroller/internal/auth"

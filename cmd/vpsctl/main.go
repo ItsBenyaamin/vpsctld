@@ -31,6 +31,12 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	// help with no command prints the full reference. `vpsctl` with no
+	// arguments still launches the TUI (spec §6.2).
+	if len(args) > 0 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
+		printUsage(stdout)
+		return 0, nil
+	}
 	if len(args) == 0 {
 		// TUI (Task 20) — no arguments launches the full-screen app.
 		vp, err := client.VaultPath()
@@ -62,7 +68,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 		fmt.Fprintf(stdout, "vpsctl %s\n", version)
 		return 0, nil
 	default:
-		return 1, fmt.Errorf("unknown command %q — usage: vpsctl <setup|shell|run|put|get|renew|export|import|sync|version>", args[0])
+		return 1, fmt.Errorf("unknown command %q — run `vpsctl help` for the full reference", args[0])
 	}
 }
 
@@ -71,7 +77,10 @@ func fail(err error) (int, error) { return client.ExitCode(err), err }
 
 // unlock prompts for the vault password and resolves the requested profile
 // plus its cached verifier (Argon2id once per CLI invocation — spec §6.2).
-func unlock(p *client.Prompter, profileName string) (*vault.Store, vault.Profile, []byte, error) {
+// connect pins the dial address ("domain"/"ip"/"") by storing it on the
+// in-memory copy only — it is never persisted, so it cannot leak into the
+// vault or a sync.
+func unlock(p *client.Prompter, profileName, connect string) (*vault.Store, vault.Profile, []byte, error) {
 	s, err := client.OpenVault(p)
 	if err != nil {
 		return nil, vault.Profile{}, nil, err
@@ -81,6 +90,7 @@ func unlock(p *client.Prompter, profileName string) (*vault.Store, vault.Profile
 		s.Close()
 		return nil, vault.Profile{}, nil, err
 	}
+	prof.Connect = connect
 	return s, prof, authKDF(prof), nil
 }
 
@@ -93,12 +103,27 @@ func pinFlag(fs *flag.FlagSet) *string {
 	return fs.String("protocol", "", "pin one protocol {tcp,ws,grpc,http,udp} — disables auto-failover")
 }
 
+// connectFlag adds the --connect address pin: "domain" or "ip". Both stay
+// available as fallbacks in the order the other one would have used.
+func connectFlag(fs *flag.FlagSet) *string {
+	return fs.String("connect", "", "prefer dialing the domain or the ip {domain,ip} — the other stays as fallback")
+}
+
 func checkPin(pin string) error {
 	switch pin {
 	case "", "tcp", "ws", "grpc", "http", "udp":
 		return nil
 	default:
 		return fmt.Errorf("unsupported protocol: %s", pin)
+	}
+}
+
+func checkConnect(c string) error {
+	switch c {
+	case "", "domain", "ip":
+		return nil
+	default:
+		return fmt.Errorf("unsupported connect target: %s (want domain or ip)", c)
 	}
 }
 
@@ -114,11 +139,16 @@ func cmdSetup(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	enroll := fs.String("enroll", "", "path to client.enroll")
 	fp := fs.String("fingerprint", "", "expected CA/Noise fingerprint (skips the confirm prompt)")
 	add := fs.Bool("add", false, "enroll this machine as another device")
+	connect := connectFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
+	if err := checkConnect(*connect); err != nil {
+		return 1, err
+	}
 	if err := client.Setup(client.SetupOpts{
-		EnrollPath: *enroll, Fingerprint: *fp, Add: *add, Stdin: stdin, Stdout: stdout,
+		EnrollPath: *enroll, Fingerprint: *fp, Add: *add, Connect: *connect,
+		Stdin: stdin, Stdout: stdout,
 	}); err != nil {
 		return fail(err)
 	}
@@ -131,14 +161,18 @@ func cmdShell(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, er
 	fs.SetOutput(stdout)
 	profile := fs.String("profile", "", "profile name")
 	pin := pinFlag(fs)
+	connect := connectFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if err := checkPin(*pin); err != nil {
 		return 1, err
 	}
+	if err := checkConnect(*connect); err != nil {
+		return 1, err
+	}
 	p := client.NewPrompter(stdin, stdout)
-	s, prof, verifier, err := unlock(p, *profile)
+	s, prof, verifier, err := unlock(p, *profile, *connect)
 	if err != nil {
 		return fail(err)
 	}
@@ -157,10 +191,14 @@ func cmdRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, erro
 	fs.SetOutput(stdout)
 	profile := fs.String("profile", "", "profile name")
 	pin := pinFlag(fs)
+	connect := connectFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if err := checkPin(*pin); err != nil {
+		return 1, err
+	}
+	if err := checkConnect(*connect); err != nil {
 		return 1, err
 	}
 	cmdArgs := fs.Args()
@@ -168,7 +206,7 @@ func cmdRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, erro
 		return 1, errors.New("usage: vpsctl run --profile <p> [--protocol X] -- cmd")
 	}
 	p := client.NewPrompter(stdin, stdout)
-	s, prof, verifier, err := unlock(p, *profile)
+	s, prof, verifier, err := unlock(p, *profile, *connect)
 	if err != nil {
 		return fail(err)
 	}
@@ -202,10 +240,14 @@ func cmdPutGet(args []string, stdin io.Reader, stdout, stderr io.Writer, isPut b
 	fs.SetOutput(stdout)
 	profile := fs.String("profile", "", "profile name")
 	pin := pinFlag(fs)
+	connect := connectFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if err := checkPin(*pin); err != nil {
+		return 1, err
+	}
+	if err := checkConnect(*connect); err != nil {
 		return 1, err
 	}
 	pos := fs.Args()
@@ -213,7 +255,7 @@ func cmdPutGet(args []string, stdin io.Reader, stdout, stderr io.Writer, isPut b
 		return 1, fmt.Errorf("usage: vpsctl %s --profile <p> [--protocol X] <local> [remote] | <remote> [local]", name)
 	}
 	p := client.NewPrompter(stdin, stdout)
-	s, prof, verifier, err := unlock(p, *profile)
+	s, prof, verifier, err := unlock(p, *profile, *connect)
 	if err != nil {
 		return fail(err)
 	}
@@ -255,7 +297,7 @@ func cmdRenew(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 		return 1, err
 	}
 	p := client.NewPrompter(stdin, stdout)
-	s, prof, verifier, err := unlock(p, *profile)
+	s, prof, verifier, err := unlock(p, *profile, "")
 	if err != nil {
 		return fail(err)
 	}
@@ -280,6 +322,29 @@ func cmdExport(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	if len(args) != 1 {
 		return 1, errors.New("usage: vpsctl export <file.vpx>")
 	}
+	// M-6: refuse anything that is not a regular local file path — an
+	// existing directory, a device, or any non-regular target must never
+	// receive a vault export (a stray `vpsctl export /dev/sda` would
+	// otherwise happily write ciphertext into a block device).
+	dest := args[0]
+	if fi, serr := os.Lstat(dest); serr == nil { // Lstat: a symlink is not a regular file (review #11)
+		if !fi.Mode().IsRegular() {
+			return fail(errors.New("refusing to export — target already exists and is not a regular file"))
+		}
+		// Existing regular file: confirm before overwrite.
+		pre := client.NewPrompter(stdin, stdout)
+		ok, cerr := pre.Confirm(fmt.Sprintf("%s exists — overwrite? [y/N] ", dest))
+		if cerr != nil {
+			return fail(cerr)
+		}
+		if !ok {
+			fmt.Fprintln(stdout, "cancelled — nothing written")
+			return 0, nil
+		}
+	} else if !os.IsNotExist(serr) {
+		return fail(serr)
+	}
+	args[0] = dest
 	p := client.NewPrompter(stdin, stdout)
 	s, err := client.OpenVault(p)
 	if err != nil {
@@ -419,7 +484,26 @@ func cmdSyncServe(args []string, stdin io.Reader, stdout io.Writer) (int, error)
 	for _, ip := range client.LanIPs() {
 		fmt.Fprintf(stdout, "  %s\n", net.JoinHostPort(ip, fmt.Sprint(port)))
 	}
-	fmt.Fprintf(stdout, "pairing code: %s\nexpires in %s, single use\n", client.FormatCode(code), syncTimeout)
+	// H4: the serve side must state exactly how sensitive the payload is and
+	// confirm BEFORE the listener accepts anything. The vault carries private
+	// keys (device TLS key, client Noise static) and the connection
+	// passphrase — leaking one pairing code means full device impersonation,
+	// silently and permanently. The e2e/CLI paths drive this prompt via
+	// a "y" line appended to stdin (see e2e TestE2ESync).
+	fmt.Fprintln(stdout, "this transfer includes every profile's private keys (device TLS key,")
+	fmt.Fprintln(stdout, "client Noise static) and the connection passphrase")
+	// The pairing code itself is revealed only after confirmation.
+	ok, cerr := p.Confirm("serve the full vault to the pairing-code holder? [y/N] ")
+	if cerr != nil {
+		_ = l.Close()
+		return fail(cerr)
+	}
+	if !ok {
+		_ = l.Close()
+		fmt.Fprintln(stdout, "cancelled — vault not served")
+		return 0, nil
+	}
+	fmt.Fprintf(stdout, "\npairing code: %s\nexpires in %s, single use\n", client.FormatCode(code), syncTimeout)
 	_, err = client.SyncServe(l, code, *s.Data(), syncTimeout)
 	if err != nil {
 		return fail(err)

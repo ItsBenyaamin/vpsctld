@@ -101,6 +101,35 @@ func TestTransferPutResumesFromPreseededPart(t *testing.T) {
 	}
 }
 
+// Review Critical #2: a stale .part LARGER than the new local file must be
+// truncated down to the offered size — the old code acked the oversize
+// offset, the client hard-failed before sending any frames, and the .part
+// was never hash-checked/discarded, bricking retries for that path forever.
+// With the clamp the first attempt hash-mismatches (stale content) and
+// discards the .part; the retry then succeeds.
+func TestTransferPutOversizedPartResume(t *testing.T) {
+	f := startMux(t)
+	p := f.enroll("laptop")
+	local, wantSHA := srcFile(t, 1<<10)
+	remote := filepath.Join(t.TempDir(), "remote.bin")
+	// Stale staging left by an earlier, larger upload.
+	if err := os.WriteFile(remote+".part", make([]byte, 4<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Put(testCtx(t), p, f.verifier, local, remote, nil); err == nil {
+		t.Fatal("first put over stale oversized .part: want sha mismatch, got nil")
+	}
+	if _, err := os.Stat(remote + ".part"); !os.IsNotExist(err) {
+		t.Fatalf(".part not discarded after sha mismatch: %v", err)
+	}
+	if err := client.Put(testCtx(t), p, f.verifier, local, remote, nil); err != nil {
+		t.Fatalf("retry after discard: %v", err)
+	}
+	if got := fileSHA(t, remote); got != wantSHA {
+		t.Fatalf("sha = %s, want %s", got, wantSHA)
+	}
+}
+
 // (c) a get aborted mid-stream leaves a partial local file; re-issuing
 // resumes from it and the final hash matches.
 func TestTransferGetResumesAfterAbort(t *testing.T) {

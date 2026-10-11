@@ -5,14 +5,15 @@ import (
 	"errors"
 	"time"
 
+	"vpscontroller/internal/pki"
 	"vpscontroller/internal/protocol"
 )
 
 // Enroll performs the bootstrap enrollment (spec §5.3): TLS WITHOUT a client
 // cert, passphrase challenge, enroll Hello with a fresh CSR + Noise static.
 // Returns the signed device certificate (PEM) on success.
-func Enroll(ctx context.Context, host string, port int, verifyCA, verifier []byte, deviceName string, csrPEM, noisePub []byte) ([]byte, error) {
-	rw, err := DialEnroll(ctx, host, port, verifyCA)
+func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []byte, deviceName string, csrPEM, noisePub []byte) ([]byte, error) {
+	rw, err := DialEnroll(ctx, e, connect)
 	if err != nil {
 		return nil, err
 	}

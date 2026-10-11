@@ -16,10 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
-
-	"golang.org/x/term"
 
 	"vpscontroller/internal/config"
 	"vpscontroller/internal/pki"
@@ -44,8 +41,13 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) > 0 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
+		printUsage(stdout)
+		return nil
+	}
 	if len(args) == 0 {
-		return errors.New("usage: vpsctld <init|enroll-file|install|server|renew|revoke|enrollment|version>")
+		printUsage(stdout)
+		return errors.New("no command given")
 	}
 	switch args[0] {
 	case "init":
@@ -66,44 +68,20 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "vpsctld %s\n", version)
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q — usage: vpsctld <init|enroll-file|install|server|renew|revoke|enrollment|version>", args[0])
+		return fmt.Errorf("unknown command %q — run `vpsctld help` for the full reference", args[0])
 	}
-}
-
-// passReader reads a passphrase twice without echo: terminal fd when stdin
-// is a TTY, shared line-reader otherwise (tests, pipes).
-type passReader struct {
-	f  *os.File
-	br *bufio.Reader
-}
-
-func newPassReader(stdin io.Reader) *passReader {
-	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		return &passReader{f: f}
-	}
-	return &passReader{br: bufio.NewReader(stdin)}
-}
-
-func (p *passReader) read(prompt string, stdout io.Writer) (string, error) {
-	fmt.Fprint(stdout, prompt)
-	if p.f != nil {
-		b, err := term.ReadPassword(int(p.f.Fd()))
-		fmt.Fprintln(stdout)
-		return string(b), err
-	}
-	line, err := p.br.ReadString('\n')
-	if err != nil && line == "" {
-		return "", err
-	}
-	return strings.TrimRight(line, "\r\n"), nil
 }
 
 func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stdout)
+	interactive := fs.Bool("interactive", false, "step through every setting with prompts (alias -i)")
+	iShort := fs.Bool("i", false, "alias for --interactive")
 	dataDir := fs.String("data-dir", "/etc/vpsctld", "data directory")
-	host := fs.String("host", "", "advertised host (IP or DNS name)")
-	port := fs.Int("port", 443, "advertised port")
+	host := fs.String("host", "", "advertised domain (DNS name clients verify the cert against)")
+	ip := fs.String("ip", "", "public IP clients dial directly, without a reverse proxy")
+	reverseProxy := fs.Bool("reverse-proxy", false, "the domain is reachable through nginx or another reverse proxy on --port")
+	port := fs.Int("port", 443, "advertised port clients dial (and what the reverse proxy listens on)")
 	bind := fs.String("bind", "0.0.0.0", "TCP mux bind address")
 	listenPort := fs.Int("listen-port", 0, "TCP mux bind port (0 = same as --port)")
 	udpPort := fs.Int("udp-port", 0, "UDP bind+advertise port (0 = same as --port)")
@@ -114,8 +92,21 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *host == "" {
-		return errors.New("init requires --host")
+	if *interactive || *iShort {
+		s, err := wizardInit(stdin, stdout, initSettings{
+			dataDir: *dataDir, host: *host, ip: *ip, reverseProxy: *reverseProxy,
+			port: *port, bind: *bind, listenPort: *listenPort, udpPort: *udpPort,
+			protocol: *proto, genPass: *gen, out: *out, force: *force,
+		})
+		if err != nil {
+			return err
+		}
+		dataDir, host, ip, reverseProxy = &s.dataDir, &s.host, &s.ip, &s.reverseProxy
+		port, bind, listenPort, udpPort = &s.port, &s.bind, &s.listenPort, &s.udpPort
+		proto, gen, out, force = &s.protocol, &s.genPass, &s.out, &s.force
+	}
+	if *host == "" && *ip == "" {
+		return errors.New("init requires a domain (--host) or a public IP (--ip)")
 	}
 	switch *proto {
 	case "tcp", "ws", "grpc", "http", "udp":
@@ -124,12 +115,12 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	passphrase := ""
 	if !*gen {
-		pr := newPassReader(stdin)
-		p1, err := pr.read("connection passphrase: ", stdout)
+		br := bufio.NewReader(stdin)
+		p1, err := askSecret(br, stdin, stdout, "connection passphrase:")
 		if err != nil {
 			return err
 		}
-		p2, err := pr.read("confirm passphrase: ", stdout)
+		p2, err := askSecret(br, stdin, stdout, "confirm passphrase:")
 		if err != nil {
 			return err
 		}
@@ -144,6 +135,8 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	return pki.Init(pki.InitOptions{
 		DataDir:         *dataDir,
 		Host:            *host,
+		IP:              *ip,
+		ReverseProxy:    *reverseProxy,
 		Bind:            *bind,
 		DefaultProtocol: *proto,
 		Port:            *port,
@@ -188,6 +181,8 @@ func cmdEnrollFile(args []string, stdout io.Writer) error {
 	if err := pki.WriteEnrollFile(dest, pki.EnrollFile{
 		Version:        1,
 		Host:           cfg.Host,
+		IP:             cfg.IP,
+		ReverseProxy:   cfg.ReverseProxy,
 		Port:           cfg.Port,
 		UDPPort:        cfg.UDPPort,
 		Protocol:       cfg.DefaultProtocol,
@@ -258,13 +253,18 @@ func cmdRenew(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("renew", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	dataDir := fs.String("data-dir", "/etc/vpsctld", "data directory")
+	host := fs.String("host", "", "change the advertised domain, then re-sign the server cert")
+	ip := fs.String("ip", "", "change the advertised public IP, then re-sign the server cert")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if err := pki.Renew(*dataDir); err != nil {
+	if err := pki.Renew(*dataDir, *host, *ip); err != nil {
 		return err
 	}
 	fmt.Fprintln(stdout, "server certificate renewed (client certs: vpsctl renew)")
+	if *host != "" || *ip != "" {
+		fmt.Fprintln(stdout, "address changed — re-run `vpsctld enroll-file` and hand the new file to clients")
+	}
 	return nil
 }
 

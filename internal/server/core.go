@@ -54,6 +54,7 @@ var (
 	errBusy          = errors.New("server busy — another session is active")
 	errEnrollClosed  = errors.New("enrollment closed")
 	errStale         = errors.New("stale request")
+	errBudgetBlocked = errors.New("budget blocked — unauthenticated peer")
 	errShellHTTP     = errors.New("shell not allowed")
 )
 
@@ -111,13 +112,30 @@ func NewCore(cfg *config.Server, verifier []byte, dataDir string) *Core {
 	}
 }
 
-// Allow is the non-blocking accept-time pre-check: per-IP throttle plus a
-// free session slot (plan Task 9).
-func (c *Core) Allow(ip string) bool {
-	if !c.throttle.Allow(ip) {
-		return false
+// authFail records one failed authentication attempt against the per-IP
+// throttle and the global auth budget (spec §5.10). Every reject path in
+// transports that reach the challenge must call this — grep 'authFail' to
+// audit coverage. Without it an unauthenticated peer burns unbounded CPU
+// (challenge verify) and handshake-window slots with zero accounting (H1).
+// Loopback keys skip the per-IP half: behind a same-host proxy every client
+// shares that address, so throttling it would let one attacker lock out
+// every legitimate client (review Critical #1). The global budget still
+// burns for everyone.
+func (c *Core) authFail(ip string) {
+	if !isLoopback(ip) {
+		c.throttle.Fail(ip)
 	}
-	return len(c.slots) < cap(c.slots)
+	c.budget.Fail()
+}
+
+// authSucceed clears the IP's failure state and the global budget block
+// after a successful authentication (spec §4 invariant 8: availability-first
+// — a legitimate success proves the block is harming the real operator).
+func (c *Core) authSucceed(ip string) {
+	if !isLoopback(ip) {
+		c.throttle.Succeed(ip)
+	}
+	c.budget.Succeed()
 }
 
 // ServeConn runs the full frame protocol on rw (plan Task 9 order):
@@ -130,6 +148,21 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 
 	fw := newFrameWriter(rw)
 	defer fw.stopIdle()
+
+	// H1 (budget-blocked admission): while the global failure budget is
+	// blocked, the only peers that proceed are ones that already prove an
+	// allowlisted identity — unauthenticated probes are starved of
+	// challenge/session work while a legitimate cert holder gets through
+	// and clears the block via authSucceed below (spec §4 invariant 6,
+	// availability-first). Silent close, like every other pre-challenge
+	// drop, and NOT recorded again — a blocked-state drop must never
+	// extend the block. Bootstrap enrollment rides the same gate: with
+	// the budget blocked it waits for the window to expire or an
+	// authorized device to clear the block first.
+	if !c.budget.Allow() && !c.authorized(meta) {
+		log.Printf("budget blocked: unauthenticated connection from %s dropped", meta.ClientIP)
+		return errBudgetBlocked
+	}
 
 	// 1. bounded handshake window
 	setDeadline(rw, time.Now().Add(time.Duration(c.cfg.HandshakeSec)*time.Second))
@@ -148,11 +181,17 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 		if err != nil || typ != protocol.TypeResponse || !auth.Verify(c.verifier, nonce, resp) {
 			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
 			log.Printf("authentication failed from %s", meta.ClientIP)
+			c.authFail(meta.ClientIP) // H1: a failed challenge burns throttle + budget
 			return errAuthFailed
 		}
+		// The challenge proved the passphrase (or HMAC transcript on http/udp
+		// transports): reset both failure counters so blocks only ever cover
+		// repeated *failures*, never a working session's follow-ups.
+		c.authSucceed(meta.ClientIP)
 	} else if !meta.PassphraseOK {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
 		log.Printf("authentication failed from %s", meta.ClientIP)
+		c.authFail(meta.ClientIP)
 		return errAuthFailed
 	}
 
@@ -180,6 +219,7 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadWriteCloser, meta ConnMeta, h protocol.Hello, msg1 []byte) error {
 	if deltaSec(time.Now().Unix(), h.Ts) > freshnessWindow {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "stale request"})
+		c.authFail(meta.ClientIP) // post-challenge rejects also burn (review #4)
 		return errStale
 	}
 
@@ -195,6 +235,7 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 	if !c.authorized(meta) {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "device not authorized"})
 		log.Printf("device not authorized from %s serial=%q", meta.ClientIP, meta.PeerSerial)
+		c.authFail(meta.ClientIP) // revoked-device retries must burn too (review #4)
 		return errNotAuthorized
 	}
 
@@ -235,6 +276,7 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 	entry, isNew := c.ops.lookupOrReserve(h.OpID)
 	if len(msg1) > 0 && !entry.setMsg1(sha256.Sum256(msg1)) {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
+		c.authFail(meta.ClientIP)
 		return errAuthFailed
 	}
 	if err := fw.json(protocol.TypeAck, protocol.Ack{OpID: h.OpID}); err != nil {

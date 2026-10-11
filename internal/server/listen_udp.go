@@ -1,8 +1,8 @@
 package server
 
 import (
-	"log"
 	"context"
+	"log"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -67,6 +67,15 @@ func (t *udpTable) put(key string, e *udpEntry) *udpEntry {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if old := t.m[key]; old != nil {
+		// Replaced by a fresh handshake — documented H3 residual: the key
+		// is the peer's ip:port, so two devices behind one NAT mapped to
+		// the same external port, or a replayed/spoofed well-formed msg1
+		// arriving at a live session's address (the length gate excludes
+		// garbage, not a captured real msg1), silently close the older
+		// session. There is no authenticated client identity available at
+		// this layer to key on instead — the first-frame HMAC only exists
+		// after the handshake — so last-handshake-wins is the accepted
+		// behavior.
 		_ = old.sess.Close() // replaced by a fresh handshake
 	}
 	t.m[key] = e
@@ -123,9 +132,15 @@ func (c *Core) udpReadLoop(ctx context.Context, pc net.PacketConn, tbl *udpTable
 		if e := tbl.get(key); e != nil {
 			e.last.Store(time.Now().UnixNano())
 			if err := e.sess.HandleDatagram(d); err != nil {
-				// undecryptable on a live session: likely a re-sent bare
-				// msg1 after msg2 loss — re-answer, rate-limited
-				c.udpHandshake(ctx, pc, addr, d, static, lim, tbl)
+				// Undecryptable on a live session. Only an exact-length IK
+				// msg1 can be a re-sent handshake after msg2 loss (H3): a
+				// bare IK msg1 is noiseconn.IKMsg1Len bytes, and any other
+				// length is transit garbage an attacker injects to force
+				// a rate-limited handshake burn on a live session. Wrong
+				// length → silent drop, never re-answered.
+				if len(d) == noiseconn.IKMsg1Len {
+					c.udpHandshake(ctx, pc, addr, d, static, lim, tbl)
+				}
 			}
 			continue
 		}
@@ -137,6 +152,15 @@ func (c *Core) udpReadLoop(ctx context.Context, pc net.PacketConn, tbl *udpTable
 // the fresh-IP path (3/s); re-answers on a live session are rate-limited the
 // same way so replayed msg1s cannot spam the CPU.
 func (c *Core) udpHandshake(ctx context.Context, pc net.PacketConn, addr net.Addr, d []byte, static *noise.DHKey, lim *udpHSLimiter, tbl *udpTable) {
+	// H1 (budget-blocked admission): while the global failure budget is
+	// blocked, new handshakes are starved — UDP's identity proof only
+	// exists after this handshake, so there is no cheap probe/legit split
+	// here; legit clients fail over to a TLS transport where the identity
+	// bypass applies. Silent (anti-amplification), and not recorded: a
+	// blocked-state drop must not extend the block.
+	if !c.budget.Allow() {
+		return
+	}
 	if !lim.allow(addr.String()) {
 		return
 	}
@@ -183,12 +207,16 @@ func (c *Core) serveUDPSession(ctx context.Context, addr net.Addr, tbl *udpTable
 			fw := newFrameWriter(e.sess)
 			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
 			log.Printf("authentication failed from %s", hostOf(addr.String()))
-			c.throttle.Fail(addr.String())
+			c.authFail(hostOf(addr.String())) // H1: bare-IP key + global budget (was keyed ip:port, which matched no Allow check)
 			return
 		}
 	case <-timer.C:
 		return // silent: nothing proved, nothing amplified
 	}
+	// The first-frame HMAC is this transport's challenge equivalent:
+	// clear both failure counters (spec §4 invariant 8), like the TLS
+	// challenge path does.
+	c.authSucceed(hostOf(addr.String()))
 	_ = c.ServeConn(ctx, e.sess, ConnMeta{
 		PassphraseOK: true, // HMAC(verifier, handshakeHash) proven above
 		HasNoisePeer: true,
@@ -208,15 +236,23 @@ type udpHSToken struct {
 	last   time.Time
 }
 
+// limiterMaxIPs bounds the per-IP table. Over the cap the OLDEST entries are
+// evicted (last-touched first) — never a wholesale reset: trashing every
+// honest client's token bucket at once is exactly what an attacker rotating
+// spoofed source IPs wants (H2). Eviction is O(n) worst case but only
+// runs on inserts past the cap, and churn tweens tables below ~4096 entries.
+const limiterMaxIPs = 4096
+
 func (l *udpHSLimiter) allow(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.m == nil {
 		l.m = make(map[string]*udpHSToken)
 	}
-	if len(l.m) > 4096 {
-		// ponytail: reset beats scanning for idle IPs — bounded either way
-		l.m = make(map[string]*udpHSToken)
+	if len(l.m) >= limiterMaxIPs {
+		if _, ok := l.m[key]; !ok {
+			l.evictOldestLocked()
+		}
 	}
 	now := time.Now()
 	e := l.m[key]
@@ -234,4 +270,21 @@ func (l *udpHSLimiter) allow(key string) bool {
 	}
 	e.tokens--
 	return true
+}
+
+// evictOldestLocked drops the entry with the oldest last-touched stamp.
+// Worst-case O(n) per insert at the cap, once per new-IP insert — bounded by
+// limiterMaxIPs and never called for an existing key.
+func (l *udpHSLimiter) evictOldestLocked() {
+	var oldest string
+	var oldestAt time.Time
+	first := true
+	for k, e := range l.m {
+		if first || e.last.Before(oldestAt) {
+			oldest, oldestAt, first = k, e.last, false
+		}
+	}
+	if oldest != "" {
+		delete(l.m, oldest)
+	}
 }

@@ -31,7 +31,7 @@ func DialUDP(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	remote, err := net.ResolveUDPAddr("udp", net.JoinHostPort(p.Host, strconv.Itoa(p.UDPPort)))
+	remote, err := net.ResolveUDPAddr("udp", net.JoinHostPort(p.DialHost(), strconv.Itoa(p.UDPPort)))
 	if err != nil {
 		_ = pc.Close()
 		return nil, err

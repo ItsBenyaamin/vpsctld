@@ -43,6 +43,15 @@ const (
 	tagLen = 16
 	// maxStreamFrame is the largest ciphertext accepted in one stream frame.
 	maxStreamFrame = maxChunk + tagLen
+
+	// IKMsg1Len is the exact wire length of an IK msg1 for this suite as
+	// flynn/noise v1.1.0 emits it: 32-byte ephemeral pub + 64-byte encrypted
+	// static block (flynn/noise pads the feed to a 32+32 message body) +
+	// 16-byte ChaCha20-Poly1305 tag = 96. The UDP re-answer gate keys on it
+	// (H3): garbage of any other length is never mistaken for a re-sent
+	// handshake. Pinned by TestIKMsg1Len — never adjust without auditing the
+	// gate.
+	IKMsg1Len = 96
 )
 
 // errHandshake wraps handshake-completion failures with the prefix asserted

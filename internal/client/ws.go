@@ -22,14 +22,14 @@ func DialWS(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
-	cfg, err := clientTLSConfig(p.Host, p.ServerVerifyCA, &cert)
+	cfg, err := clientTLSConfig(p.IdentityHost(), p.ServerVerifyCA, &cert)
 	if err != nil {
 		return nil, err
 	}
 	// Custom TLSClientConfig: automatic HTTP/2 stays off, so the mux sees a
 	// plain HTTP/1.1 upgrade, never an h2 preface.
 	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}}
-	u := "wss://" + net.JoinHostPort(p.Host, strconv.Itoa(p.Port)) + "/ws"
+	u := "wss://" + net.JoinHostPort(p.DialHost(), strconv.Itoa(p.Port)) + "/ws"
 	wc, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: hc})
 	if err != nil {
 		if isIdentityError(err) {

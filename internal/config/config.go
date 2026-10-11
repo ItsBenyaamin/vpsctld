@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
+	"runtime"
 	"time"
 )
 
@@ -22,6 +22,8 @@ type Device struct {
 // Server is the non-secret server config (config.json).
 type Server struct {
 	Host             string   `json:"host"`
+	IP               string   `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
+	ReverseProxy     bool     `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
 	Bind             string   `json:"bind"`
 	DefaultProtocol  string   `json:"default_protocol"`
 	Port             int      `json:"port"`        // advertised/dialed TCP port
@@ -123,10 +125,8 @@ func CheckPerms(dir string) error {
 	if st.Mode().Perm() != 0o700 {
 		return errors.New("dataDir permissions too open — must be 0700 root-owned")
 	}
-	if os.Geteuid() == 0 {
-		if sys, ok := st.Sys().(*syscall.Stat_t); !ok || sys.Uid != 0 {
-			return errors.New("dataDir permissions too open — must be 0700 root-owned")
-		}
+	if err := checkDataDirOwner(dir); err != nil {
+		return err
 	}
 	entries, err := os.ReadDir(filepath.Join(dir, "keys"))
 	if err != nil {
@@ -152,6 +152,9 @@ func CheckPerms(dir string) error {
 }
 
 // writeFileAtomic writes data to a temp file in the same dir and renames it.
+// Both the file and the directory are fsync'd (M-3): without a dir fsync a
+// crash right after the rename can lose the rename itself on ext4 delayed
+// allocation — for verifier/config this means a daemon that will not start.
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".tmp*")
@@ -175,5 +178,23 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+// syncDir opens the directory and fsyncs it, so the rename's dirent update
+// is durable. No-op on Windows: FlushFileBuffers on a directory handle fails
+// with ERROR_ACCESS_DENIED there (review #3).
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }

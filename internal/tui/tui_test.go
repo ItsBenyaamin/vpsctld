@@ -124,6 +124,45 @@ func TestProtocolPreferencePersistsAcrossReopen(t *testing.T) {
 	}
 }
 
+// The connect pin cycles default → domain → ip → default in the live model.
+// It is session-only by design (vault.Profile marks Connect json:"-"), so this
+// asserts the in-memory cycle and that a reopen falls back to the default.
+func TestConnectPreferenceCyclesInSession(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{
+			ID: "vps", Name: "vps", Host: "example.com", IP: "203.0.113.7", Port: 8443, UDPPort: 8443,
+			Protocol: "tcp",
+		}}
+		d.Settings.DefaultProfile = "vps"
+	})
+	tm, _ := newTestModel(t, path)
+	boot(t, tm)
+	tm.Type("7")
+	waitFor(t, tm, "connect:   (left/right")
+	tm.Send(tea.KeyMsg{Type: tea.KeyRight})
+	waitFor(t, tm, "connect: domain")
+	tm.Send(tea.KeyMsg{Type: tea.KeyRight})
+	waitFor(t, tm, "connect: ip")
+	// Wraps back to the default rather than sticking on ip.
+	tm.Send(tea.KeyMsg{Type: tea.KeyRight})
+	waitFor(t, tm, "connect:   (left/right")
+	tm.Send(tea.KeyMsg{Type: tea.KeyRight})
+	waitFor(t, tm, "connect: domain")
+
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(2*time.Second))
+
+	// Session-only: a fresh model must not have inherited the pin.
+	tm2, _ := newTestModel(t, path)
+	boot(t, tm2)
+	tm2.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	fm2 := tm2.FinalModel(t, teatest.WithFinalTimeout(2*time.Second))
+	m2 := fm2.(*Model)
+	if p, ok := m2.selectedProfile(); !ok || p.Connect != "" {
+		t.Fatalf("reloaded connect = %q, want empty (session-only)", p.Connect)
+	}
+}
+
 func TestSessionsListAndFilter(t *testing.T) {
 	now := time.Now().UTC()
 	path := newTestVault(t, func(d *vault.Data) {

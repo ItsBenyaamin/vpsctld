@@ -13,6 +13,8 @@ func (m *Model) settingsView() string {
 	if has {
 		proto = p.Protocol
 		out += "host: " + p.Host + "\n"
+		out += "ip: " + orDash(p.IP) + "\n"
+		out += "connect: " + p.Connect + "  (left/right, this session only)\n"
 		out += "port: " + itoa(p.Port) + "\n"
 		out += "udp_port: " + itoa(p.UDPPort) + "\n"
 	} else {
@@ -46,6 +48,13 @@ func (m *Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if km.Type == tea.KeyLeft {
 		dir = -1
 	}
+	// left/right cycles the protocol and the connect target together. The
+	// connect pin picks which of the profile's two addresses a command dials
+	// first ("domain" = prefer the reverse-proxied name, "ip" = the direct
+	// address, "" = the per-profile default). Connect is deliberately not
+	// persisted (vault.Profile marks it json:"-") so this only touches the
+	// live model — the pin dies with the session, matching the CLI's
+	// per-invocation --connect.
 	cur := 0
 	for i, proto := range protocolOrder {
 		if proto == p.Protocol {
@@ -53,12 +62,16 @@ func (m *Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 	}
-	p.Protocol = protocolOrder[(cur+dir+len(protocolOrder))%len(protocolOrder)]
+	newProto := protocolOrder[(cur+dir+len(protocolOrder))%len(protocolOrder)]
+	newConnect := nextConnect(p.Connect, dir)
 	d := m.store.Data()
 	for i := range d.Profiles {
 		if d.Profiles[i].ID == p.ID {
-			d.Profiles[i].Protocol = p.Protocol
-			d.Profiles[i].UpdatedAt = nowUTC()
+			// The protocol is durable, so it is written through to the vault.
+			// The connect pin is not (see above), so it only touches the live
+			// model and is left out of Save.
+			d.Profiles[i].Protocol = newProto
+			d.Profiles[i].Connect = newConnect
 		}
 	}
 	d.Settings.UpdatedAt = nowUTC()
@@ -76,6 +89,23 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b)
+}
+
+// connectOrder is the dial-preference cycle shown in settings: the default
+// (empty) hands the choice back to dialTargets, which prefers the domain
+// when the server is reverse-proxied and the IP otherwise.
+var connectOrder = []string{"", "domain", "ip"}
+
+// nextConnect steps one place around the connect cycle. dir is +1 or -1.
+func nextConnect(cur string, dir int) string {
+	i := 0
+	for j, c := range connectOrder {
+		if c == cur {
+			i = j
+			break
+		}
+	}
+	return connectOrder[(i+dir+len(connectOrder))%len(connectOrder)]
 }
 
 func orDash(s string) string {

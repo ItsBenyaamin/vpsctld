@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -83,34 +84,46 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 	if err != nil {
 		return 0, false, err
 	}
-	u := url.URL{Scheme: "http", Host: net.JoinHostPort(p.Host, strconv.Itoa(p.Port)), Path: "/"}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
-	if err != nil {
-		return 0, false, err
+	// Try each dial address in turn (domain via reverse proxy, then the
+	// direct IP) — the same fallback the stream transports get from
+	// dialAddrs. The URL host is the dial address; TLS identity is the
+	// profile's IdentityHost via the shared client.
+	var last error
+	for _, addr := range dialTargets(p, "") {
+		u := url.URL{Scheme: "http", Host: net.JoinHostPort(addr, strconv.Itoa(p.Port)), Path: "/"}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+		if err != nil {
+			return 0, false, err
+		}
+		req.Header.Set("Content-Type", "application/octet-stream")
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			last = err
+			continue
+		}
+		respBody, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return 0, false, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return 0, false, httpWireError(resp.StatusCode, respBody)
+		}
+		frames, err := finish(respBody)
+		if err != nil {
+			return 0, false, err
+		}
+		r := bytes.NewReader(frames)
+		if err := awaitAck(r); err != nil {
+			return 0, false, err
+		}
+		code, err = consumeRunFrames(r, w)
+		return code, true, err
 	}
-	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return 0, false, err
+	if last == nil {
+		last = errors.New("profile has no dial address")
 	}
-	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, false, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return 0, false, httpWireError(resp.StatusCode, respBody)
-	}
-	frames, err := finish(respBody)
-	if err != nil {
-		return 0, false, err
-	}
-	r := bytes.NewReader(frames)
-	if err := awaitAck(r); err != nil {
-		return 0, false, err
-	}
-	code, err = consumeRunFrames(r, w)
-	return code, true, err
+	return 0, false, last
 }
 
 // httpWireError maps a non-200 one-shot status back through the wire-error

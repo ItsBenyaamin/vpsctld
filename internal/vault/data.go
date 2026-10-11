@@ -7,6 +7,9 @@ type Profile struct {
 	ID               string    `json:"id"`
 	Name             string    `json:"name"`
 	Host             string    `json:"host"`
+	IP               string    `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
+	ReverseProxy     bool      `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
+	DialHostOverride string    `json:"dial_host,omitempty"`     // operator pin: dial this address, keep Host as cert identity
 	Port             int       `json:"port"`
 	UDPPort          int       `json:"udp_port"`
 	Protocol         string    `json:"protocol"` // starting preference only (§6.3)
@@ -19,6 +22,35 @@ type Profile struct {
 	Salt             []byte    `json:"salt"`
 	AuthorizedSerial string    `json:"authorized_serial"`
 	UpdatedAt        time.Time `json:"updated_at"`
+
+	// Connect pins the dial address for one invocation ("domain"/"ip"/"").
+	// It is deliberately not serialized: it is a per-command preference, not
+	// profile state, so it never reaches the vault file or a LAN sync.
+	Connect string `json:"-"`
+}
+
+// DialHost is the address to actually connect to: the explicit override when
+// set, else the domain (Host), else the public IP. TLS identity is unaffected
+// — that comes from IdentityHost, so the cert is verified against the domain
+// even when we dial the server by IP.
+func (p Profile) DialHost() string {
+	if p.DialHostOverride != "" {
+		return p.DialHostOverride
+	}
+	if p.Host != "" {
+		return p.Host
+	}
+	return p.IP
+}
+
+// IdentityHost is the name the server cert must present — the TLS
+// ServerName. It is the domain whenever one was enrolled; the IP only when
+// the server has no domain (direct-dial, no reverse proxy).
+func (p Profile) IdentityHost() string {
+	if p.Host != "" {
+		return p.Host
+	}
+	return p.IP
 }
 
 // SessionRec is a recorded session. Transcript holds stdout only — stdin is

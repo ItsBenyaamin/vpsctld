@@ -115,27 +115,22 @@ func (c *Core) ListenMux(ctx context.Context, dataDir, bind string, port int) (n
 func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config) {
 	defer conn.Close()
 
-	// 1/2: concurrent caps (H1/H4) — the cheapest checks first.
+	// 1: concurrent caps (H1/H4) — cheapest check first. Keyed on the
+	// SOCKET host: a PROXY-derived client is by definition loopback, and
+	// loopback keys only enforce the global cap (a per-IP cap there would
+	// starve every legitimate client behind the proxy — review Critical #1).
 	host, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
+	if host == "" {
+		host = conn.RemoteAddr().String()
+	}
 	if !c.enterConn(host) {
 		return
 	}
 	defer c.leaveConn(host)
 
-	// 3: per-IP throttle (handshake failures burn attempts) plus the global
-	// auth budget (spec §5.10).
-	if !c.throttle.Allow(host) {
-		return
-	}
-	if !c.budget.Allow() {
-		return
-	}
-
-	// 4: handshake-window semaphore — bounded wait, then drop.
-	handshakeWindow := time.Duration(c.cfg.HandshakeSec) * time.Second
-	if handshakeWindow <= 0 {
-		handshakeWindow = 5 * time.Second
-	}
+	// 2: handshake-window semaphore — bounded wait, then drop. Acquired
+	// BEFORE the classification peek so silent peers still occupy a slot
+	// (they hold the window open, which is exactly what the cap bounds).
 	release, ok := c.acquireHandshake()
 	if !ok {
 		return
@@ -144,11 +139,31 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 	// The slot covers classification + TLS handshake only, so slow session
 	// work can never starve new connections' admission.
 
-	// bounded I/O through classification and handshake
+	// 3: bounded classification window.
+	handshakeWindow := time.Duration(c.cfg.HandshakeSec) * time.Second
+	if handshakeWindow <= 0 {
+		handshakeWindow = 5 * time.Second
+	}
 	_ = conn.SetDeadline(time.Now().Add(handshakeWindow))
 
 	br := bufio.NewReader(conn)
 	remote := probePROXY(br, conn) // loopback nginx only — never forwarded headers
+	if remote != host {
+		// PROXY-derived client: every downstream accounting key (throttle,
+		// ConnMeta.ClientIP) must see the real client, not the local proxy
+		// — otherwise one attacker's failures throttle every client sharing
+		// the proxy address (review Critical #1).
+		conn = &proxiedConn{Conn: conn, ip: remote}
+	}
+
+	// 4: per-IP throttle (handshake failures burn attempts). Loopback keys
+	// skip it: without the exception, 5 garbage probes through nginx lock
+	// out every legitimate client. The global auth budget deliberately does
+	// NOT drop here (H1): while it is blocked, only peers that prove an
+	// allowlisted identity get past ServeConn.
+	if !isLoopback(remote) && !c.throttle.Allow(remote) {
+		return
+	}
 
 	first, err := br.Peek(1)
 	if err != nil {
@@ -160,7 +175,7 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 	case first[0] == 0x16: // TLS handshake record (spec §5.5)
 		tlsConn := tls.Server(bc, tlsCfg)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			c.throttle.Fail(remote)
+			c.authFail(remote) // H1: unified helper — adds the global budget burn
 			log.Printf("authentication failed from %s: %v", remote, err)
 			return
 		}
@@ -177,6 +192,10 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 		// Unknown byte: closed, never attempted as TLS (M5). Distinguishing
 		// "garbage" from "valid ClientHello" is observable at the TLS layer
 		// anyway — the non-guessing rule buys enumeration resistance only.
+		// The attempt still burns throttle + budget (H1): the peer stays
+		// silent-close with zero bytes written, so enumeration is unchanged
+		// — only the accounting gap the audit flagged is closed.
+		c.authFail(remote)
 		return
 	}
 }
@@ -257,10 +276,32 @@ type bufConn struct {
 
 func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 
+// proxiedConn reports the PROXY-derived client address as its RemoteAddr so
+// every downstream consumer (per-IP caps, throttle keys, ConnMeta.ClientIP
+// in the TLS/ws/grpc/http branches) keys on the real client instead of the
+// local proxy (review Critical #1).
+type proxiedConn struct {
+	net.Conn
+	ip string
+}
+
+func (p *proxiedConn) RemoteAddr() net.Addr { return proxiedAddr{ip: p.ip} }
+
+type proxiedAddr struct{ ip string }
+
+func (a proxiedAddr) Network() string { return "tcp" }
+func (a proxiedAddr) String() string  { return a.ip }
+
 func (c *Core) enterConn(host string) bool {
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
-	if c.total >= maxConnsGlobal || c.conns[host] >= maxConnsPerIP {
+	if c.total >= maxConnsGlobal {
+		return false
+	}
+	// Loopback is one shared key behind a same-host proxy: only the global
+	// cap applies (review Critical #1 — a per-IP cap there starves every
+	// legitimate client of the 4 slots).
+	if !isLoopback(host) && c.conns[host] >= maxConnsPerIP {
 		return false
 	}
 	c.total++

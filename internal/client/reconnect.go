@@ -230,14 +230,14 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 			return ExitCode(err), err
 		}
 		if attempt+1 >= maxShellAttempts {
-			return 2, fmt.Errorf("cannot reach %s:%d (%w)", p.Host, p.Port, err)
+			return 2, fmt.Errorf("cannot reach %s:%d (%w)", p.DialHost(), p.Port, err)
 		}
 		if time.Since(lastInput()) > idleWindow {
 			return 2, err // walk-away: stop authenticating (spec §6.3)
 		}
 		delay := Backoff(attempt)
 		if hooks.Notice != nil {
-			hooks.Notice(fmt.Sprintf("cannot reach %s:%d (%v); retrying in %s", p.Host, p.Port, err, delay))
+			hooks.Notice(fmt.Sprintf("cannot reach %s:%d (%v); retrying in %s", p.DialHost(), p.Port, err, delay))
 		}
 		sleepFn(delay)
 	}

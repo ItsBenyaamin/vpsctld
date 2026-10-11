@@ -103,7 +103,7 @@ func (m *Model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.profiles.err = ""
 		m.profiles.wizard = false
 		m.waiting <- func() tea.Msg {
-			p, err := client.EnrollProfile(e, connPass, deviceName)
+			p, err := client.EnrollProfile(e, connPass, deviceName, "")
 			if err != nil {
 				return errMsg{err}
 			}

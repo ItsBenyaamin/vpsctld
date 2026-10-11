@@ -27,10 +27,19 @@ govulncheck ./...
 ### 1. Server (once)
 
 ```sh
-# On the VPS. --host is what clients dial (domain or raw IP).
-# Use --gen-passphrase for a printed 120-bit suggestion (min 16 chars).
-sudo bin/vpsctld init --host your.domain.or.ip --port 443 --gen-passphrase
+# On the VPS. --host is the domain in the server cert (may be blank for
+# IP-only); --ip is the public address clients dial directly. Clients
+# prefer the domain only with --reverse-proxy, else the IP, and fall
+# back to the other automatically. Use -i to be walked through every
+# setting, or --gen-passphrase for a printed 120-bit suggestion (min 16).
+sudo bin/vpsctld init --host your.domain --ip 203.0.113.7 --reverse-proxy \
+  --port 443 --gen-passphrase
 ```
+
+The cert's SAN carries **both** addresses, so a client can dial either
+one and validate the same cert. To change the advertised address later,
+run `vpsctld renew --host/--ip` (updates the config, then re-signs) and
+re-emit the bootstrap file with `vpsctld enroll-file`.
 
 `init` writes `/etc/vpsctld/` (0700/0600), prints the CA + Noise
 **SHA-256 fingerprints**, and emits a public `client.enroll` bootstrap
@@ -69,6 +78,11 @@ Auto-failover is automatic; pin with `--protocol tcp|ws|grpc|http|udp`
 if needed. A second concurrent session gets
 `server busy — another session is active` (exit 2).
 
+`run` executes everything after `--` as ONE remote `/bin/bash -c` string:
+argument boundaries from your shell are not transported, so
+`vpsctl run -- echo "a b"` runs `echo a b` remotely and shell constructs you
+write locally (`;`, pipes, globs) go through verbatim — quote deliberately.
+
 ### 4. Day-2 ops
 
 ```sh
@@ -76,18 +90,28 @@ sudo vpsctld revoke --name laptop   # kill a device at its next connection (no r
 sudo vpsctld renew                  # re-sign the server cert (clients: vpsctl renew before expiry)
 sudo vpsctld enroll-file            # re-emit client.enroll
 vpsctl renew                        # refresh this device's cert before expiry
-vpsctl sync serve                   # print a pairing code + LAN address
+vpsctl sync serve                   # confirm, then print a pairing code + LAN address
 vpsctl sync join <ip:port>          # merge from another machine
 ```
+
+`sync serve` sends the ENTIRE vault — including each profile's private device
+tls/noise keys and the connection passphrase — to whoever presents the pairing
+code within the 5-minute window, so it asks for an explicit confirmation and
+says so first. Treat a leaked pairing code as a full compromise of every
+enrolled device.
 
 ## Nginx (you keep 443/80)
 
 Direct (no nginx): `init` defaults — app binds `0.0.0.0:443` TCP + UDP.
 
-Behind nginx (stateless SNI router, **zero keys in nginx**):
+Behind nginx (stateless SNI router, **zero keys in nginx**). Here the
+domain is reachable only through the proxy, so pass `--ip` too — that
+gives clients a direct address to fall back to, and marks the domain as
+reverse-proxied so it is preferred:
 
 ```sh
-sudo bin/vpsctld init --host edge.example.com --port 443 \
+sudo bin/vpsctld init --host edge.example.com --ip 203.0.113.7 \
+  --reverse-proxy --port 443 \
   --bind 127.0.0.1 --listen-port 8443 --udp-port 443 --gen-passphrase
 ```
 

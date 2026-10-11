@@ -16,7 +16,7 @@ type seenCache struct {
 	cap   int
 	ttl   time.Duration
 	now   func() time.Time
-	order *list.List             // front = most recent
+	order *list.List // front = most recent
 	items map[[32]byte]*list.Element
 }
 

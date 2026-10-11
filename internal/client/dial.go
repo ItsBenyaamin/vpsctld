@@ -12,6 +12,7 @@ import (
 	"net"
 	"strconv"
 
+	"vpscontroller/internal/pki"
 	"vpscontroller/internal/vault"
 )
 
@@ -25,30 +26,152 @@ var branchMagic = []byte("VPSCT\x01")
 //nolint:staticcheck // ST1005: spec §7 fixes this stable message verbatim, period included.
 var ErrServerIdentity = errors.New("server identity check FAILED — wrong host or not our CA. Not retrying.")
 
-// Dial opens a mTLS connection to the profile's host:port and writes the
-// branch magic. Identity failures wrap ErrServerIdentity.
+// firstNonEmpty returns the first non-empty argument.
+func firstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// dialTargets returns the addresses to try for a profile, in order. The
+// preferred address comes first; the other (domain via reverse proxy, or the
+// public IP for direct dial) is the fallback. A profile with only one of the
+// two yields a single target. connect can pin "ip" or "domain" and inverts
+// the preference (spec §6.3 extension, design review 2026-10-11).
+func dialTargets(p vault.Profile, connect string) []string {
+	var domain, ip string
+	if p.Host != "" && p.Host != p.IP {
+		domain = p.Host
+	}
+	if p.IP != "" && p.IP != p.Host {
+		ip = p.IP
+	}
+	// Reverse proxy means the domain is reachable through nginx; otherwise
+	// prefer the direct IP. A pin always wins, and the profile's own Connect
+	// (set by `vpsctl --connect`) beats the caller's parameter so transports
+	// that only receive the profile still honour it.
+	preferDomain := p.ReverseProxy
+	switch firstNonEmpty(connect, p.Connect) {
+	case "domain":
+		preferDomain = true
+	case "ip":
+		preferDomain = false
+	}
+	var order []string
+	if preferDomain {
+		if domain != "" {
+			order = append(order, domain)
+		}
+		if ip != "" {
+			order = append(order, ip)
+		}
+	} else {
+		if ip != "" {
+			order = append(order, ip)
+		}
+		if domain != "" {
+			order = append(order, domain)
+		}
+	}
+	// Neither distinct address resolved (host == ip, or only one known):
+	// fall back to the identity host so we always have somewhere to dial.
+	if len(order) == 0 {
+		if h := p.IdentityHost(); h != "" {
+			order = append(order, h)
+		}
+	}
+	return order
+}
+
+// Dial opens a mTLS connection to the profile and writes the branch magic.
+// Identity failures wrap ErrServerIdentity. It tries the preferred address
+// first, then the other (see dialTargets).
 func Dial(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
+	return DialConnect(ctx, p, "")
+}
+
+// DialConnect is Dial with an explicit address pin ("ip", "domain", or ""
+// for the profile's preference).
+func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadWriteCloser, error) {
 	cert, err := tls.X509KeyPair(p.DeviceCert, p.DeviceKey)
 	if err != nil {
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
-	return dialTLS(ctx, p.Host, p.Port, p.ServerVerifyCA, &cert)
+	return dialAddrs(ctx, p, connect, func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
+		return dialTLS(ctx, addr, p.IdentityHost(), p.Port, p.ServerVerifyCA, &cert)
+	})
+}
+
+// dialAddrs walks the profile's dial targets through try once each and
+// returns the first successful connection. An identity error stops the walk
+// (wrong host / foreign CA — never retried, never failed over, spec §7); any
+// other error falls through to the next address. With no second address it
+// surfaces the cause directly so callers keep matching sentinels like
+// ErrUDPHandshake.
+func dialAddrs(ctx context.Context, p vault.Profile, connect string,
+	try func(ctx context.Context, addr string) (io.ReadWriteCloser, error)) (io.ReadWriteCloser, error) {
+	targets := dialTargets(p, connect)
+	var last error
+	for _, addr := range targets {
+		c, err := try(ctx, addr)
+		if err == nil {
+			return c, nil
+		}
+		last = err
+		if isIdentityError(err) {
+			return nil, err
+		}
+	}
+	if last == nil {
+		return nil, errors.New("profile has no dial address")
+	}
+	return nil, last
 }
 
 // DialEnroll opens the bootstrap path: same TLS, but WITHOUT a client
 // certificate (the device has none yet — spec §5.3). Authorization happens
 // later at the application layer (passphrase challenge + enroll Hello).
-func DialEnroll(ctx context.Context, host string, port int, verifyCA []byte) (io.ReadWriteCloser, error) {
-	return dialTLS(ctx, host, port, verifyCA, nil)
+// serverName is the cert identity (domain if the enroll file has one, else
+// the IP); it dials the preferred address and falls back to the other.
+func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.ReadWriteCloser, error) {
+	identity := e.Host
+	if identity == "" {
+		identity = e.IP
+	}
+	// The enroll file is not a profile yet, so build a throwaway one just
+	// for target ordering — same preference + fallback rules either way.
+	targets := dialTargets(vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Connect: connect}, connect)
+	var last error
+	for _, addr := range targets {
+		c, err := dialTLS(ctx, addr, identity, e.Port, e.ServerVerifyCA, nil)
+		if err == nil {
+			return c, nil
+		}
+		last = err
+		if isIdentityError(err) {
+			return nil, err
+		}
+	}
+	if last == nil {
+		return nil, errors.New("enrollment file has no dial address")
+	}
+	return nil, last
 }
 
-func dialTLS(ctx context.Context, host string, port int, verifyCA []byte, cert *tls.Certificate) (io.ReadWriteCloser, error) {
-	cfg, err := clientTLSConfig(host, verifyCA, cert)
+// dialTLS connects to address (the dialed host) while verifying the cert
+// against serverName (the identity host — the domain when present). Splitting
+// the two is what lets a client reach the server by IP while the cert keeps
+// its domain SAN (design review 2026-10-11).
+func dialTLS(ctx context.Context, address, serverName string, port int, verifyCA []byte, cert *tls.Certificate) (io.ReadWriteCloser, error) {
+	cfg, err := clientTLSConfig(serverName, verifyCA, cert)
 	if err != nil {
 		return nil, err
 	}
 	d := &tls.Dialer{Config: cfg}
-	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(address, strconv.Itoa(port)))
 	if err != nil {
 		if isIdentityError(err) {
 			return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
@@ -63,14 +186,17 @@ func dialTLS(ctx context.Context, host string, port int, verifyCA []byte, cert *
 	return c, nil
 }
 
-func clientTLSConfig(host string, verifyCA []byte, cert *tls.Certificate) (*tls.Config, error) {
+func clientTLSConfig(serverName string, verifyCA []byte, cert *tls.Certificate) (*tls.Config, error) {
 	pool := x509.NewCertPool()
 	if len(verifyCA) > 0 && !pool.AppendCertsFromPEM(verifyCA) {
 		return nil, errors.New("invalid server verify CA")
 	}
 	cfg := &tls.Config{
-		RootCAs:    pool,
-		ServerName: host,
+		RootCAs: pool,
+		// The domain is the cert identity even when we dial the server by IP:
+		// the cert's SAN carries both, and ServerName pins the name we verify
+		// against (design review 2026-10-11).
+		ServerName: serverName,
 		MinVersion: tls.VersionTLS13,
 	}
 	if cert != nil {

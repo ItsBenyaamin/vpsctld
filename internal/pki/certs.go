@@ -109,11 +109,65 @@ func newSerial() (*big.Int, error) {
 	return rand.Int(rand.Reader, limit)
 }
 
-func hostSANs(host string) ([]string, []net.IP) {
-	if ip := net.ParseIP(host); ip != nil {
-		return nil, []net.IP{ip}
+// sanSplit classifies one hostname as a DNS name or an IP for the cert SAN.
+func sanSplit(host string, dns *[]string, ips *[]net.IP) {
+	if host == "" {
+		return
 	}
-	return []string{host}, nil
+	if ip := net.ParseIP(host); ip != nil {
+		*ips = append(*ips, ip)
+		return
+	}
+	*dns = append(*dns, host)
+}
+
+// hostSANs is the single-address case (kept for tests/callers with only a
+// domain or only an IP).
+func hostSANs(host string) ([]string, []net.IP) {
+	var dns []string
+	var ips []net.IP
+	sanSplit(host, &dns, &ips)
+	return dns, ips
+}
+
+// newServerCert signs a 1-year server certificate (EKU ServerAuth).
+//
+// SAN carries BOTH addresses when both are known: the domain (DNSName) and
+// the public IP (IPAddresses). This is what lets a client dial either path —
+// domain via the reverse proxy, or the IP directly — and validate the same
+// cert. ServerName on the wire stays the domain when present; the IP-SAN
+// covers the direct-dial case (design review 2026-10-11).
+func newServerCert(host, ip string, caCert *x509.Certificate, caKey ed25519.PrivateKey, serverPub ed25519.PublicKey) ([]byte, error) {
+	pub := serverPub
+	serial, err := newSerial()
+	if err != nil {
+		return nil, err
+	}
+	var dns []string
+	var ips []net.IP
+	sanSplit(host, &dns, &ips)
+	sanSplit(ip, &dns, &ips)
+	// Cert subject CN: prefer the domain (what an operator recognizes).
+	cn := host
+	if cn == "" {
+		cn = ip
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(certValidity),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     dns,
+		IPAddresses:  ips,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, pub, caKey)
+	if err != nil {
+		return nil, err
+	}
+	return der, nil
 }
 
 // newCA creates a self-signed CA certificate/key pair (Ed25519, 5 years).
@@ -145,32 +199,6 @@ func newCA() (*x509.Certificate, ed25519.PublicKey, ed25519.PrivateKey, error) {
 		return nil, nil, nil, err
 	}
 	return cert, pub, priv, nil
-}
-
-// newServerCert signs a 1-year server certificate (EKU ServerAuth, SAN=host).
-func newServerCert(host string, caCert *x509.Certificate, caKey ed25519.PrivateKey, serverPub ed25519.PublicKey) ([]byte, error) {
-	pub := serverPub
-	serial, err := newSerial()
-	if err != nil {
-		return nil, err
-	}
-	dns, ips := hostSANs(host)
-	now := time.Now()
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: host},
-		NotBefore:    now.Add(-time.Hour),
-		NotAfter:     now.Add(certValidity),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     dns,
-		IPAddresses:  ips,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, pub, caKey)
-	if err != nil {
-		return nil, err
-	}
-	return der, nil
 }
 
 // loadCA returns the CA certificate and key from dataDir/keys.

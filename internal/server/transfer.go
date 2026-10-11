@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"vpscontroller/internal/config"
 	"vpscontroller/internal/protocol"
@@ -59,37 +58,25 @@ func (c *Core) handlePut(ctx context.Context, fw *frameWriter, rw io.Reader, ent
 		return c.transferFail(fw, entry, "not a regular file — refused")
 	}
 
-	// Staging: a good existing .part (regular, same owner) is the resume
-	// base; anything else (symlink, foreign, missing) either wipes clean
-	// through O_EXCL or is refused outright — never followed.
+	// Staging: open FIRST, then fstat the resulting fd (M-8: the previous
+	// Lstat→OpenFile pair was a TOCTOU window — the fd check is the only
+	// authoritative one). A good existing .part (regular file we own) is the
+	// resume base; anything else (symlink — O_NOFOLLOW makes the open fail
+	// with ELOOP, foreign owner, missing) wipes clean through O_EXCL or is
+	// refused outright — never followed.
 	part := h.Name + ".part"
-	var f *os.File
-	var effective int64
-	if st, lerr := os.Lstat(part); lerr == nil && st.Mode().IsRegular() &&
-		st.Sys().(*syscall.Stat_t).Uid == uint32(os.Geteuid()) {
-		f, err = os.OpenFile(part, os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
-		if err != nil {
-			return c.transferFail(fw, entry, "cannot open staging file")
-		}
-		fst, err := f.Stat()
-		if err != nil || !fst.Mode().IsRegular() ||
-			fst.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-			_ = f.Close()
-			return c.transferFail(fw, entry, "staging file already exists — refused")
-		}
-		effective = min(offer.Offset, fst.Size())
-		if err := f.Truncate(effective); err != nil {
-			_ = f.Close()
-			return c.transferFail(fw, entry, "cannot open staging file")
-		}
-	} else {
-		f, err = os.OpenFile(part, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
-		if err != nil {
-			if errors.Is(err, fs.ErrExist) {
-				return c.transferFail(fw, entry, "staging file already exists — refused")
-			}
-			return c.transferFail(fw, entry, "cannot open staging file")
-		}
+	f, feff, err := openStagingFile(part)
+	if err != nil {
+		return c.transferFail(fw, entry, err.Error())
+	}
+	// Clamp the resume base to what the client offered: a stale .part left
+	// by an earlier, larger upload must be truncated down, never acked past
+	// the offer — the client hard-fails an oversize ack and the .part would
+	// never be hash-checked/discarded, bricking retries for this path.
+	effective := min(feff, offer.Offset)
+	if err := f.Truncate(effective); err != nil {
+		_ = f.Close()
+		return c.transferFail(fw, entry, "cannot open staging file")
 	}
 	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
@@ -157,6 +144,11 @@ func (c *Core) finishPut(fw *frameWriter, entry *opEntry, f *os.File, part, targ
 		return c.transferFail(fw, entry, "cannot write staging file")
 	}
 	if err := os.Rename(part, target); err != nil {
+		return c.transferFail(fw, entry, "cannot write file")
+	}
+	// Dir fsync (M-8): make the rename durable — this is the emergency path
+	// used during disasters; "put ok" must survive a crash seconds later.
+	if err := syncRenameDir(filepath.Dir(target)); err != nil {
 		return c.transferFail(fw, entry, "cannot write file")
 	}
 	return writeExit(fw, entry, 0)
