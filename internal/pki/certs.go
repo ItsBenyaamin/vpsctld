@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -128,6 +129,52 @@ func hostSANs(host string) ([]string, []net.IP) {
 	var ips []net.IP
 	sanSplit(host, &dns, &ips)
 	return dns, ips
+}
+
+// ValidateHost rejects a host that must never reach the server cert SAN.
+// x509.CreateCertificate does NOT validate DNSNames entries (unlike
+// Certificate.AddDNSName), so a malformed or wildcard host would otherwise be
+// written into the SAN verbatim and silently brick every client (the resulting
+// HostnameError is the never-retry class) or widen trust to unintended names.
+// Called from Init and Renew so both paths reject before minting a cert.
+func ValidateHost(host string) error {
+	if host == "" {
+		return errors.New("host must not be empty")
+	}
+	// An IP host is fine — it lands in IPAddresses via sanSplit, not DNSNames.
+	if net.ParseIP(host) != nil {
+		return nil
+	}
+	if len(host) > 253 {
+		return errors.New("host too long (max 253 characters)")
+	}
+	// Wildcards are not a documented feature and would widen the cert to every
+	// name in the set, so reject them explicitly.
+	if strings.HasPrefix(host, "*.") || strings.Contains(host, "*") {
+		return errors.New("host must not contain a wildcard (*)")
+	}
+	if strings.HasSuffix(host, ".") {
+		host = strings.TrimSuffix(host, ".") // allow a single trailing dot (FQDN)
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" {
+			return errors.New("host has an empty label (consecutive dots)")
+		}
+		if len(label) > 63 {
+			return errors.New("host label too long (max 63 characters)")
+		}
+		if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return errors.New("host label must not start or end with a hyphen")
+		}
+		for _, r := range label {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+				(r >= '0' && r <= '9') || r == '-' {
+				continue
+			}
+			return fmt.Errorf("host contains invalid character %q", r)
+		}
+	}
+	return nil
 }
 
 // newServerCert signs a 1-year server certificate (EKU ServerAuth).

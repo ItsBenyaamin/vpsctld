@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"vpscontroller/internal/config"
 )
 
 func TestInitCreatesTrustStoreWithoutClientKeys(t *testing.T) {
@@ -217,6 +219,81 @@ func TestRenewRollsServerCertOnly(t *testing.T) {
 	// client certs are never touched server-side (H5): no such files exist
 	if _, err := os.Stat(filepath.Join(dir, "keys", "client.crt")); err == nil {
 		t.Fatal("client certs must never exist server-side")
+	}
+}
+
+func TestValidateHostRejectsBadSANs(t *testing.T) {
+	// A host that would produce a wildcard or malformed SAN must be rejected
+	// before it reaches x509.CreateCertificate (which does not validate
+	// DNSNames) — otherwise it either widens trust or bricks every client.
+	bad := []string{
+		"*.example.com",                          // wildcard widens the cert to the whole set
+		"bad host!",                              // space + bang: invalid DNS SAN
+		"..",                                     // empty labels
+		"a..b",                                   // empty middle label
+		"-bad.example",                           // label starts with hyphen
+		"bad-.example",                           // label ends with hyphen
+		"café.example",                           // non-IA5
+		strings.Repeat("a", 64) + ".example.com", // label > 63
+	}
+	for _, h := range bad {
+		if err := ValidateHost(h); err == nil {
+			t.Errorf("ValidateHost(%q) = nil, want error", h)
+		}
+	}
+	good := []string{
+		"example.com",
+		"vps.example.com",
+		"h",            // single label (used by tests / bare hosts)
+		"203.0.113.7",  // an IP host is allowed (goes to IPAddresses)
+		"example.com.", // trailing dot (FQDN) is fine
+	}
+	for _, h := range good {
+		if err := ValidateHost(h); err != nil {
+			t.Errorf("ValidateHost(%q) = %v, want nil", h, err)
+		}
+	}
+}
+
+func TestInitRejectsBadHostAndProtocol(t *testing.T) {
+	dir := t.TempDir()
+	err := Init(InitOptions{DataDir: dir, Host: "*.example.com", Port: 443,
+		Passphrase: "correct horse battery"})
+	if err == nil || !strings.Contains(err.Error(), "--host") {
+		t.Fatalf("wildcard host err = %v, want --host rejection", err)
+	}
+	err = Init(InitOptions{DataDir: dir, Host: "bad host!", Port: 443,
+		Passphrase: "correct horse battery"})
+	if err == nil || !strings.Contains(err.Error(), "--host") {
+		t.Fatalf("malformed host err = %v, want --host rejection", err)
+	}
+	// Protocol allowlist: the wizard's free-text answer and the --protocol flag
+	// both land here, so an unknown protocol is refused before it reaches config.
+	err = Init(InitOptions{DataDir: dir, Host: "vps.example.com", Port: 443,
+		DefaultProtocol: "tc", Passphrase: "correct horse battery"})
+	if err == nil || !strings.Contains(err.Error(), "--protocol") {
+		t.Fatalf("bad protocol err = %v, want --protocol rejection", err)
+	}
+}
+
+func TestRenewRejectsBadHost(t *testing.T) {
+	dir := t.TempDir()
+	if err := Init(InitOptions{DataDir: dir, Host: "vps.example.com", Port: 443,
+		Passphrase: "correct horse battery", EnrollOut: filepath.Join(dir, "client.enroll")}); err != nil {
+		t.Fatal(err)
+	}
+	// A bad host on renew must fail BEFORE config/cert are touched, or the
+	// install is silently bricked (bad SAN + never-retry identity error).
+	err := Renew(dir, "bad host!", "")
+	if err == nil || !strings.Contains(err.Error(), "--host") {
+		t.Fatalf("renew bad host err = %v, want --host rejection", err)
+	}
+	cfg, lerr := config.Load(dir)
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	if cfg.Host != "vps.example.com" {
+		t.Fatalf("config.Host = %q, want unchanged vps.example.com", cfg.Host)
 	}
 }
 

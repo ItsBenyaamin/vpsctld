@@ -74,6 +74,9 @@ func Init(o InitOptions) error {
 	if o.DataDir == "" || o.Host == "" {
 		return errors.New("init requires --data-dir and --host")
 	}
+	if err := ValidateHost(o.Host); err != nil {
+		return fmt.Errorf("--host: %w", err)
+	}
 	if o.IP != "" && net.ParseIP(o.IP) == nil {
 		return fmt.Errorf("--ip %q is not a valid IP address", o.IP)
 	}
@@ -82,6 +85,11 @@ func Init(o InitOptions) error {
 	}
 	if o.DefaultProtocol == "" {
 		o.DefaultProtocol = "tcp"
+	}
+	switch o.DefaultProtocol {
+	case "tcp", "ws", "grpc", "http", "udp":
+	default:
+		return fmt.Errorf("--protocol %q is not a known protocol (tcp, ws, grpc, http, udp)", o.DefaultProtocol)
 	}
 	if o.Port == 0 {
 		o.Port = 443

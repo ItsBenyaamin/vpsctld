@@ -26,6 +26,11 @@ func Renew(dataDir, host, ip string) error {
 	}
 	if host != "" || ip != "" {
 		if host != "" {
+			// Reject a bad host BEFORE writing config or minting a cert: a
+			// malformed SAN here would silently brick every client.
+			if err := ValidateHost(host); err != nil {
+				return fmt.Errorf("--host: %w", err)
+			}
 			cfg.Host = host
 		}
 		if ip != "" {
