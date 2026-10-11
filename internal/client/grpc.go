@@ -39,7 +39,7 @@ func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	tc, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		if isIdentityError(err) {
-			return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
+			return nil, wrapDialIdentity(p, err)
 		}
 		return nil, err
 	}

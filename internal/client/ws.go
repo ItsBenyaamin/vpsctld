@@ -33,7 +33,7 @@ func DialWS(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	wc, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: hc})
 	if err != nil {
 		if isIdentityError(err) {
-			return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
+			return nil, wrapDialIdentity(p, err)
 		}
 		return nil, err
 	}

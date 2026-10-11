@@ -4,8 +4,16 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"io"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -332,4 +340,125 @@ func decodeEnroll(data []byte) (*pki.EnrollFile, error) {
 // encodeEnroll writes an enroll file via the pki package.
 func encodeEnroll(path string, e *pki.EnrollFile) error {
 	return pki.WriteEnrollFile(path, *e)
+}
+
+// startSnifferFront models a TLS-terminating proxy (Cloudflare orange-cloud /
+// nginx proxy_pass, wsn design §5): one port; first byte 0x16 → terminate
+// TLS with a self-signed cert then pipe cleartext to the app; anything else
+// → pipe cleartext as-is. The front never parses HTTP — a byte hose.
+func startSnifferFront(t *testing.T, appPort int) (frontPort int) {
+	t.Helper()
+	cert := selfSignedLeaf(t)
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t))))
+	if err != nil {
+		t.Fatalf("front listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				b, _ := br.Peek(1)
+				var front net.Conn = &bufOneConn{Conn: c, r: br}
+				if len(b) == 1 && b[0] == 0x16 {
+					front = tls.Server(front, &tls.Config{Certificates: []tls.Certificate{cert}})
+				}
+				up, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(appPort)))
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				go func() { _, _ = io.Copy(up, front) }()
+				_, _ = io.Copy(front, up)
+			}(c)
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// bufOneConn continues reading from a bufio.Reader holding peeked bytes.
+type bufOneConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (b *bufOneConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+
+// selfSignedLeaf is a throwaway TLS identity — the proxy's own cert, not
+// our CA.
+func selfSignedLeaf(t *testing.T) tls.Certificate {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+}
+
+// startServerFronted runs vpsctld advertising a domain-only profile
+// (localhost, no IP) whose advertised port is the sniffer front — the
+// Cloudflare shape: TLS identity at the domain always fails, cleartext
+// wsn is the only way through.
+func startServerFronted(t *testing.T) *server {
+	t.Helper()
+	bin := buildBinaries(t)
+	appPort := freePort(t)
+	frontPort := startSnifferFront(t, appPort)
+
+	dataDir := filepath.Join(t.TempDir(), "server")
+	udpPort := freeUDPPort(t)
+	enrollPath := filepath.Join(t.TempDir(), "client.enroll")
+	initIn := strings.NewReader(connPass + "\n" + connPass + "\n")
+	initOut := &bytes.Buffer{}
+	initCmd := exec.Command(bin.vpsctld, "init",
+		"--data-dir", dataDir,
+		"--host", "localhost",
+		"--port", strconv.Itoa(frontPort),
+		"--bind", "127.0.0.1",
+		"--listen-port", strconv.Itoa(appPort),
+		"--udp-port", strconv.Itoa(udpPort),
+		"--out", enrollPath,
+	)
+	initCmd.Stdin = initIn
+	initCmd.Stdout = initOut
+	initCmd.Stderr = initOut
+	if err := initCmd.Run(); err != nil {
+		t.Fatalf("vpsctld init: %v\n%s", err, initOut.String())
+	}
+	caFP, noiseFP := parseFingerprints(t, initOut.String())
+
+	srv := &server{
+		dataDir: dataDir,
+		tcpPort: appPort,
+		udpPort: udpPort,
+		enroll:  enrollPath,
+		caFP:    caFP,
+		noiseFP: noiseFP,
+	}
+	srv.cmd = exec.Command(bin.vpsctld, "server", "--data-dir", dataDir)
+	srv.cmd.Stdout = os.Stderr
+	srv.cmd.Stderr = os.Stderr
+	if err := srv.cmd.Start(); err != nil {
+		t.Fatalf("start vpsctld: %v", err)
+	}
+	waitReady(t, appPort)
+	srv.stop = stopFunc(srv.cmd)
+	t.Cleanup(srv.stop)
+	return srv
 }

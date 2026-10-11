@@ -157,7 +157,10 @@ func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 		return nil, errors.New("profile has no dial address")
 	}
 	if identityOnDomain {
-		return nil, fmt.Errorf("%w: %v", ErrServerIdentityDomain, last)
+		// Plain sentinel: the per-transport cause is already visible in
+		// the failover notice chain, and re-wrapping it doubles the
+		// already-long identity message.
+		return nil, ErrServerIdentityDomain
 	}
 	return nil, last
 }
@@ -208,13 +211,24 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 		return nil, errors.New("enrollment file has no dial address")
 	}
 	if identityOnDomain {
-		return nil, fmt.Errorf("%w: %v", ErrServerIdentityDomain, last)
+		return nil, ErrServerIdentityDomain
 	}
 	if errors.Is(last, context.DeadlineExceeded) || errors.Is(last, os.ErrDeadlineExceeded) {
 		return nil, fmt.Errorf("cannot reach server at %s:%d — check the address and that vpsctld is running (timed out after %s)",
 			lastAddr, e.Port, enrollTimeout)
 	}
 	return nil, last
+}
+
+// wrapDialIdentity wraps a TLS identity failure from a single-address dial
+// (ws/grpc — both dial DialHost only): at the enrolled DOMAIN the failover
+// walk continues to the remaining transports, including cleartext wsn (wsn
+// design §3); at the IP it stays terminal.
+func wrapDialIdentity(p vault.Profile, err error) error {
+	if h := p.DialHost(); h == p.Host && p.Host != "" && p.Host != p.IP {
+		return fmt.Errorf("%w: %v", ErrServerIdentityDomain, err)
+	}
+	return fmt.Errorf("%w: %v", ErrServerIdentity, err)
 }
 
 // dialTLS connects to address (the dialed host) while verifying the cert
