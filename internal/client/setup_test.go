@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"vpscontroller/internal/auth"
 	"vpscontroller/internal/config"
@@ -364,6 +365,71 @@ func TestSetupSingleAddressNoPrompt(t *testing.T) {
 	fx := startSetupFixture(t)
 	useTempConfigDir(t)
 	setupOnce(t, fx, "dev1", "vault pass")
+}
+
+// TestSetupEnrollmentTimesOut: a server that accepts TCP and then goes
+// silent (or a blackholed address) must fail setup with a timeout error,
+// not hang forever after the device-name prompt — enrollment is the only
+// client path that had no deadline anywhere.
+func TestSetupEnrollmentTimesOut(t *testing.T) {
+	old := enrollTimeout
+	enrollTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { enrollTimeout = old })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			// Hold the connection open and never answer — the wedge.
+			defer c.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	dir := t.TempDir()
+	// A real CA so the failure under test is the silent dial, not CA parsing.
+	if err := pki.Init(pki.InitOptions{
+		DataDir: dir, Host: "127.0.0.1", Passphrase: fixturePass,
+		EnrollOut: filepath.Join(dir, "skip.enroll"), Out: io.Discard,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	caPEM, err := os.ReadFile(filepath.Join(dir, "keys", "ca.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "client.enroll")
+	if err := pki.WriteEnrollFile(p, pki.EnrollFile{
+		Version: 1, Host: "127.0.0.1", Port: port, UDPPort: port,
+		ServerNoisePub: make([]byte, 32), ServerVerifyCA: caPEM, Salt: make([]byte, 32),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	useTempConfigDir(t)
+
+	in := strings.NewReader(p + "\ny\n" + fixturePass + "\ndev1\n")
+	start := time.Now()
+	err = Setup(SetupOpts{Stdin: in, Stdout: io.Discard})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("setup against a silent server must fail")
+	}
+	if !strings.Contains(err.Error(), "cannot reach server at 127.0.0.1:") {
+		t.Errorf("timeout error must name the address, got: %v", err)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("setup hung for %s — enrollment has no deadline", elapsed)
+	}
+	if _, statErr := os.Stat(testVaultPath(t)); !os.IsNotExist(statErr) {
+		t.Fatalf("vault must not be written on timeout: %v", statErr)
+	}
 }
 
 func mustPEM(t *testing.T, pemBytes []byte, blockType string) []byte {

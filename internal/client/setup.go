@@ -165,6 +165,12 @@ func Setup(o SetupOpts) error {
 		return errors.New("device name required")
 	}
 
+	// Enrollment blocks for up to enrollTimeout; say what it is doing so a
+	// slow or unreachable server does not read like a swallowed device name.
+	if len(targets) > 0 {
+		fmt.Fprintf(out, "contacting %s:%d…\n", targets[0], e.Port)
+	}
+
 	profile, err := EnrollProfile(e, connPass, deviceName, connect)
 	if err != nil {
 		return err
