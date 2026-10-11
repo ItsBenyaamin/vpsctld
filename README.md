@@ -2,8 +2,8 @@
 
 Emergency access for a VPS when SSH is broken, blocked, or censored.
 
-`vpsctld` runs on the VPS; `vpsctl` runs on your computer. Five protocols
-(tcp/ws/grpc/http over one TCP mux + one UDP socket) all listen at once;
+`vpsctld` runs on the VPS; `vpsctl` runs on your computer. Six protocols
+(tcp/ws/grpc/wsn/http over one TCP mux + one UDP socket) all listen at once;
 the client auto-fails over. Exactly one session at a time, server-wide.
 Enrollment bypasses the cap so a device can always be provisioned.
 
@@ -76,7 +76,10 @@ up after 15 s, naming the address that actually failed (`cannot reach
 server at … (timed out after 15s)`; a server that accepts the connection
 but stalls gets `enrollment timed out — the server accepted the
 connection but never finished it`). No fallback runs after the deadline.
-The vault lands at `~/.config/vpsctl/vault.vpv` (0600).
+When the domain's TLS identity fails — it sits behind a TLS-terminating
+proxy like Cloudflare — setup (and every later session) automatically
+falls back to **wsn**, a Noise-encrypted WebSocket that needs no TLS on
+the path (see below). The vault lands at `~/.config/vpsctl/vault.vpv` (0600).
 
 ### 3. Use
 
@@ -88,9 +91,9 @@ vpsctl put  --profile laptop ./backup.tar.gz /root/backup.tar.gz
 vpsctl get  --profile laptop /var/log/syslog ./syslog
 ```
 
-Auto-failover is automatic; pin with `--protocol tcp|ws|grpc|http|udp`
-if needed. A second concurrent session gets
-`server busy — another session is active` (exit 2).
+Auto-failover is automatic (`tcp → ws → grpc → wsn → http → udp`); pin
+with `--protocol tcp|ws|grpc|wsn|http|udp` if needed. A second concurrent
+session gets `server busy — another session is active` (exit 2).
 
 `run` executes everything after `--` as ONE remote `/bin/bash -c` string:
 argument boundaries from your shell are not transported, so
@@ -160,6 +163,39 @@ client IPs in throttling/logging (add `proxy_protocol on;` +
 `proxy_protocol_address on;` to the stream server if you want real IPs;
 otherwise the app falls back to the socket IP). Forwarded headers are
 never trusted.
+
+## TLS-terminating proxies (Cloudflare, nginx `proxy_pass`)
+
+If the proxy **terminates TLS** (orange-cloud, `location … proxy_pass`) it
+cannot forward the raw TLS bytes our TLS transports authenticate against —
+cert identity fails and tcp/ws/grpc give up. **wsn** is the escape hatch:
+Noise IK end-to-end inside a cleartext `WebSocket` on the same mux port,
+so the proxy is a dumb byte pipe with no key and no identity power.
+Clients reach it automatically: an identity failure *on the domain* (never
+the IP) is no longer terminal — the failover walk continues to wsn/http.
+
+- **Cloudflare (orange-cloud):** set SSL mode **Full (strict)** with a
+  real cert on the origin (nginx + Let's Encrypt, `--bind 127.0.0.1`
+  behind it). Everything tunnels through wsn/http; full shell included.
+  Grey-cloud (SNI passthrough) or `--connect ip` keeps the five TLS/UDP
+  protocols too.
+- **nginx terminating (`http` block):** forward the wsn upgrade explicitly:
+
+```nginx
+location /ws {                      # wsn — Noise inside cleartext ws
+  proxy_pass http://127.0.0.1:8443;
+  proxy_http_version 1.1;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection "upgrade";
+  proxy_read_timeout 1h;            # shells outlive 60s
+}
+location / {                        # stateless one-shot http transport
+  proxy_pass http://127.0.0.1:8443;
+}
+```
+
+No new ports or flags: wsn shares the mux port, and `init` needs nothing
+extra — the client discovers it on its own.
 
 ## Codegen
 
