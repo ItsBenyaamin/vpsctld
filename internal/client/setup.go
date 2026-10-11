@@ -119,7 +119,17 @@ func Setup(o SetupOpts) error {
 	// Show the address we are about to dial BEFORE asking for secrets: a
 	// wrong or unreachable target is the single most common setup failure,
 	// and it is silent without this line (design review 2026-10-11).
-	targets := dialTargets(vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Connect: o.Connect}, o.Connect)
+	// Both addresses present and no --connect pin: assume nothing, ask the
+	// operator which one to dial. The enroll file's own ordering is a guess
+	// (reverse-proxy → domain first), and a domain that resolves elsewhere
+	// fails as an identity error and never falls back to the IP.
+	connect := o.Connect
+	if connect == "" && e.Host != "" && e.IP != "" && e.Host != e.IP {
+		if connect, err = askDialAddress(p, out, e.Host, e.IP); err != nil {
+			return err
+		}
+	}
+	targets := dialTargets(vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Connect: connect}, connect)
 	if len(targets) > 0 {
 		fmt.Fprintf(out, "enrolling via:      %s:%d", targets[0], e.Port)
 		if len(targets) > 1 {
@@ -155,7 +165,7 @@ func Setup(o SetupOpts) error {
 		return errors.New("device name required")
 	}
 
-	profile, err := EnrollProfile(e, connPass, deviceName, o.Connect)
+	profile, err := EnrollProfile(e, connPass, deviceName, connect)
 	if err != nil {
 		return err
 	}
@@ -198,6 +208,26 @@ func Setup(o SetupOpts) error {
 		store.Data().Settings.DefaultProfile = deviceName
 	}
 	return store.Save()
+}
+
+// askDialAddress asks the operator which of the two enrolled addresses to
+// dial during setup, looping until they answer d/domain or i/ip. Used only
+// when the enroll file carries BOTH a domain and a distinct IP.
+func askDialAddress(p *Prompter, out io.Writer, host, ip string) (string, error) {
+	fmt.Fprintf(out, "the server is enrolled at %s and at %s\n", host, ip)
+	for {
+		ans, err := p.Line("which address should setup dial? [d]omain / [i]p: ")
+		if err != nil {
+			return "", err
+		}
+		switch strings.ToLower(strings.TrimSpace(ans)) {
+		case "d", "domain":
+			return "domain", nil
+		case "i", "ip":
+			return "ip", nil
+		}
+		fmt.Fprintln(out, "please answer d (domain) or i (ip)")
+	}
 }
 
 // EnrollProfile runs the CSR enrollment core (keys → CSR → server enroll →

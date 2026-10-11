@@ -64,6 +64,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 		return cmdImport(args[1:], stdin, stdout)
 	case "sync":
 		return cmdSync(args[1:], stdin, stdout)
+	case "purge":
+		return cmdPurge(args[1:], stdin, stdout)
 	case "version":
 		fmt.Fprintf(stdout, "vpsctl %s\n", version)
 		return 0, nil
@@ -551,5 +553,41 @@ func cmdSyncJoin(args []string, stdin io.Reader, stdout io.Writer) (int, error) 
 		return fail(err)
 	}
 	fmt.Fprintln(stdout, "vault synced")
+	return 0, nil
+}
+
+// cmdPurge deletes the local vault — every profile, device private key, and
+// recorded session — after an explicit confirmation.
+func cmdPurge(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
+	fs := flag.NewFlagSet("purge", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	path, err := client.VaultPath()
+	if err != nil {
+		return fail(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			fmt.Fprintf(stdout, "no vault at %s — nothing to purge\n", path)
+			return 0, nil
+		}
+		return fail(err)
+	}
+	p := client.NewPrompter(stdin, stdout)
+	fmt.Fprintf(stdout, "this deletes %s — every profile, device private key, and session in it\n", path)
+	ok, err := p.Confirm("purge the vault? [y/N] ")
+	if err != nil {
+		return fail(err)
+	}
+	if !ok {
+		fmt.Fprintln(stdout, "cancelled — vault kept")
+		return 0, nil
+	}
+	if err := os.RemoveAll(filepath.Dir(path)); err != nil {
+		return fail(err)
+	}
+	fmt.Fprintf(stdout, "removed %s\n", path)
 	return 0, nil
 }

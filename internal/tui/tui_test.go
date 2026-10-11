@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/exp/teatest"
 
+	"vpscontroller/internal/pki"
 	"vpscontroller/internal/vault"
 )
 
@@ -252,5 +253,53 @@ func TestTranscriptStdinNeverRecorded(t *testing.T) {
 	}
 	if !bytes.Contains(m.view.transcript(), []byte("prompt: ")) {
 		t.Fatal("stdout bytes missing from transcript")
+	}
+}
+
+// writeTestEnroll writes a minimal enroll file and returns its path.
+func writeTestEnroll(t *testing.T, host, ip string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "client.enroll")
+	if err := pki.WriteEnrollFile(p, pki.EnrollFile{Version: 1, Host: host, IP: ip, Port: 443, UDPPort: 443}); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// enterWizard drives one wizard step: put val in the input, press enter.
+func enterWizard(m *Model, val string) *Model {
+	m.profiles.input.SetValue(val)
+	nm, _ := m.updateProfiles(tea.KeyMsg{Type: tea.KeyEnter})
+	return nm.(*Model)
+}
+
+// TestWizardAsksDialAddressWhenBothEnrolled: both addresses in the enroll
+// file → dial step (total 5); invalid answers loop; "ip" lands on the
+// fingerprint step with the pin recorded.
+func TestWizardAsksDialAddressWhenBothEnrolled(t *testing.T) {
+	m := &Model{}
+	m.profiles = profilesState{wizard: true, step: stepPath, pos: 1, total: 4, input: newInput("path", false)}
+	m = enterWizard(m, writeTestEnroll(t, "edge.example.com", "203.0.113.7"))
+	if m.profiles.step != stepDial || m.profiles.total != 5 {
+		t.Fatalf("after path: step=%d total=%d, want stepDial/5", m.profiles.step, m.profiles.total)
+	}
+	m = enterWizard(m, "x")
+	if m.profiles.step != stepDial || m.profiles.err == "" {
+		t.Fatalf("invalid dial answer: step=%d err=%q, want stay on stepDial with an error", m.profiles.step, m.profiles.err)
+	}
+	m = enterWizard(m, "ip")
+	if m.profiles.step != stepFingerprint || m.profiles.connect != "ip" || m.profiles.pos != 3 {
+		t.Fatalf("after dial: step=%d connect=%q pos=%d, want stepFingerprint/ip/3", m.profiles.step, m.profiles.connect, m.profiles.pos)
+	}
+}
+
+// TestWizardSkipsDialForSingleAddress: one address → no dial step, the
+// 4-step wizard is unchanged.
+func TestWizardSkipsDialForSingleAddress(t *testing.T) {
+	m := &Model{}
+	m.profiles = profilesState{wizard: true, step: stepPath, pos: 1, total: 4, input: newInput("path", false)}
+	m = enterWizard(m, writeTestEnroll(t, "edge.example.com", ""))
+	if m.profiles.step != stepFingerprint || m.profiles.total != 4 {
+		t.Fatalf("after path: step=%d total=%d, want stepFingerprint/4", m.profiles.step, m.profiles.total)
 	}
 }

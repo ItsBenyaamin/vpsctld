@@ -266,6 +266,106 @@ func TestRenewCertRoundTrip(t *testing.T) {
 	}
 }
 
+// startDualFixture is startSetupFixture with BOTH a domain and a distinct
+// IP enrolled (reverse-proxied), the case that triggers the dial-address
+// prompt. The listener stays on 127.0.0.1 and the enroll ports are rewritten
+// to it; "localhost" resolves there too, so either choice can connect.
+func startDualFixture(t *testing.T, reverseProxy bool) *setupFixture {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "client.enroll")
+	if err := pki.Init(pki.InitOptions{
+		DataDir: dir, Host: "localhost", IP: "127.0.0.1", ReverseProxy: reverseProxy,
+		Passphrase: fixturePass, EnrollOut: p, Out: io.Discard,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := config.LoadVerifier(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := server.NewCore(cfg, verifier, dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	ln, err := core.ListenMux(ctx, dir, "127.0.0.1", 0)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cancel(); _ = ln.Close() })
+	port := ln.Addr().(*net.TCPAddr).Port
+	e, err := pki.ReadEnrollFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Port, e.UDPPort = port, port
+	if err := pki.WriteEnrollFile(p, *e); err != nil {
+		t.Fatal(err)
+	}
+	return &setupFixture{dir: dir, enroll: p, verifier: verifier, port: port}
+}
+
+// TestSetupDialAddressPrompt: an enroll file with both addresses asks which
+// one to dial; an invalid answer loops; the pick drives the dial order (the
+// "enrolling via" line) and enrollment succeeds over it.
+func TestSetupDialAddressPrompt(t *testing.T) {
+	fx := startDualFixture(t, true)
+	useTempConfigDir(t)
+	// "x" is not a valid answer — must loop before "i" is accepted.
+	in := strings.NewReader(fx.enroll + "\nx\ni\ny\n" + fixturePass + "\ndev1\nvault pass one\nvault pass one\n")
+	var out bytes.Buffer
+	if err := Setup(SetupOpts{Stdin: in, Stdout: &out}); err != nil {
+		t.Fatalf("setup: %v\n%s", err, out.String())
+	}
+	o := out.String()
+	if !strings.Contains(o, "which address should setup dial?") {
+		t.Errorf("missing dial prompt:\n%s", o)
+	}
+	if !strings.Contains(o, "please answer d (domain) or i (ip)") {
+		t.Errorf("invalid answer must loop:\n%s", o)
+	}
+	if !strings.Contains(o, "enrolling via:      127.0.0.1:") {
+		t.Errorf("picking ip must dial the IP first:\n%s", o)
+	}
+	s, err := vault.Open(testVaultPath(t), "vault pass one")
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s.Close()
+	if len(s.Data().Profiles) != 1 {
+		t.Fatalf("profiles = %d, want 1", len(s.Data().Profiles))
+	}
+}
+
+// TestSetupConnectSkipsPrompt: --connect suppresses the dial-address
+// question entirely — no extra line of stdin needed.
+func TestSetupConnectSkipsPrompt(t *testing.T) {
+	fx := startDualFixture(t, true)
+	useTempConfigDir(t)
+	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\ndev1\nvault pass one\nvault pass one\n")
+	var out bytes.Buffer
+	if err := Setup(SetupOpts{Connect: "ip", Stdin: in, Stdout: &out}); err != nil {
+		t.Fatalf("setup: %v\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "which address should setup dial?") {
+		t.Errorf("--connect must skip the prompt:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "enrolling via:      127.0.0.1:") {
+		t.Errorf("--connect ip must dial the IP first:\n%s", out.String())
+	}
+}
+
+// TestSetupSingleAddressNoPrompt: a host-only enroll file (the common
+// direct-dial case) never asks — there is nothing to choose.
+func TestSetupSingleAddressNoPrompt(t *testing.T) {
+	fx := startSetupFixture(t)
+	useTempConfigDir(t)
+	setupOnce(t, fx, "dev1", "vault pass")
+}
+
 func mustPEM(t *testing.T, pemBytes []byte, blockType string) []byte {
 	t.Helper()
 	block, _ := pem.Decode(pemBytes)

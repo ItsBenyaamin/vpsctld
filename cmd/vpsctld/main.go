@@ -25,12 +25,17 @@ import (
 
 const version = "0.1.0"
 
-// Swappable for tests: where the unit lands and how systemctl is invoked.
+// Swappable for tests: where the unit lands and how systemctl/pkill are
+// invoked.
 var (
 	unitPath  = "/etc/systemd/system/vpsctld.service"
 	systemctl = func(args ...string) error {
 		return exec.Command("systemctl", args...).Run()
 	}
+	pkill = func(args ...string) error {
+		return exec.Command("pkill", args...).Run()
+	}
+	executable = os.Executable
 )
 
 func main() {
@@ -64,6 +69,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		return cmdRevoke(args[1:], stdout)
 	case "enrollment":
 		return cmdEnrollment(args[1:], stdout)
+	case "stop":
+		return cmdStop(args[1:], stdout)
+	case "purge":
+		return cmdPurge(args[1:], stdin, stdout)
+	case "uninstall":
+		return cmdUninstall(args[1:], stdin, stdout)
 	case "version":
 		fmt.Fprintf(stdout, "vpsctld %s\n", version)
 		return nil
@@ -335,4 +346,108 @@ func cmdEnrollment(args []string, stdout io.Writer) error {
 	default:
 		return errors.New("usage: vpsctld enrollment [open|closed]")
 	}
+}
+
+func cmdStop(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	stopDaemon(stdout)
+	return nil
+}
+
+// stopDaemon stops the daemon every way it can be running: the systemd unit
+// (disable --now is the inverse of install) and any hand-started foreground
+// `vpsctld server` process. Both steps are best-effort — stop means "not
+// running after", not "every step succeeded".
+func stopDaemon(stdout io.Writer) {
+	if err := systemctl("disable", "--now", "vpsctld"); err != nil {
+		fmt.Fprintln(stdout, "systemd unit not disabled (not installed?)")
+	} else {
+		fmt.Fprintln(stdout, "stopped and disabled vpsctld.service")
+	}
+	if err := pkill("-f", "vpsctld server"); err != nil {
+		fmt.Fprintln(stdout, "no foreground vpsctld server process")
+	} else {
+		fmt.Fprintln(stdout, "killed foreground vpsctld server process")
+	}
+}
+
+// removeUnit drops the systemd unit (if present) and reloads the manager.
+func removeUnit(stdout io.Writer) error {
+	if err := os.Remove(unitPath); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	fmt.Fprintf(stdout, "removed %s\n", unitPath)
+	return systemctl("daemon-reload")
+}
+
+func cmdPurge(args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("purge", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	dataDir := fs.String("data-dir", "/etc/vpsctld", "data directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "this stops the daemon and deletes the unit (%s)\n", unitPath)
+	fmt.Fprintf(stdout, "and every server secret in %s (CA, keys, config, client.enroll)\n", *dataDir)
+	fmt.Fprintf(stdout, "the vpsctld binary stays — use `vpsctld uninstall` to remove it too\n")
+	ok, err := askBool(bufio.NewReader(stdin), stdout, "purge?", false)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fmt.Fprintln(stdout, "cancelled — nothing removed")
+		return nil
+	}
+	stopDaemon(stdout)
+	if err := removeUnit(stdout); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(*dataDir); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "removed %s\n", *dataDir)
+	return nil
+}
+
+func cmdUninstall(args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	dataDir := fs.String("data-dir", "/etc/vpsctld", "data directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	exe, err := executable()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "this stops the daemon and deletes the unit (%s)\n", unitPath)
+	fmt.Fprintf(stdout, "every server secret in %s, and the binary itself (%s)\n", *dataDir, exe)
+	ok, err := askBool(bufio.NewReader(stdin), stdout, "uninstall?", false)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fmt.Fprintln(stdout, "cancelled — nothing removed")
+		return nil
+	}
+	stopDaemon(stdout)
+	if err := removeUnit(stdout); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(*dataDir); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "removed %s\n", *dataDir)
+	if err := os.Remove(exe); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "removed %s\n", exe)
+	return nil
 }

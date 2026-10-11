@@ -62,7 +62,10 @@ bin/vpsctl setup --enroll client.enroll --fingerprint <ca-fingerprint>
 # prompts: connection passphrase → device name → vault password ×2
 ```
 
-Wrong fingerprint or wrong passphrase writes nothing.
+Wrong fingerprint or wrong passphrase writes nothing. If the enroll file
+carries both a domain and an IP, setup asks which one to dial before
+connecting (a domain that isn't wired up yet resolves elsewhere and fails
+as a cert identity error — pass `--connect ip` to skip the question).
 
 ### 3. Use
 
@@ -99,6 +102,15 @@ tls/noise keys and the connection passphrase — to whoever presents the pairing
 code within the 5-minute window, so it asks for an explicit confirmation and
 says so first. Treat a leaked pairing code as a full compromise of every
 enrolled device.
+
+### 5. Teardown
+
+```sh
+sudo vpsctld stop        # disable the unit + kill any foreground daemon
+sudo vpsctld purge       # stop, then delete the unit + /etc/vpsctld (confirms)
+sudo vpsctld uninstall   # purge, plus delete the vpsctld binary (confirms)
+vpsctl purge             # delete the local vault (confirms, prints the path)
+```
 
 ## Nginx (you keep 443/80)
 

@@ -49,6 +49,17 @@ LIFECYCLE
   enrollment    Show the enrollment window state and the authorized
                 devices.
 
+  stop          Stop the daemon: disable --now the systemd unit and
+                kill any leftover foreground ` + "`vpsctld server`" + ` process.
+
+  purge         Stop the daemon, remove the unit and the data directory
+                (every server secret — CA, keys, config, client.enroll).
+                Asks for confirmation. The binary stays; use
+                uninstall to remove that too.
+
+  uninstall     purge, plus delete the vpsctld binary itself. Asks for
+                confirmation.
+
   version       Print the version.
 
   help          Print this text.
@@ -62,6 +73,10 @@ ADDRESS MODEL
     domain + reverse-proxy   clients prefer the domain, fall back to IP
     IP only (no domain)      clients dial the IP directly
     domain, no reverse proxy clients prefer the IP, fall back to domain
+
+  When an enroll file carries both addresses, vpsctl setup asks which
+  one to dial instead of assuming — a domain that resolves elsewhere
+  fails as a cert identity error and never falls back to the IP.
 
   If nginx listens on 443 and the daemon behind it on 8443, init with
   --port 443 --bind 127.0.0.1 --listen-port 8443. That combination is

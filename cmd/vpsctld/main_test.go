@@ -315,3 +315,125 @@ func TestServerInsecureVerifier(t *testing.T) {
 		t.Fatalf("err = %v, want insecure permissions on %s", err, vpath)
 	}
 }
+
+// swapLifecycleHooks points unitPath/systemctl/pkill at test doubles and
+// records every call, in order.
+func swapLifecycleHooks(t *testing.T, unit string) *[][]string {
+	t.Helper()
+	oldPath, oldSys, oldKill := unitPath, systemctl, pkill
+	var calls [][]string
+	unitPath = unit
+	systemctl = func(args ...string) error {
+		calls = append(calls, append([]string{"systemctl"}, args...))
+		return nil
+	}
+	pkill = func(args ...string) error {
+		calls = append(calls, append([]string{"pkill"}, args...))
+		return nil
+	}
+	t.Cleanup(func() { unitPath, systemctl, pkill = oldPath, oldSys, oldKill })
+	return &calls
+}
+
+// TestStop: disables the unit and kills any foreground daemon, in that
+// order, without touching the data directory.
+func TestStop(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	initRun(t, dir)
+	calls := swapLifecycleHooks(t, filepath.Join(t.TempDir(), "vpsctld.service"))
+
+	var out bytes.Buffer
+	if err := run([]string{"stop"}, &bytes.Buffer{}, &out); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if len(*calls) != 2 ||
+		strings.Join((*calls)[0], " ") != "systemctl disable --now vpsctld" ||
+		strings.Join((*calls)[1], " ") != "pkill -f vpsctld server" {
+		t.Errorf("calls = %v", *calls)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config.json")); err != nil {
+		t.Errorf("stop must not touch the data dir: %v", err)
+	}
+}
+
+// TestPurgeCancel: a "n" answer removes nothing.
+func TestPurgeCancel(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	initRun(t, dir)
+	unit := filepath.Join(t.TempDir(), "vpsctld.service")
+	if err := os.WriteFile(unit, []byte("[Unit]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	calls := swapLifecycleHooks(t, unit)
+
+	if err := run([]string{"purge", "--data-dir", dir}, strings.NewReader("n\n"), io.Discard); err != nil {
+		t.Fatalf("purge n: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config.json")); err != nil {
+		t.Errorf("purge must keep the data dir on cancel: %v", err)
+	}
+	if _, err := os.Stat(unit); err != nil {
+		t.Errorf("purge must keep the unit on cancel: %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("cancelled purge must not call systemctl/pkill: %v", *calls)
+	}
+}
+
+// TestPurgeConfirmed: stop + unit removal + daemon-reload + data dir gone.
+func TestPurgeConfirmed(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	initRun(t, dir)
+	unit := filepath.Join(t.TempDir(), "vpsctld.service")
+	if err := os.WriteFile(unit, []byte("[Unit]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	calls := swapLifecycleHooks(t, unit)
+
+	var out bytes.Buffer
+	if err := run([]string{"purge", "--data-dir", dir}, strings.NewReader("y\n"), &out); err != nil {
+		t.Fatalf("purge y: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("data dir must be gone, stat err = %v", err)
+	}
+	if _, err := os.Stat(unit); !os.IsNotExist(err) {
+		t.Errorf("unit must be gone, stat err = %v", err)
+	}
+	var sawReload bool
+	for _, c := range *calls {
+		if strings.Join(c, " ") == "systemctl daemon-reload" {
+			sawReload = true
+		}
+	}
+	if !sawReload {
+		t.Errorf("purge must daemon-reload after removing the unit: %v", *calls)
+	}
+}
+
+// TestUninstallRemovesBinary: purge plus the binary itself.
+func TestUninstallRemovesBinary(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	initRun(t, dir)
+	unit := filepath.Join(t.TempDir(), "vpsctld.service")
+	if err := os.WriteFile(unit, []byte("[Unit]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	swapLifecycleHooks(t, unit)
+	exe := filepath.Join(t.TempDir(), "vpsctld")
+	if err := os.WriteFile(exe, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldExe := executable
+	executable = func() (string, error) { return exe, nil }
+	t.Cleanup(func() { executable = oldExe })
+
+	if err := run([]string{"uninstall", "--data-dir", dir}, strings.NewReader("y\n"), io.Discard); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	for _, p := range []string{dir, unit, exe} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s must be gone, stat err = %v", p, err)
+		}
+	}
+}

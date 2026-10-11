@@ -12,14 +12,26 @@ import (
 	"vpscontroller/internal/vault"
 )
 
+// Wizard steps, in order. The dial-address step only appears when the enroll
+// file carries BOTH a domain and a distinct IP.
+const (
+	stepPath = iota
+	stepDial
+	stepFingerprint
+	stepPass
+	stepDevice
+)
+
 // profilesState: list + enrollment wizard (shares EnrollProfile, plan T20).
 type profilesState struct {
-	wizard   bool
-	step     int // 0 path, 1 fingerprint confirm, 2 conn pass, 3 device name
-	input    textinput.Model
-	e        *pki.EnrollFile
-	err      string
-	connPass string // stashed between step 2 and 3
+	wizard     bool
+	step       int
+	pos, total int // display counter: "step pos/total"
+	input      textinput.Model
+	e          *pki.EnrollFile
+	err        string
+	connPass   string // stashed between stepPass and stepDevice
+	connect    string // chosen dial address: "domain"/"ip"/""
 }
 
 func (s *profilesState) view() string {
@@ -29,17 +41,21 @@ func (s *profilesState) view() string {
 		out += dimStyle.Render("esc — back") + "\n"
 		return paneStyle.Render(out)
 	}
-	out += "step " + fmt.Sprint(s.step+1) + "/4\n"
+	out += "step " + fmt.Sprint(s.pos) + "/" + fmt.Sprint(s.total) + "\n"
 	switch s.step {
-	case 0:
+	case stepPath:
 		out += "enrollment file path: " + s.input.View() + "\n"
-	case 1:
+	case stepDial:
+		out += "domain: " + s.e.Host + "  ip: " + s.e.IP + "\n"
+		out += "the domain may resolve elsewhere before DNS/nginx are ready\n"
+		out += "which address should setup dial? [d]omain / [i]p: " + s.input.View() + "\n"
+	case stepFingerprint:
 		out += "CA fingerprint:     " + fmt.Sprintf("%x", pki.FingerprintHex(s.e.ServerVerifyCA)) + "\n"
 		out += "Noise fingerprint:  " + fmt.Sprintf("%x", pki.FingerprintHex(s.e.ServerNoisePub)) + "\n"
 		out += "fingerprints match the server's vpsctld init output? [y/N] " + s.input.View() + "\n"
-	case 2:
+	case stepPass:
 		out += "connection passphrase: " + s.input.View() + "\n"
-	case 3:
+	case stepDevice:
 		out += "device name: " + s.input.View() + "\n"
 	}
 	if s.err != "" {
@@ -55,7 +71,7 @@ func (m *Model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if !m.profiles.wizard {
 		if km.Type == tea.KeyRunes && len(km.Runes) == 1 && km.Runes[0] == 'a' {
-			m.profiles = profilesState{wizard: true, input: newInput("path", false)}
+			m.profiles = profilesState{wizard: true, step: stepPath, pos: 1, total: 4, input: newInput("path", false)}
 			return m, nil
 		}
 		return m, nil
@@ -68,7 +84,7 @@ func (m *Model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 	val := m.profiles.input.Value()
 	m.profiles.input.SetValue("")
 	switch m.profiles.step {
-	case 0:
+	case stepPath:
 		e, err := pki.ReadEnrollFile(val)
 		if err != nil {
 			m.profiles.err = err.Error()
@@ -76,22 +92,47 @@ func (m *Model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.profiles.e = e
 		m.profiles.err = ""
-		m.profiles.step = 1
+		m.profiles.pos = 2
+		// Both addresses enrolled and no pin: ask which one to dial —
+		// same rule as `vpsctl setup`, same reason (assume nothing).
+		if e.Host != "" && e.IP != "" && e.Host != e.IP {
+			m.profiles.step = stepDial
+			m.profiles.total = 5
+			m.profiles.input = newInput("d/i", false)
+			return m, nil
+		}
+		m.profiles.step = stepFingerprint
 		m.profiles.input = newInput("y/N", false)
-	case 1:
+	case stepDial:
+		switch strings.ToLower(strings.TrimSpace(val)) {
+		case "d", "domain":
+			m.profiles.connect = "domain"
+		case "i", "ip":
+			m.profiles.connect = "ip"
+		default:
+			m.profiles.err = "answer d (domain) or i (ip)"
+			return m, nil
+		}
+		m.profiles.err = ""
+		m.profiles.step = stepFingerprint
+		m.profiles.pos = 3
+		m.profiles.input = newInput("y/N", false)
+	case stepFingerprint:
 		if strings.ToLower(strings.TrimSpace(val)) != "y" {
 			m.profiles.err = "fingerprint not confirmed"
 			return m, nil
 		}
 		m.profiles.err = ""
-		m.profiles.step = 2
+		m.profiles.step = stepPass
+		m.profiles.pos++
 		m.profiles.input = newInput("passphrase", true)
-	case 2:
+	case stepPass:
 		m.profiles.connPass = val
 		m.profiles.err = ""
-		m.profiles.step = 3
+		m.profiles.step = stepDevice
+		m.profiles.pos++
 		m.profiles.input = newInput("device name", false)
-	case 3:
+	case stepDevice:
 		deviceName := strings.TrimSpace(val)
 		if deviceName == "" {
 			m.profiles.err = "device name required"
@@ -100,10 +141,11 @@ func (m *Model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 		connPass := m.profiles.connPass
 		m.profiles.connPass = ""
 		e := m.profiles.e
+		connect := m.profiles.connect
 		m.profiles.err = ""
 		m.profiles.wizard = false
 		m.waiting <- func() tea.Msg {
-			p, err := client.EnrollProfile(e, connPass, deviceName, "")
+			p, err := client.EnrollProfile(e, connPass, deviceName, connect)
 			if err != nil {
 				return errMsg{err}
 			}

@@ -66,6 +66,10 @@ COMMANDS
   sync        Sync two vaults over the LAN (serve on one side, join on
               the other). No server involved.
 
+  purge       Delete the local vault — every profile, device private
+              key, and session. Asks for confirmation and prints the
+              exact path first.
+
   version     Print the version.
 
   help        Print this text.
@@ -73,6 +77,8 @@ COMMANDS
 EXAMPLES
   vpsctl setup --enroll ./client.enroll --fingerprint <sha256>
       Enroll, asserting the fingerprint so nothing is prompted.
+      With both a domain and an IP enrolled, setup asks which one
+      to dial (pass --connect to skip the question).
 
   vpsctl setup --enroll ./client.enroll --add
       Enroll this machine as a second device of an existing vault.
