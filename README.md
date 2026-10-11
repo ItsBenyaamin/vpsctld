@@ -59,13 +59,24 @@ Copy `client.enroll` to your machine (any channel — it's public, but
 
 ```sh
 bin/vpsctl setup --enroll client.enroll --fingerprint <ca-fingerprint>
-# prompts: connection passphrase → device name → vault password ×2
+# prompts: connection passphrase → device name →
+#          dial address (only if both domain + IP) → vault password ×2
 ```
 
 Wrong fingerprint or wrong passphrase writes nothing. If the enroll file
 carries both a domain and an IP, setup asks which one to dial before
 connecting (a domain that isn't wired up yet resolves elsewhere and fails
-as a cert identity error — pass `--connect ip` to skip the question).
+as a cert identity error — pass `--connect ip` to skip the question). The
+choice covers setup only; daily use keeps the default order, `--connect`,
+or the TUI toggle. Both addresses share the one enrolled port
+(`init --port`, default 443) — `example.com:8443` is a normal dial.
+
+Enrollment is bounded: setup prints `contacting <addr>:<port>…` and gives
+up after 15 s, naming the address that actually failed (`cannot reach
+server at … (timed out after 15s)`; a server that accepts the connection
+but stalls gets `enrollment timed out — the server accepted the
+connection but never finished it`). No fallback runs after the deadline.
+The vault lands at `~/.config/vpsctl/vault.vpv` (0600).
 
 ### 3. Use
 
