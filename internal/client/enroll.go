@@ -17,14 +17,22 @@ var enrollTimeout = 15 * time.Second
 
 // Enroll performs the bootstrap enrollment (spec §5.3): TLS WITHOUT a client
 // cert, passphrase challenge, enroll Hello with a fresh CSR + Noise static.
-// Returns the signed device certificate (PEM) on success.
-func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []byte, deviceName string, csrPEM, noisePub []byte) ([]byte, error) {
+// Returns the signed device certificate (PEM) on success. noisePriv is the
+// fresh X25519 private key setup generated (its public half rides the
+// Hello); when the domain's TLS identity fails — a terminating proxy — the
+// dial falls back to cleartext wsn (wsn design §3).
+func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []byte, deviceName string, csrPEM, noisePriv []byte) ([]byte, error) {
 	// Callers pass context.Background() (setup, TUI): without this bound a
 	// blackholed address or a server that accepts TCP and stalls leaves the
 	// client waiting forever after the device-name prompt.
 	ctx, cancel := context.WithTimeout(ctx, enrollTimeout)
 	defer cancel()
 	rw, err := DialEnroll(ctx, e, connect)
+	if err != nil && errors.Is(err, ErrServerIdentityDomain) {
+		// The domain sits behind a TLS terminator (wsn design §3): retry
+		// enrollment over cleartext wsn before giving up.
+		rw, err = DialWSNEnroll(ctx, e, noisePriv)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +57,7 @@ func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []b
 		OpID:       op,
 		Ts:         time.Now().Unix(),
 		CSR:        csrPEM,
-		NoisePub:   noisePub,
+		NoisePub:   noisePubOf(noisePriv),
 		DeviceName: deviceName,
 	}
 	if err := w.JSON(protocol.TypeHello, hello); err != nil {
@@ -78,4 +86,14 @@ func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []b
 			// ignore keepalive-class frames
 		}
 	}
+}
+
+// noisePubOf derives the public half from the stored private bytes — the
+// Hello carries the public, never the private.
+func noisePubOf(priv []byte) []byte {
+	k, err := clientNoiseStatic(priv)
+	if err != nil {
+		return nil // impossible: EnrollProfile just generated it
+	}
+	return k.Public
 }

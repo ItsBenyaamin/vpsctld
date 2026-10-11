@@ -11,9 +11,10 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// idErr is a plain TLS identity failure (what dialTLS wraps).
+// idErr mirrors dialTLS's real wrap shape: ErrServerIdentity with the x509
+// cause as %v (the type is NOT in the error chain).
 func idErr() error {
-	return fmt.Errorf("%w: %w", ErrServerIdentity, x509.UnknownAuthorityError{})
+	return fmt.Errorf("%w: %v", ErrServerIdentity, x509.UnknownAuthorityError{})
 }
 
 // seqConn is a dummy connection for dialAddrs success paths.

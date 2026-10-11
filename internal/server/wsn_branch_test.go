@@ -1,18 +1,25 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +31,7 @@ import (
 	"vpscontroller/internal/client"
 	"vpscontroller/internal/config"
 	"vpscontroller/internal/noiseconn"
+	"vpscontroller/internal/pki"
 	"vpscontroller/internal/protocol"
 )
 
@@ -252,6 +260,110 @@ func TestDialWSNRoundTrip(t *testing.T) {
 	}
 	if code != 0 || !strings.Contains(out.String(), "wsn-round-trip") {
 		t.Fatalf("code=%d out=%q", code, out.String())
+	}
+}
+
+// selfSignedLeaf is a throwaway TLS identity — models a TLS-terminating
+// proxy's own cert (not our CA).
+func selfSignedLeaf(t *testing.T) tls.Certificate {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"proxy.test"},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+}
+
+// startSnifferFront models a TLS-terminating proxy (Cloudflare / nginx
+// proxy_pass, wsn design §5): one port; first byte 0x16 → terminate TLS with
+// a self-signed cert then pipe cleartext to the app; anything else → pipe
+// cleartext as-is. The front never parses HTTP — it is a byte hose.
+func startSnifferFront(t *testing.T, appAddr string) (string, func()) {
+	t.Helper()
+	cert := selfSignedLeaf(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				b, _ := br.Peek(1)
+				var front net.Conn = &bufConn{Conn: c, r: br}
+				if len(b) == 1 && b[0] == 0x16 {
+					front = tls.Server(front, &tls.Config{Certificates: []tls.Certificate{cert}})
+				}
+				up, err := net.Dial("tcp", appAddr)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				go func() { _, _ = io.Copy(up, front) }()
+				_, _ = io.Copy(front, up)
+			}(c)
+		}
+	}()
+	return ln.Addr().String(), func() { _ = ln.Close() }
+}
+
+func TestEnrollFallsBackToWSNOnDomainIdentity(t *testing.T) {
+	f := startMux(t)
+	frontAddr, closeFront := startSnifferFront(t, f.addr)
+	defer closeFront()
+	frontHost, frontPortStr, err := net.SplitHostPort(frontAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontPort, _ := strconv.Atoi(frontPortStr)
+
+	// Domain-only profile shape: Host set, no IP — the dial rule that
+	// classifies an identity failure as "on the domain".
+	e := &pki.EnrollFile{
+		Host: frontHost, Port: frontPort,
+		ServerNoisePub: f.noiseSrv, ServerVerifyCA: f.caPEM, Salt: f.salt,
+	}
+	_, devPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noiseKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: "enroll-wsn"},
+	}, devPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+	certPEM, err := client.Enroll(testCtx(t), e, "", f.verifier, "enroll-wsn", csrPEM, noiseKey.Bytes())
+	if err != nil {
+		t.Fatalf("Enroll via sniffer front: %v", err)
+	}
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		t.Fatal("enrolled cert not PEM")
+	}
+	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		t.Fatalf("enrolled cert not parseable: %v", err)
 	}
 }
 

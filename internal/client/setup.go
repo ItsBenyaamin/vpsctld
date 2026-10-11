@@ -254,7 +254,7 @@ func EnrollProfile(e *pki.EnrollFile, connPass, deviceName, connect string) (vau
 		return vault.Profile{}, err
 	}
 	verifier := auth.KDF(connPass, e.Salt)
-	certPEM, err := Enroll(context.Background(), e, connect, verifier, deviceName, csrPEM, noisePriv.PublicKey().Bytes())
+	certPEM, err := Enroll(context.Background(), e, connect, verifier, deviceName, csrPEM, noisePriv.Bytes())
 	if err != nil {
 		return vault.Profile{}, err
 	}

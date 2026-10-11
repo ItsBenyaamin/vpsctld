@@ -135,11 +135,17 @@ func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 			return c, nil
 		}
 		last = err
-		if isIdentityError(err) {
+		// dialTLS/DialWS wrap genuine identity failures with
+		// ErrServerIdentity (the x509 type itself is not in the chain —
+		// %v — so errors.Is is the reliable check).
+		if errors.Is(err, ErrServerIdentity) || isIdentityError(err) {
 			// At the IP (or the single shared address) identity is
 			// terminal. At the domain, keep walking: the direct IP may
 			// still be genuine (wsn design §3).
 			if addr == p.IP || addr != p.Host {
+				if errors.Is(err, ErrServerIdentity) {
+					return nil, err
+				}
 				return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
 			}
 			identityOnDomain = true
@@ -178,11 +184,14 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 			return c, nil
 		}
 		last, lastAddr = err, addr
-		if isIdentityError(err) {
+		if errors.Is(err, ErrServerIdentity) || isIdentityError(err) {
 			// Same rule as dialAddrs (wsn design §3): terminal at the IP
 			// (or the shared single address); at the domain keep walking
 			// and, on exhaustion, let Enroll fall back to wsn.
 			if addr == e.IP || addr != e.Host {
+				if errors.Is(err, ErrServerIdentity) {
+					return nil, err
+				}
 				return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
 			}
 			identityOnDomain = true
