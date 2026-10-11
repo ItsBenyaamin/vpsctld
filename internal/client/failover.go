@@ -32,7 +32,7 @@ var (
 
 // canonicalProtos is the failover ladder after the profile preference
 // (spec §6.3): preferred first, then this list, deduped.
-var canonicalProtos = []string{"tcp", "ws", "grpc", "http", "udp"}
+var canonicalProtos = []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
 
 // failoverOrder returns the protocols to attempt: pinned → [X] only
 // (disables failover, spec §6.3); else the profile preference first,

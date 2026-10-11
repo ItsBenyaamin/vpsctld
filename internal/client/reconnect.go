@@ -60,6 +60,7 @@ var protoDials = map[string]dialFn{
 	"tcp":  Dial,
 	"ws":   func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) { return DialWS(ctx, p) },
 	"grpc": func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) { return DialGRPC(ctx, p) },
+	"wsn":  DialWSN,
 	"udp":  DialUDP,
 }
 
@@ -99,6 +100,7 @@ var protoFns = map[string]runFn{
 	"tcp":  streamRunner(protoDials["tcp"]),
 	"ws":   streamRunner(protoDials["ws"]),
 	"grpc": streamRunner(protoDials["grpc"]),
+	"wsn":  streamRunner(protoDials["wsn"]),
 	"udp":  streamRunner(protoDials["udp"]),
 	"http": func(ctx context.Context, p vault.Profile, verifier []byte, opID, cmd string, stdout io.Writer) (int, bool, error) {
 		return runHTTPOp(ctx, p, verifier, opID, cmd, stdout)

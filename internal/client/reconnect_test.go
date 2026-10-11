@@ -177,6 +177,9 @@ func shellTestHooks(t *testing.T, dial dialFn) (dials *int) {
 	}, "grpc": func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 		d++
 		return dial(ctx, p)
+	}, "wsn": func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
+		d++
+		return dial(ctx, p)
 	}, "udp": func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 		d++
 		return dial(ctx, p)
@@ -227,10 +230,10 @@ func TestShellLoopAttemptCap(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("code = %d, want 2", code)
 	}
-	// one withFailover walk over the shell order (tcp, ws, grpc, udp — no
-	// http) per attempt, 10 attempts
-	if *dials != 4*maxShellAttempts {
-		t.Fatalf("dials = %d, want %d", *dials, 4*maxShellAttempts)
+	// one withFailover walk over the shell order (tcp, ws, grpc, wsn, udp —
+	// no http) per attempt, 10 attempts
+	if *dials != 5*maxShellAttempts {
+		t.Fatalf("dials = %d, want %d", *dials, 5*maxShellAttempts)
 	}
 	if onReconnects != 0 {
 		t.Fatalf("reconnects fired: %d, want 0", onReconnects)
@@ -255,8 +258,8 @@ func TestShellLoopIdleDetaches(t *testing.T) {
 		t.Fatalf("code = %d, want 2", code)
 	}
 	// first attempt walks the full order once, then idle-detaches
-	if *dials != 4 {
-		t.Fatalf("dials = %d, want 4", *dials)
+	if *dials != 5 {
+		t.Fatalf("dials = %d, want 5", *dials)
 	}
 	if onReconnects != 0 {
 		t.Fatalf("reconnects fired, want none")

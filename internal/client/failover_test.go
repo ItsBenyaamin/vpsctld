@@ -58,7 +58,7 @@ func TestWithFailoverSkipsDeadPreferred(t *testing.T) {
 // (b) order = preferred first, then the canonical list, deduped.
 func TestFailoverOrder(t *testing.T) {
 	got := failoverOrder("grpc", "")
-	want := []string{"grpc", "tcp", "ws", "http", "udp"}
+	want := []string{"grpc", "tcp", "ws", "wsn", "http", "udp"}
 	if len(got) != len(want) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
@@ -145,6 +145,7 @@ func TestRetryRunAllProtocolsDead(t *testing.T) {
 		{"tcp", "tcp dead"},
 		{"ws", "ws dead"},
 		{"grpc", "grpc dead"},
+		{"wsn", "wsn dead"},
 		{"http", "http dead"},
 		{"udp", "udp dead"},
 	} {
@@ -162,7 +163,7 @@ func TestRetryRunAllProtocolsDead(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("code = %d, want 2", code)
 	}
-	if want := maxRunAttempts * 5; calls != want {
+	if want := maxRunAttempts * 6; calls != want {
 		t.Fatalf("calls = %d, want %d", calls, want)
 	}
 }

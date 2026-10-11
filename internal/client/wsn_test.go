@@ -1,0 +1,43 @@
+package client
+
+import "testing"
+
+func TestCleartextPorts(t *testing.T) {
+	// Domain, advertised 443 → 443 then 80 fallback.
+	// ponytail: single fallback port — CDNs only accept cleartext on 80.
+	if got := cleartextPorts(443, true); len(got) != 2 || got[0] != 443 || got[1] != 80 {
+		t.Fatalf("cleartextPorts(443, true) = %v, want [443 80]", got)
+	}
+	// Domain already on 80 → no duplicate.
+	if got := cleartextPorts(80, true); len(got) != 1 || got[0] != 80 {
+		t.Fatalf("cleartextPorts(80, true) = %v, want [80]", got)
+	}
+	// IP address: never port 80 — no Host header games to an IP.
+	if got := cleartextPorts(443, false); len(got) != 1 || got[0] != 443 {
+		t.Fatalf("cleartextPorts(443, false) = %v, want [443]", got)
+	}
+}
+
+func TestFailoverOrderIncludesWSN(t *testing.T) {
+	want := []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
+	got := failoverOrder("", "")
+	if len(got) != len(want) {
+		t.Fatalf("failoverOrder = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("failoverOrder[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	// Shell drops only http — wsn must flow through.
+	shell := shellOrder(failoverOrder("", ""))
+	for _, p := range shell {
+		if p == "http" {
+			t.Fatalf("shellOrder leaked http: %v", shell)
+		}
+		if p == "wsn" {
+			return
+		}
+	}
+	t.Fatalf("shellOrder missing wsn: %v", shell)
+}

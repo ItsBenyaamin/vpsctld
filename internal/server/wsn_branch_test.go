@@ -21,6 +21,7 @@ import (
 	"github.com/flynn/noise"
 
 	"vpscontroller/internal/auth"
+	"vpscontroller/internal/client"
 	"vpscontroller/internal/config"
 	"vpscontroller/internal/noiseconn"
 	"vpscontroller/internal/protocol"
@@ -230,6 +231,27 @@ func TestWSNEnrollWorks(t *testing.T) {
 	_, _, errMsg := wsnSession(t, stream, f.verifier, h)
 	if errMsg != "" {
 		t.Fatalf("enroll error: %s", errMsg)
+	}
+}
+
+// TestDialWSNRoundTrip exercises the real client transport against the real
+// server branch: DialWSN → challenge → run → stdout (wsn design §6).
+func TestDialWSNRoundTrip(t *testing.T) {
+	f := startMux(t)
+	p := f.enroll("laptop")
+	static, err := clientStaticFrom(p.NoiseClientPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.authorizeNoise(t, "laptop", static.Public)
+	p.Protocol = "wsn"
+	var out bytes.Buffer
+	code, err := client.RunOnce(testCtx(t), p, f.verifier, "echo wsn-round-trip", &out)
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if code != 0 || !strings.Contains(out.String(), "wsn-round-trip") {
+		t.Fatalf("code=%d out=%q", code, out.String())
 	}
 }
 
