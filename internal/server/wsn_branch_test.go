@@ -1,0 +1,269 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/flynn/noise"
+
+	"vpscontroller/internal/auth"
+	"vpscontroller/internal/config"
+	"vpscontroller/internal/noiseconn"
+	"vpscontroller/internal/protocol"
+)
+
+// wsnDial upgrades a cleartext connection to the wsn branch and completes the
+// Noise IK handshake. No Origin header — the branch requires an empty Origin
+// (browsers blocked, wsn design §2).
+func wsnDial(t *testing.T, ctx context.Context, addr string, clientStatic *noise.DHKey, serverPub [32]byte) io.ReadWriteCloser {
+	t.Helper()
+	wc, resp, err := websocket.Dial(ctx, "ws://"+addr+"/ws", nil)
+	if err != nil {
+		if resp != nil {
+			t.Fatalf("wsn dial %s: %v (HTTP %d)", addr, err, resp.StatusCode)
+		}
+		t.Fatalf("wsn dial %s: %v", addr, err)
+	}
+	raw := websocket.NetConn(ctx, wc, websocket.MessageBinary)
+	stream, _, err := noiseconn.ClientStream(raw, clientStatic, serverPub)
+	if err != nil {
+		t.Fatalf("wsn noise handshake: %v", err)
+	}
+	return stream
+}
+
+// wsnSession runs one challenge+Hello over an established wsn stream and
+// collects the response frames until the server closes.
+func wsnSession(t *testing.T, stream io.ReadWriteCloser, verifier []byte, hello protocol.Hello) (code int, stdout string, errMsg string) {
+	t.Helper()
+	typ, nonce, err := protocol.ReadFrame(stream)
+	if err != nil {
+		t.Fatalf("challenge frame: %v", err)
+	}
+	if typ != protocol.TypeChallenge || len(nonce) != 32 {
+		t.Fatalf("first frame = %#02x len %d, want Challenge/32", byte(typ), len(nonce))
+	}
+	if err := protocol.WriteFrame(stream, protocol.TypeResponse, auth.Response(verifier, nonce)); err != nil {
+		t.Fatalf("response frame: %v", err)
+	}
+	if err := protocol.WriteJSON(stream, protocol.TypeHello, hello); err != nil {
+		t.Fatalf("hello frame: %v", err)
+	}
+	code = -1
+	for {
+		typ, payload, err := protocol.ReadFrame(stream)
+		if err != nil {
+			break
+		}
+		switch typ {
+		case protocol.TypeStdout:
+			stdout += string(payload)
+		case protocol.TypeExit:
+			var ex protocol.ExitMsg
+			if err := json.Unmarshal(payload, &ex); err == nil {
+				code = ex.Code
+			}
+		case protocol.TypeError:
+			var em protocol.ErrorMsg
+			if err := json.Unmarshal(payload, &em); err == nil {
+				errMsg = em.Msg
+			} else {
+				errMsg = string(payload)
+			}
+		}
+	}
+	return
+}
+
+// clientStaticFrom builds a Noise DHKey from a stored X25519 private key.
+func clientStaticFrom(priv []byte) (*noise.DHKey, error) {
+	k, err := ecdh.X25519().NewPrivateKey(priv)
+	if err != nil {
+		return nil, err
+	}
+	return &noise.DHKey{Private: k.Bytes(), Public: k.PublicKey().Bytes()}, nil
+}
+
+func (f *muxFixture) serverNoisePub(t *testing.T) [32]byte {
+	t.Helper()
+	var pub [32]byte
+	copy(pub[:], f.noiseSrv)
+	return pub
+}
+
+// authorizeNoise sets the device's Noise static on its existing allowlist
+// entry (M3 handshake-static — spec §5.10).
+func (f *muxFixture) authorizeNoise(t *testing.T, name string, noisePub []byte) {
+	t.Helper()
+	if err := config.Modify(f.dir, func(s *config.Server) error {
+		for i := range s.Authorized {
+			if s.Authorized[i].Name == name {
+				s.Authorized[i].NoisePub = noisePub
+				return nil
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func helloRun(cmd string) protocol.Hello {
+	var op [16]byte
+	_, _ = rand.Read(op[:])
+	return protocol.Hello{Session: "run", OpID: hex.EncodeToString(op[:]), Ts: time.Now().Unix(), Cmd: cmd}
+}
+
+func TestWSNRunSession(t *testing.T) {
+	f := startMux(t)
+	p := f.enroll("laptop")
+	static, err := clientStaticFrom(p.NoiseClientPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.authorizeNoise(t, "laptop", static.Public)
+
+	ctx := testCtx(t)
+	stream := wsnDial(t, ctx, f.addr, static, f.serverNoisePub(t))
+	code, out, errMsg := wsnSession(t, stream, f.verifier, helloRun("echo wsn-ok"))
+	if errMsg != "" {
+		t.Fatalf("unexpected error: %s", errMsg)
+	}
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if !strings.Contains(out, "wsn-ok") {
+		t.Fatalf("stdout = %q, want wsn-ok", out)
+	}
+}
+
+func TestWSNRejectsBrowserOrigin(t *testing.T) {
+	f := startMux(t)
+	ctx := testCtx(t)
+	d := websocket.DialOptions{HTTPHeader: http.Header{"Origin": []string{"http://evil.example"}}}
+	_, resp, err := websocket.Dial(ctx, "ws://"+f.addr+"/ws", &d)
+	if err == nil {
+		t.Fatal("dial with Origin succeeded, want 403")
+	}
+	if resp == nil || resp.StatusCode != 403 {
+		t.Fatalf("resp = %v, want HTTP 403", resp)
+	}
+}
+
+func TestWSNWrongPassphraseRejected(t *testing.T) {
+	f := startMux(t)
+	p := f.enroll("laptop")
+	static, err := clientStaticFrom(p.NoiseClientPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.authorizeNoise(t, "laptop", static.Public)
+
+	ctx := testCtx(t)
+	stream := wsnDial(t, ctx, f.addr, static, f.serverNoisePub(t))
+	wrong := bytes.Repeat([]byte{0xAA}, 32)
+	_, _, errMsg := wsnSession(t, stream, wrong, helloRun("echo nope"))
+	if errMsg != "authentication failed" {
+		t.Fatalf("error = %q, want authentication failed", errMsg)
+	}
+}
+
+func TestWSNUnknownStaticRejected(t *testing.T) {
+	f := startMux(t)
+	// Fresh static: pass the challenge (it gates everything) but never
+	// authorized on the server.
+	fresh, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	static := &noise.DHKey{Private: fresh.Bytes(), Public: fresh.PublicKey().Bytes()}
+	ctx := testCtx(t)
+	stream := wsnDial(t, ctx, f.addr, static, f.serverNoisePub(t))
+	_, _, errMsg := wsnSession(t, stream, f.verifier, helloRun("echo nope"))
+	if errMsg != "device not authorized" {
+		t.Fatalf("error = %q, want device not authorized", errMsg)
+	}
+}
+
+func TestWSNEnrollWorks(t *testing.T) {
+	f := startMux(t)
+	_, devPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noiseKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: "bootstrap-wsn"},
+	}, devPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+	static := &noise.DHKey{Private: noiseKey.Bytes(), Public: noiseKey.PublicKey().Bytes()}
+
+	ctx := testCtx(t)
+	stream := wsnDial(t, ctx, f.addr, static, f.serverNoisePub(t))
+	// enroll bypasses the identity gate, so an unauthorized static is fine.
+	h := helloRun("") // mint op/ts
+	h.Session = "enroll"
+	h.Cmd = ""
+	h.CSR = csrPEM
+	h.NoisePub = static.Public
+	h.DeviceName = "bootstrap-wsn"
+	_, _, errMsg := wsnSession(t, stream, f.verifier, h)
+	if errMsg != "" {
+		t.Fatalf("enroll error: %s", errMsg)
+	}
+}
+
+func TestWSNBusyWhileSessionHeld(t *testing.T) {
+	f := startMux(t)
+	p := f.enroll("laptop")
+	static, err := clientStaticFrom(p.NoiseClientPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.authorizeNoise(t, "laptop", static.Public)
+
+	ctx := testCtx(t)
+	held := wsnDial(t, ctx, f.addr, static, f.serverNoisePub(t))
+	defer held.Close()
+	// Hold the slot: send shell Hello and never exit.
+	typ, nonce, err := protocol.ReadFrame(held)
+	if err != nil || typ != protocol.TypeChallenge {
+		t.Fatalf("held challenge: typ=%v err=%v", typ, err)
+	}
+	if err := protocol.WriteFrame(held, protocol.TypeResponse, auth.Response(f.verifier, nonce)); err != nil {
+		t.Fatal(err)
+	}
+	var op [16]byte
+	_, _ = rand.Read(op[:])
+	if err := protocol.WriteJSON(held, protocol.TypeHello, protocol.Hello{
+		Session: "shell", OpID: hex.EncodeToString(op[:]), Ts: time.Now().Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Wait until the slot is taken, then a second run must be refused.
+	second := wsnDial(t, ctx, f.addr, static, f.serverNoisePub(t))
+	_, _, errMsg := wsnSession(t, second, f.verifier, helloRun("echo nope"))
+	if errMsg != "server busy — another session is active" {
+		t.Fatalf("error = %q, want server busy", errMsg)
+	}
+}

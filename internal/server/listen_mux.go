@@ -29,6 +29,7 @@ var (
 	branchWS   BranchHandler
 	branchGRPC BranchHandler
 	branchHTTP BranchHandler
+	branchWSN  BranchHandler
 )
 
 func setBranchWS(h BranchHandler) {
@@ -49,6 +50,12 @@ func setBranchHTTP(h BranchHandler) {
 	branchMu.Unlock()
 }
 
+func setBranchWSN(h BranchHandler) {
+	branchMu.Lock()
+	branchWSN = h
+	branchMu.Unlock()
+}
+
 func getBranchWS() BranchHandler {
 	branchMu.RLock()
 	defer branchMu.RUnlock()
@@ -65,6 +72,12 @@ func getBranchHTTP() BranchHandler {
 	branchMu.RLock()
 	defer branchMu.RUnlock()
 	return branchHTTP
+}
+
+func getBranchWSN() BranchHandler {
+	branchMu.RLock()
+	defer branchMu.RUnlock()
+	return branchWSN
 }
 
 const (
@@ -183,6 +196,16 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 		c.classifyTLS(ctx, tlsConn)
 	case isHTTPMethod(first[0]):
 		release()
+		// Cleartext WebSocket upgrade (wsn design §1): GET /ws on the
+		// cleartext path is the Noise-WebSocket branch; everything else
+		// stays the http one-shot. 8 bytes = "GET /ws " (trailing space
+		// keeps /wss and /wsx out).
+		if first[0] == 'G' && bytes.HasPrefix(peekOr(br, 8), []byte("GET /ws ")) {
+			if h := getBranchWSN(); h != nil {
+				_ = h(c, ctx, bc, br)
+			}
+			return
+		}
 		h := getBranchHTTP()
 		if h == nil {
 			return
