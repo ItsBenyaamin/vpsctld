@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"time"
@@ -30,8 +31,15 @@ func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []b
 	rw, err := DialEnroll(ctx, e, connect)
 	if err != nil && errors.Is(err, ErrServerIdentityDomain) {
 		// The domain sits behind a TLS terminator (wsn design §3): retry
-		// enrollment over cleartext wsn before giving up.
+		// enrollment over cleartext wsn before giving up. If wsn fails
+		// too, chain both causes — the TLS identity error names the real
+		// problem (stale enroll file vs. proxy), the wsn error what was
+		// tried next. The chain still matches ErrServerIdentity (exit 3).
+		tlsErr := err
 		rw, err = DialWSNEnroll(ctx, e, noisePriv)
+		if err != nil {
+			return nil, fmt.Errorf("%w (wsn fallback failed: %v)", tlsErr, err)
+		}
 	}
 	if err != nil {
 		return nil, err

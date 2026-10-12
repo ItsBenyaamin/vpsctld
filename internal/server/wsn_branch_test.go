@@ -367,6 +367,70 @@ func TestEnrollFallsBackToWSNOnDomainIdentity(t *testing.T) {
 	}
 }
 
+// TestEnrollFallsBackToWSNWhenBothTerminate: the terminator fronts EVERY
+// address (Host + IP both dial the front, both TLS dials present a foreign
+// cert). connect=domain must still enroll — the walk surfaces the Domain
+// flavour after the IP leg fails, and Enroll falls back to wsn.
+// connect=ip stays terminal (locked posture: an ip-pinned dial never
+// continues past an identity failure).
+func TestEnrollFallsBackToWSNWhenBothTerminate(t *testing.T) {
+	f := startMux(t)
+	frontAddr, closeFront := startSnifferFront(t, f.addr)
+	defer closeFront()
+	_, frontPortStr, err := net.SplitHostPort(frontAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontPort, _ := strconv.Atoi(frontPortStr)
+
+	newCSR := func(t *testing.T, cn string) ([]byte, []byte) {
+		t.Helper()
+		_, devPriv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		noiseKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+			Subject: pkix.Name{CommonName: cn},
+		}, devPriv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), noiseKey.Bytes()
+	}
+
+	// Both names route to the same front port: every TLS dial fails
+	// identity, so only the wsn fallback can succeed.
+	e := &pki.EnrollFile{
+		Host: "localhost", IP: "127.0.0.1", Port: frontPort,
+		ServerNoisePub: f.noiseSrv, ServerVerifyCA: f.caPEM, Salt: f.salt,
+	}
+	csrPEM, noisePriv := newCSR(t, "enroll-both-domain")
+	certPEM, err := client.Enroll(testCtx(t), e, "domain", f.verifier, "enroll-both-domain", csrPEM, noisePriv)
+	if err != nil {
+		t.Fatalf("Enroll connect=domain via both-terminated front: %v", err)
+	}
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		t.Fatal("enrolled cert not PEM")
+	}
+	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		t.Fatalf("enrolled cert not parseable: %v", err)
+	}
+
+	csrPEM, noisePriv = newCSR(t, "enroll-both-ip")
+	_, err = client.Enroll(testCtx(t), e, "ip", f.verifier, "enroll-both-ip", csrPEM, noisePriv)
+	if err == nil {
+		t.Fatal("Enroll connect=ip must stay terminal on identity failure")
+	}
+	if !strings.Contains(err.Error(), "server identity check FAILED") {
+		t.Fatalf("err = %v, want the terminal identity error", err)
+	}
+}
+
 func TestWSNBusyWhileSessionHeld(t *testing.T) {
 	f := startMux(t)
 	p := f.enroll("laptop")

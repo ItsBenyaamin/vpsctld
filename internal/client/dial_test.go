@@ -2,7 +2,15 @@ package client
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -126,5 +134,106 @@ func TestDialEnrollTimeoutNamesTheDialedAddress(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "localhost:") {
 		t.Errorf("error must not blame the fallback that only failed after the deadline: %v", err)
+	}
+}
+
+// foreignTLSListener serves TLS with a self-signed cert for localhost — the
+// model of a TLS-terminating proxy's own identity (not our CA). Dialling it
+// with an enroll file pinned to another CA fails with UnknownAuthorityError,
+// the exact x509 class behind "certificate signed by unknown authority". It
+// returns the port and a valid-but-unrelated CA PEM for the enroll file.
+func foreignTLSListener(t *testing.T) (int, []byte) {
+	t.Helper()
+	// selfSigned mints a throwaway self-signed cert; with isCA it returns
+	// the PEM (a valid CA that signed nothing here), else the DER + key.
+	selfSigned := func(isCA bool) (der []byte, keyPEM []byte) {
+		priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber:          big.NewInt(1),
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			DNSNames:              []string{"localhost"},
+			IsCA:                  isCA,
+			BasicConstraintsValid: isCA,
+		}
+		der, err = x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !isCA {
+			ecDER, err := x509.MarshalECPrivateKey(priv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: ecDER})
+			return der, keyPEM
+		}
+		return der, nil
+	}
+	leafDER, leafKeyPEM := selfSigned(false)
+	unrelatedDER, _ := selfSigned(true)
+	leaf, err := tls.X509KeyPair(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
+		leafKeyPEM,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{leaf}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(io.Discard, c) }()
+		}
+	}()
+	caCert, err := x509.ParseCertificate(unrelatedDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ln.Addr().(*net.TCPAddr).Port,
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caCert.Raw})
+}
+
+// TestDialEnrollBothIdentityYieldsDomain: both addresses present a foreign
+// cert (terminator fronting everything) — the walk must surface the Domain
+// flavour so Enroll falls back to wsn, not die terminal on the IP leg.
+func TestDialEnrollBothIdentityYieldsDomain(t *testing.T) {
+	port, caPEM := foreignTLSListener(t)
+	e := &pki.EnrollFile{
+		Version: 1, Host: "localhost", IP: "127.0.0.1", Port: port, UDPPort: port,
+		ServerVerifyCA: caPEM,
+		ServerNoisePub: make([]byte, 32), Salt: make([]byte, 32),
+	}
+	_, err := DialEnroll(context.Background(), e, "domain")
+	if !errors.Is(err, ErrServerIdentityDomain) {
+		t.Fatalf("err = %v, want ErrServerIdentityDomain", err)
+	}
+}
+
+// TestDialEnrollIdentityAtIPFirstTerminal: ip-pinned order fails on the
+// first (IP) target and never dials the domain — locked posture.
+func TestDialEnrollIdentityAtIPFirstTerminal(t *testing.T) {
+	port, caPEM := foreignTLSListener(t)
+	e := &pki.EnrollFile{
+		Version: 1, Host: "localhost", IP: "127.0.0.1", Port: port, UDPPort: port,
+		ServerVerifyCA: caPEM,
+		ServerNoisePub: make([]byte, 32), Salt: make([]byte, 32),
+	}
+	_, err := DialEnroll(context.Background(), e, "ip")
+	if !errors.Is(err, ErrServerIdentity) {
+		t.Fatalf("err = %v, want ErrServerIdentity", err)
+	}
+	if errors.Is(err, ErrServerIdentityDomain) {
+		t.Fatalf("err = %v, must not be the Domain flavour on ip pin", err)
 	}
 }

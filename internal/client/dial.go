@@ -117,7 +117,11 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 // dialAddrs walks the profile's dial targets through try once each and
 // returns the first successful connection. An identity error at the IP (or
 // the single shared address) stops the walk (wrong host / foreign CA —
-// never retried, never failed over, spec §7). At the DOMAIN it keeps
+// never retried, never failed over, spec §7) — UNLESS the domain already
+// failed identity earlier in the same walk: then the whole front is foreign
+// (a TLS-terminating proxy fronting every address, wsn design §3), so the
+// walk surfaces ErrServerIdentityDomain and failover continues to the
+// independently-authenticated cleartext transports. At the DOMAIN it keeps
 // walking: the name may sit behind a TLS-terminating proxy while the direct
 // IP is still genuine (wsn design §3); exhaustion there surfaces
 // ErrServerIdentityDomain so failover continues to cleartext transports.
@@ -129,6 +133,7 @@ func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 	targets := dialTargets(p, connect)
 	var last error
 	var identityOnDomain bool
+	var domainIdentityFailed bool // sticky: set on any domain identity failure
 	for _, addr := range targets {
 		c, err := try(ctx, addr)
 		if err == nil {
@@ -139,17 +144,23 @@ func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 		// ErrServerIdentity (the x509 type itself is not in the chain —
 		// %v — so errors.Is is the reliable check).
 		if errors.Is(err, ErrServerIdentity) || isIdentityError(err) {
-			// At the IP (or the single shared address) identity is
-			// terminal. At the domain, keep walking: the direct IP may
-			// still be genuine (wsn design §3).
-			if addr == p.IP || addr != p.Host {
-				if errors.Is(err, ErrServerIdentity) {
-					return nil, err
-				}
-				return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
+			// At the domain, keep walking: the direct IP may still be
+			// genuine (wsn design §3).
+			if addr == p.Host && addr != p.IP {
+				domainIdentityFailed = true
+				identityOnDomain = true
+				continue
 			}
-			identityOnDomain = true
-			continue
+			// At the IP (or the single shared address) identity is
+			// terminal — unless the domain already failed identity in
+			// this walk, which means the whole front is foreign.
+			if domainIdentityFailed {
+				return nil, ErrServerIdentityDomain
+			}
+			if errors.Is(err, ErrServerIdentity) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
 		}
 		identityOnDomain = false // a transport failure re-classes the last error
 	}
@@ -181,6 +192,7 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 	var last error
 	var lastAddr string
 	var identityOnDomain bool
+	var domainIdentityFailed bool // sticky: set on any domain identity failure
 	for _, addr := range targets {
 		c, err := dialTLS(ctx, addr, identity, e.Port, e.ServerVerifyCA, nil)
 		if err == nil {
@@ -189,16 +201,23 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 		last, lastAddr = err, addr
 		if errors.Is(err, ErrServerIdentity) || isIdentityError(err) {
 			// Same rule as dialAddrs (wsn design §3): terminal at the IP
-			// (or the shared single address); at the domain keep walking
-			// and, on exhaustion, let Enroll fall back to wsn.
-			if addr == e.IP || addr != e.Host {
-				if errors.Is(err, ErrServerIdentity) {
-					return nil, err
-				}
-				return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
+			// (or the shared single address) — unless the domain already
+			// failed identity in this walk, meaning the whole front is
+			// foreign (terminating proxy): surface Domain so Enroll falls
+			// back to wsn. At the domain keep walking and, on exhaustion,
+			// let Enroll fall back to wsn.
+			if addr == e.Host && addr != e.IP {
+				domainIdentityFailed = true
+				identityOnDomain = true
+				continue
 			}
-			identityOnDomain = true
-			continue
+			if domainIdentityFailed {
+				return nil, ErrServerIdentityDomain
+			}
+			if errors.Is(err, ErrServerIdentity) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
 		}
 		identityOnDomain = false
 		// Out of budget: a fallback attempt would only fail on the expired

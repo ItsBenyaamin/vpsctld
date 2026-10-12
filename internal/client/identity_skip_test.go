@@ -45,11 +45,14 @@ func TestDialAddrsContinuesPastDomainIdentity(t *testing.T) {
 	}
 }
 
-func TestDialAddrsIdentityAtIPTerminal(t *testing.T) {
-	p := vault.Profile{Host: "vps.example", IP: "192.0.2.1", ReverseProxy: true}
-	var tried int
-	_, err := dialAddrs(context.Background(), p, "", func(context.Context, string) (io.ReadWriteCloser, error) {
-		tried++
+func TestDialAddrsIdentityAtIPFirstTerminal(t *testing.T) {
+	// IP-first order (direct profile, or connect=ip): an identity failure
+	// on the first target aborts before the domain is ever dialled — a
+	// hijacked direct address must not trigger further probes.
+	p := vault.Profile{Host: "vps.example", IP: "192.0.2.1"}
+	var tried []string
+	_, err := dialAddrs(context.Background(), p, "", func(_ context.Context, addr string) (io.ReadWriteCloser, error) {
+		tried = append(tried, addr)
 		return nil, idErr()
 	})
 	if !errors.Is(err, ErrServerIdentity) {
@@ -58,8 +61,28 @@ func TestDialAddrsIdentityAtIPTerminal(t *testing.T) {
 	if errors.Is(err, ErrServerIdentityDomain) {
 		t.Fatalf("err = %v, must not be the Domain flavour at the IP", err)
 	}
-	if tried != 2 {
-		t.Fatalf("tried = %d, want 2 (domain walked past, IP terminal)", tried)
+	if len(tried) != 1 || tried[0] != "192.0.2.1" {
+		t.Fatalf("tried = %v, want [192.0.2.1] (IP-first failure aborts)", tried)
+	}
+}
+
+func TestDialAddrsDomainThenIPIdentityYieldsDomain(t *testing.T) {
+	// Domain-first order where BOTH addresses present a foreign cert (a
+	// TLS-terminating proxy fronting every address, wsn design §3): the
+	// walk surfaces the Domain flavour so failover continues to the
+	// independently-authenticated cleartext transports instead of dying
+	// on the IP leg.
+	p := vault.Profile{Host: "vps.example", IP: "192.0.2.1", ReverseProxy: true}
+	var tried []string
+	_, err := dialAddrs(context.Background(), p, "", func(_ context.Context, addr string) (io.ReadWriteCloser, error) {
+		tried = append(tried, addr)
+		return nil, idErr()
+	})
+	if !errors.Is(err, ErrServerIdentityDomain) {
+		t.Fatalf("err = %v, want ErrServerIdentityDomain", err)
+	}
+	if len(tried) != 2 || tried[0] != "vps.example" || tried[1] != "192.0.2.1" {
+		t.Fatalf("tried = %v, want [vps.example 192.0.2.1]", tried)
 	}
 }
 
