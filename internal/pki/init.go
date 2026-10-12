@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"vpscontroller/internal/auth"
 	"vpscontroller/internal/config"
 )
 
@@ -49,9 +50,10 @@ func GenPassphrase() (string, error) {
 	return string(b), nil
 }
 
-// VerifyPassphrasePolicy enforces the ≥16 char rule (NFC-normalized).
+// VerifyPassphrasePolicy enforces the ≥16 char rule on the effective secret
+// (NFC, dashes stripped — same normalization the KDF applies).
 func VerifyPassphrasePolicy(p string) error {
-	if len([]rune(p)) < 16 {
+	if len([]rune(auth.Normalize(p))) < 16 {
 		return errors.New("passphrase too short — minimum 16 characters")
 	}
 	return nil

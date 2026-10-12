@@ -20,6 +20,15 @@ func TestKDFDeterministicAndDistinct(t *testing.T) {
 	}
 }
 
+func TestKDFIgnoresDashes(t *testing.T) {
+	salt := []byte("0123456789abcdef0123456789abcdef")
+	raw := "abcd2345abcd2345abcd2345"
+	grouped := "abcd-2345-abcd-2345-abcd-2345"
+	if !bytes.Equal(KDF(raw, salt), KDF(grouped, salt)) {
+		t.Fatal("dashed display form must derive the same verifier")
+	}
+}
+
 func TestChallengeVerify(t *testing.T) {
 	key := KDF("secret", []byte("salt"))
 	nonce := bytes.Repeat([]byte{7}, 32)
