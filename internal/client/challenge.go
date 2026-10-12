@@ -27,12 +27,15 @@ func doChallenge(rw io.Reader, w *protocol.FrameWriter, verifier []byte) error {
 	}
 	typ, nonce, err := protocol.ReadFrame(rw)
 	if err != nil {
+		debugf("challenge read failed: %v", err)
 		// no frame at all is transport-class (server dropped us — throttle,
 		// restart, censorship), never an auth verdict: it must fail over
 		return fmt.Errorf("waiting for server: %w", err)
 	}
+	debugf("challenge frame type=%#x len=%d", byte(typ), len(nonce))
 	if typ == protocol.TypeError {
-		return mapWireError(nonce)
+		debugf("challenge wire error: %.200q", nonce)
+		return &wireVerdict{mapWireError(nonce)}
 	}
 	if typ != protocol.TypeChallenge || len(nonce) != 32 {
 		return errors.New("authentication rejected by server")
@@ -40,6 +43,7 @@ func doChallenge(rw io.Reader, w *protocol.FrameWriter, verifier []byte) error {
 	if err := w.Write(protocol.TypeResponse, auth.Response(verifier, nonce)); err != nil {
 		return err
 	}
+	debugf("challenge response written (%dB)", 32)
 	return nil
 }
 

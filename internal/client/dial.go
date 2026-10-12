@@ -207,10 +207,14 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 	var identityOnDomain bool
 	var domainIdentityFailed bool // sticky: set on any domain identity failure
 	for _, addr := range targets {
-		c, err := dialTLS(ctx, addr, identity, dialPort(eph, addr), e.ServerVerifyCA, nil)
+		port := dialPort(eph, addr)
+		debugf("enroll dial %s:%d identity=%s", addr, port, identity)
+		c, err := dialTLS(ctx, addr, identity, port, e.ServerVerifyCA, nil)
 		if err == nil {
+			debugf("enroll dial %s:%d ok", addr, port)
 			return c, nil
 		}
+		debugf("enroll dial %s:%d failed: %v", addr, port, err)
 		last, lastAddr = err, addr
 		if errors.Is(err, ErrServerIdentity) || isIdentityError(err) {
 			// Same rule as dialAddrs (wsn design §3): terminal at the IP
