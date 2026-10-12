@@ -26,7 +26,6 @@ type InitOptions struct {
 	Bind            string
 	DefaultProtocol string
 	Port            int
-	ListenPort      int
 	UDPPort         int
 	Passphrase      string
 	GenPassphrase   bool
@@ -93,9 +92,6 @@ func Init(o InitOptions) error {
 	}
 	if o.Port == 0 {
 		o.Port = 443
-	}
-	if o.ListenPort == 0 {
-		o.ListenPort = o.Port
 	}
 	if o.UDPPort == 0 {
 		o.UDPPort = o.Port
@@ -194,7 +190,6 @@ func Init(o InitOptions) error {
 			Bind:            o.Bind,
 			DefaultProtocol: o.DefaultProtocol,
 			Port:            o.Port,
-			ListenPort:      o.ListenPort,
 			UDPPort:         o.UDPPort,
 			Salt:            salt,
 		}

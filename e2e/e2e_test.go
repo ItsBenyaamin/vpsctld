@@ -620,8 +620,8 @@ func isHex(s string) bool {
 }
 
 // TestWSNThroughTerminatingProxy pins the Cloudflare shape (wsn design §5):
-// a domain-only profile whose advertised port is a TLS-terminating front —
-// every TLS transport fails the identity check at the domain, and the walk
+// a domain-only profile whose enrolled address is a TLS-terminating front —
+// every TLS transport fails the identity check there, and the walk
 // must reach wsn and run. Setup itself exercises enroll-over-wsn.
 func TestWSNThroughTerminatingProxy(t *testing.T) {
 	srv := startServerFronted(t)

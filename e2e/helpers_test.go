@@ -1,5 +1,5 @@
 // Package e2e drives the built vpsctld/vpsctl binaries end-to-end (spec §8,
-// plan T21). One server instance serves the whole matrix — all five
+// plan T21). One server instance serves the whole matrix — all six
 // protocols always on (spec §5.5).
 package e2e
 
@@ -89,7 +89,6 @@ func startServer(t *testing.T) *server {
 		"--host", "127.0.0.1",
 		"--port", strconv.Itoa(tcpPort),
 		"--bind", "127.0.0.1",
-		"--listen-port", strconv.Itoa(tcpPort),
 		"--udp-port", strconv.Itoa(udpPort),
 		"--out", enrollPath,
 	)
@@ -346,12 +345,15 @@ func encodeEnroll(path string, e *pki.EnrollFile) error {
 // nginx proxy_pass, wsn design §5): one port; first byte 0x16 → terminate
 // TLS with a self-signed cert then pipe cleartext to the app; anything else
 // → pipe cleartext as-is. The front never parses HTTP — a byte hose.
-func startSnifferFront(t *testing.T, appPort int) (frontPort int) {
+// listenAddr is where the front binds — a loopback alias sharing the app's
+// port number (one-port model, both must be the same number); appAddr is the
+// daemon behind it. Skips when the alias address is not bindable (Windows).
+func startSnifferFront(t *testing.T, listenAddr, appAddr string) {
 	t.Helper()
 	cert := selfSignedLeaf(t)
-	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t))))
+	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
-		t.Fatalf("front listen: %v", err)
+		t.Skipf("front listen %s: %v", listenAddr, err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
@@ -368,7 +370,7 @@ func startSnifferFront(t *testing.T, appPort int) (frontPort int) {
 				if len(b) == 1 && b[0] == 0x16 {
 					front = tls.Server(front, &tls.Config{Certificates: []tls.Certificate{cert}})
 				}
-				up, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(appPort)))
+				up, err := net.Dial("tcp", appAddr)
 				if err != nil {
 					return
 				}
@@ -378,7 +380,6 @@ func startSnifferFront(t *testing.T, appPort int) (frontPort int) {
 			}(c)
 		}
 	}()
-	return ln.Addr().(*net.TCPAddr).Port
 }
 
 // bufOneConn continues reading from a bufio.Reader holding peeked bytes.
@@ -411,15 +412,18 @@ func selfSignedLeaf(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
 }
 
-// startServerFronted runs vpsctld advertising a domain-only profile
-// (localhost, no IP) whose advertised port is the sniffer front — the
-// Cloudflare shape: TLS identity at the domain always fails, cleartext
-// wsn is the only way through.
+// startServerFronted runs vpsctld behind a TLS-terminating front that shares
+// the app's port number on a second loopback address: the daemon binds
+// 127.0.0.1:appPort, the front listens on 127.0.0.2:appPort and pipes to it
+// — the Cloudflare shape: TLS identity at the enrolled address always fails,
+// cleartext wsn is the only way through.
 func startServerFronted(t *testing.T) *server {
 	t.Helper()
 	bin := buildBinaries(t)
 	appPort := freePort(t)
-	frontPort := startSnifferFront(t, appPort)
+	startSnifferFront(t,
+		net.JoinHostPort("127.0.0.2", strconv.Itoa(appPort)),
+		net.JoinHostPort("127.0.0.1", strconv.Itoa(appPort)))
 
 	dataDir := filepath.Join(t.TempDir(), "server")
 	udpPort := freeUDPPort(t)
@@ -428,10 +432,9 @@ func startServerFronted(t *testing.T) *server {
 	initOut := &bytes.Buffer{}
 	initCmd := exec.Command(bin.vpsctld, "init",
 		"--data-dir", dataDir,
-		"--host", "localhost",
-		"--port", strconv.Itoa(frontPort),
+		"--host", "127.0.0.2",
+		"--port", strconv.Itoa(appPort),
 		"--bind", "127.0.0.1",
-		"--listen-port", strconv.Itoa(appPort),
 		"--udp-port", strconv.Itoa(udpPort),
 		"--out", enrollPath,
 	)

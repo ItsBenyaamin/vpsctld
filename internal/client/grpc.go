@@ -33,7 +33,7 @@ func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	addr := net.JoinHostPort(p.DialHost(), strconv.Itoa(p.Port))
+	addr := net.JoinHostPort(p.DialHost(), strconv.Itoa(dialPort(p, p.DialHost())))
 
 	d := tls.Dialer{Config: cfg}
 	tc, err := d.DialContext(ctx, "tcp", addr)

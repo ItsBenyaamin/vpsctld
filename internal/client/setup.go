@@ -129,11 +129,12 @@ func Setup(o SetupOpts) error {
 			return err
 		}
 	}
-	targets := dialTargets(vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Connect: connect}, connect)
+	eph := vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Port: e.Port, Connect: connect}
+	targets := dialTargets(eph, connect)
 	if len(targets) > 0 {
-		fmt.Fprintf(out, "enrolling via:      %s:%d", targets[0], e.Port)
+		fmt.Fprintf(out, "enrolling via:      %s:%d", targets[0], dialPort(eph, targets[0]))
 		if len(targets) > 1 {
-			fmt.Fprintf(out, " (fallback %s:%d)", targets[1], e.Port)
+			fmt.Fprintf(out, " (fallback %s:%d)", targets[1], dialPort(eph, targets[1]))
 		}
 		fmt.Fprintln(out)
 	}
@@ -168,7 +169,7 @@ func Setup(o SetupOpts) error {
 	// Enrollment blocks for up to enrollTimeout; say what it is doing so a
 	// slow or unreachable server does not read like a swallowed device name.
 	if len(targets) > 0 {
-		fmt.Fprintf(out, "contacting %s:%d…\n", targets[0], e.Port)
+		fmt.Fprintf(out, "contacting %s:%d…\n", targets[0], dialPort(eph, targets[0]))
 	}
 
 	profile, err := EnrollProfile(e, connPass, deviceName, connect)

@@ -26,9 +26,8 @@ type Server struct {
 	ReverseProxy     bool     `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
 	Bind             string   `json:"bind"`
 	DefaultProtocol  string   `json:"default_protocol"`
-	Port             int      `json:"port"`        // advertised/dialed TCP port
-	ListenPort       int      `json:"listen_port"` // TCP mux bind (0 → Port)
-	UDPPort          int      `json:"udp_port"`    // UDP bind+advertise (0 → Port)
+	Port             int      `json:"port"`     // app port: TCP mux bind + the port clients dial
+	UDPPort          int      `json:"udp_port"` // UDP bind+advertise (0 → Port)
 	Salt             []byte   `json:"salt"`
 	HandshakeSec     int      `json:"handshake_sec"`
 	IdleSec          int      `json:"idle_sec"`
@@ -81,9 +80,6 @@ func (s *Server) applyDefaults() {
 	}
 	if s.Port == 0 {
 		s.Port = 443
-	}
-	if s.ListenPort == 0 {
-		s.ListenPort = s.Port
 	}
 	if s.UDPPort == 0 {
 		s.UDPPort = s.Port

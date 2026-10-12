@@ -432,6 +432,45 @@ func TestSetupEnrollmentTimesOut(t *testing.T) {
 	}
 }
 
+// TestSetupPrintsProxiedDomainPort: the port shown in setup's "enrolling
+// via" / "contacting" lines is derived per address — a reverse-proxied
+// domain prints 443 (the proxy's port), the IP fallback prints the app
+// port. The lines are printed before the dial, so a dead target still
+// proves what would have been dialed.
+func TestSetupPrintsProxiedDomainPort(t *testing.T) {
+	old := enrollTimeout
+	enrollTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { enrollTimeout = old })
+
+	dir := t.TempDir()
+	p := filepath.Join(dir, "client.enroll")
+	// Nothing listens on localhost:443 or :1 — both dials fail fast (or,
+	// on a firewalled box, at worst the shrunken deadline).
+	if err := pki.Init(pki.InitOptions{
+		DataDir: dir, Host: "localhost", IP: "127.0.0.1", ReverseProxy: true, Port: 1,
+		Passphrase: fixturePass, EnrollOut: p, Out: io.Discard,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	useTempConfigDir(t)
+	in := strings.NewReader(p + "\ny\n" + fixturePass + "\ndev1\n")
+	var out bytes.Buffer
+	err := Setup(SetupOpts{Connect: "domain", Stdin: in, Stdout: &out})
+	if err == nil {
+		t.Fatal("setup against a dead target must fail")
+	}
+	o := out.String()
+	if !strings.Contains(o, "enrolling via:      localhost:443") {
+		t.Errorf("proxied domain must print the derived 443:\n%s", o)
+	}
+	if !strings.Contains(o, " (fallback 127.0.0.1:1)") {
+		t.Errorf("IP fallback must print the app port:\n%s", o)
+	}
+	if !strings.Contains(o, "contacting localhost:443") {
+		t.Errorf("contacting line must agree with the derived port:\n%s", o)
+	}
+}
+
 func mustPEM(t *testing.T, pemBytes []byte, blockType string) []byte {
 	t.Helper()
 	block, _ := pem.Decode(pemBytes)

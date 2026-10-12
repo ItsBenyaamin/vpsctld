@@ -49,7 +49,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.DefaultProtocol != "tcp" || s.Port != 443 || s.ListenPort != 443 || s.UDPPort != 443 ||
+	if s.DefaultProtocol != "tcp" || s.Port != 443 || s.UDPPort != 443 ||
 		s.Bind != "0.0.0.0" || s.HandshakeSec != 5 || s.IdleSec != 600 || s.MaxSessions != 1 ||
 		s.MaxTransferBytes != 10<<30 {
 		t.Fatalf("defaults: %+v", s)

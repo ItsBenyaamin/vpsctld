@@ -95,6 +95,18 @@ func dialTargets(p vault.Profile, connect string) []string {
 	return order
 }
 
+// dialPort is the TCP port to dial for addr (the one-number port model):
+// the reverse-proxied DOMAIN dials 443 — the proxy's standard port — and
+// every other address dials the app port. A profile whose host is its own IP
+// (or has no distinct domain) never gets the 443 shortcut: there is no proxy
+// in front of a bare address.
+func dialPort(p vault.Profile, addr string) int {
+	if p.ReverseProxy && addr == p.Host && p.Host != p.IP {
+		return 443
+	}
+	return p.Port
+}
+
 // Dial opens a mTLS connection to the profile and writes the branch magic.
 // Identity failures wrap ErrServerIdentity. It tries the preferred address
 // first, then the other (see dialTargets).
@@ -110,7 +122,7 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
 	return dialAddrs(ctx, p, connect, func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
-		return dialTLS(ctx, addr, p.IdentityHost(), p.Port, p.ServerVerifyCA, &cert)
+		return dialTLS(ctx, addr, p.IdentityHost(), dialPort(p, addr), p.ServerVerifyCA, &cert)
 	})
 }
 
@@ -188,13 +200,14 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 	}
 	// The enroll file is not a profile yet, so build a throwaway one just
 	// for target ordering — same preference + fallback rules either way.
-	targets := dialTargets(vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Connect: connect}, connect)
+	eph := vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Port: e.Port, Connect: connect}
+	targets := dialTargets(eph, connect)
 	var last error
 	var lastAddr string
 	var identityOnDomain bool
 	var domainIdentityFailed bool // sticky: set on any domain identity failure
 	for _, addr := range targets {
-		c, err := dialTLS(ctx, addr, identity, e.Port, e.ServerVerifyCA, nil)
+		c, err := dialTLS(ctx, addr, identity, dialPort(eph, addr), e.ServerVerifyCA, nil)
 		if err == nil {
 			return c, nil
 		}
@@ -234,7 +247,7 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 	}
 	if errors.Is(last, context.DeadlineExceeded) || errors.Is(last, os.ErrDeadlineExceeded) {
 		return nil, fmt.Errorf("cannot reach server at %s:%d — check the address and that vpsctld is running (timed out after %s)",
-			lastAddr, e.Port, enrollTimeout)
+			lastAddr, dialPort(eph, lastAddr), enrollTimeout)
 	}
 	return nil, last
 }

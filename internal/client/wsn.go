@@ -17,7 +17,7 @@ import (
 )
 
 // DialWSN opens the cleartext Noise-WebSocket transport (wsn design §1):
-// ws:// on the advertised port (port 80 fallback for domains), then a
+// ws:// on the app port (port 80 fallback for domains), then a
 // Noise IK stream inside the frames. Identity is the handshake static —
 // there is no TLS and no certificate on this path.
 func DialWSN(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
@@ -52,11 +52,11 @@ func DialWSNEnroll(ctx context.Context, e *pki.EnrollFile, noisePriv []byte) (io
 }
 
 // cleartextPorts returns the ports to try for one dial address: the
-// advertised port first, then 80 once when the address is a domain (CDNs
-// accept cleartext HTTP only on 80 — wsn design §3).
-func cleartextPorts(advertised int, isDomain bool) []int {
-	ports := []int{advertised}
-	if isDomain && advertised != 80 {
+// app port first, then 80 once when the address is a domain (terminating
+// fronts accept cleartext only on 80 — wsn design §3).
+func cleartextPorts(appPort int, isDomain bool) []int {
+	ports := []int{appPort}
+	if isDomain && appPort != 80 {
 		ports = append(ports, 80)
 	}
 	return ports

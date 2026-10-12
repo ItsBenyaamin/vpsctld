@@ -37,7 +37,10 @@ sudo bin/vpsctld init --host your.domain --ip 203.0.113.7 --reverse-proxy \
 ```
 
 The cert's SAN carries **both** addresses, so a client can dial either
-one and validate the same cert. To change the advertised address later,
+one and validate the same cert. Two dial rules share one port number:
+the daemon binds `--port` (default 443) and clients dial that port on
+the `--ip` — with `--reverse-proxy` the **domain** dials 443 instead,
+the proxy's standard port. To change the advertised address later,
 run `vpsctld renew --host/--ip` (updates the config, then re-signs) and
 re-emit the bootstrap file with `vpsctld enroll-file`.
 
@@ -68,8 +71,9 @@ carries both a domain and an IP, setup asks which one to dial before
 connecting (a domain that isn't wired up yet resolves elsewhere and fails
 as a cert identity error — pass `--connect ip` to skip the question). The
 choice covers setup only; daily use keeps the default order, `--connect`,
-or the TUI toggle. Both addresses share the one enrolled port
-(`init --port`, default 443) — `example.com:8443` is a normal dial.
+or the TUI toggle. The `enrolling via:` line shows the real port per
+address: the IP — and both addresses without `--reverse-proxy` — dial
+`init --port` (default 443), a reverse-proxied domain dials 443.
 
 Enrollment is bounded: setup prints `contacting <addr>:<port>…` and gives
 up after 15 s, naming the address that actually failed (`cannot reach
@@ -128,17 +132,18 @@ vpsctl purge             # delete the local vault (confirms, prints the path)
 
 ## Nginx (you keep 443/80)
 
-Direct (no nginx): `init` defaults — app binds `0.0.0.0:443` TCP + UDP.
+Direct (no nginx): `init` defaults — app binds `0.0.0.0:443` TCP + UDP,
+and that is what clients dial on both addresses.
 
-Behind nginx (stateless SNI router, **zero keys in nginx**). Here the
-domain is reachable only through the proxy, so pass `--ip` too — that
-gives clients a direct address to fall back to, and marks the domain as
-reverse-proxied so it is preferred:
+Behind nginx (stateless SNI router, **zero keys in nginx**): keep 443
+for nginx and give the app its own port. The reverse-proxied domain
+dials 443 through nginx; `--ip` dials the app port directly, so open
+that port in the firewall — or pass `--bind 127.0.0.1` to make nginx
+the only door (the direct-IP fallback then goes dark):
 
 ```sh
 sudo bin/vpsctld init --host edge.example.com --ip 203.0.113.7 \
-  --reverse-proxy --port 443 \
-  --bind 127.0.0.1 --listen-port 8443 --udp-port 443 --gen-passphrase
+  --reverse-proxy --port 8443 --udp-port 443 --gen-passphrase
 ```
 
 ```nginx
@@ -146,17 +151,28 @@ sudo bin/vpsctld init --host edge.example.com --ip 203.0.113.7 \
 stream {
   map $ssl_preread_server_name $vpsctl_upstream {
     edge.example.com  127.0.0.1:8443;   # our app (TLS branch)
-    ""                127.0.0.1:8443;   # no SNI: raw-IP TLS + cleartext http shots
+    ""                127.0.0.1:8443;   # no SNI: stray raw-IP probes
     default           127.0.0.1:8444;   # your existing website
   }
   server { listen 443; ssl_preread on; proxy_pass $vpsctl_upstream; }
 }
-# optional: cleartext http shot via port 80
-server { listen 80; location / { proxy_pass http://127.0.0.1:8443; } }
+# optional: cleartext wsn fallback on port 80 — the only door when the
+# app port is loopback-bound (needs the upgrade headers from the next
+# section)
+server {
+  listen 80;
+  location /ws {
+    proxy_pass http://127.0.0.1:8443;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1h;
+  }
+}
 ```
 
 UDP binds all-interfaces directly (`--udp-port 443`) — never through
-nginx. Clients still dial `443`; the enrollment file advertises it.
+nginx. Clients still dial `443/udp`; the enrollment file advertises it.
 
 Behind nginx the mux accepts **PROXY v2 only from loopback** for real
 client IPs in throttling/logging (add `proxy_protocol on;` +
@@ -169,16 +185,17 @@ never trusted.
 If the proxy **terminates TLS** (orange-cloud, `location … proxy_pass`) it
 cannot forward the raw TLS bytes our TLS transports authenticate against —
 cert identity fails and tcp/ws/grpc give up. **wsn** is the escape hatch:
-Noise IK end-to-end inside a cleartext `WebSocket` on the same mux port,
-so the proxy is a dumb byte pipe with no key and no identity power.
+Noise IK end-to-end inside a cleartext `WebSocket` on the app port (and on
+port 80 for domains), so the proxy is a dumb byte pipe with no key and no
+identity power.
 Clients reach it automatically: an identity failure *on the domain* (never
 the IP) is no longer terminal — the failover walk continues to wsn/http.
 
 - **Cloudflare (orange-cloud):** set SSL mode **Full (strict)** with a
   real cert on the origin (nginx + Let's Encrypt, `--bind 127.0.0.1`
-  behind it). Everything tunnels through wsn/http; full shell included.
-  Grey-cloud (SNI passthrough) or `--connect ip` keeps the five TLS/UDP
-  protocols too.
+  behind it). Everything tunnels through wsn; full shell included.
+  Grey-cloud (SNI passthrough) or `--connect ip` keeps the TLS and UDP
+  transports too.
 - **nginx terminating (`http` block):** forward the wsn upgrade explicitly:
 
 ```nginx
@@ -189,12 +206,13 @@ location /ws {                      # wsn — Noise inside cleartext ws
   proxy_set_header Connection "upgrade";
   proxy_read_timeout 1h;            # shells outlive 60s
 }
-location / {                        # stateless one-shot http transport
-  proxy_pass http://127.0.0.1:8443;
-}
 ```
 
-No new ports or flags: wsn shares the mux port, and `init` needs nothing
+The one-shot **http** transport and the direct-IP dial both reach the app
+port directly — with `--bind 127.0.0.1` those two paths go dark, and wsn
+is the only way through.
+
+No new ports or flags: wsn shares the app port, and `init` needs nothing
 extra — the client discovers it on its own.
 
 ## Codegen

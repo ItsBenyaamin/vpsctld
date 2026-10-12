@@ -74,18 +74,28 @@ ADDRESS MODEL
     IP only (no domain)      clients dial the IP directly
     domain, no reverse proxy clients prefer the IP, fall back to domain
 
+  Two dial rules, one port number. --port (default 443) is what the
+  daemon binds and what clients dial on the IP; with --reverse-proxy
+  the DOMAIN dials 443 instead — the proxy's standard port. So forward
+  443 → <bind>:<port> in nginx, and open --port in the firewall so the
+  direct-IP dial keeps working. Without a proxy both addresses dial
+  --port. A loopback bind with no proxy in front is unreachable by
+  construction.
+
   When an enroll file carries both addresses, vpsctl setup asks which
   one to dial instead of assuming — a domain that resolves elsewhere
   fails as a cert identity error and never falls back to the IP.
 
-  If nginx listens on 443 and the daemon behind it on 8443, init with
-  --port 443 --bind 127.0.0.1 --listen-port 8443. That combination is
-  only reachable through the proxy — without one, --port 443 with a
-  loopback bind is unreachable by construction.
-
 EXAMPLES
   vpsctld init --host edge.example.com --ip 203.0.113.7 --reverse-proxy
-      Set up behind nginx on the standard port.
+      Set up behind a front that calls back into this host's 443: the
+      domain goes through the proxy, the IP dials 443 directly.
+
+  vpsctld init --host edge.example.com --ip 203.0.113.7 --reverse-proxy
+      --port 8443 --bind 127.0.0.1
+      Nginx already owns 443 on this box — forward 443 to
+      127.0.0.1:8443. The direct-IP dial then needs 8443 reachable;
+      drop --bind 127.0.0.1 (and open the firewall) to keep it alive.
 
   vpsctld init --host 203.0.113.7 --port 8443
       Set up with no reverse proxy, clients dial the IP directly.

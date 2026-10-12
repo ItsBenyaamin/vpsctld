@@ -75,6 +75,42 @@ func TestDialTargetsParameterBeatsProfile(t *testing.T) {
 	}
 }
 
+// TestDialPort: the one-number port model. --port is the app port (bind +
+// every dial), except the reverse-proxied DOMAIN — that one address dials
+// 443, the proxy's standard port. Host==IP and domain-without-proxy profiles
+// never get the shortcut.
+func TestDialPort(t *testing.T) {
+	cases := []struct {
+		name string
+		p    vault.Profile
+		addr string
+		want int
+	}{
+		{"proxied domain dials 443",
+			vault.Profile{Host: "edge.example.com", IP: "203.0.113.7", ReverseProxy: true, Port: 8443},
+			"edge.example.com", 443},
+		{"proxied domain's IP fallback dials the app port",
+			vault.Profile{Host: "edge.example.com", IP: "203.0.113.7", ReverseProxy: true, Port: 8443},
+			"203.0.113.7", 8443},
+		{"domain without a proxy dials the app port",
+			vault.Profile{Host: "edge.example.com", IP: "203.0.113.7", Port: 8443},
+			"edge.example.com", 8443},
+		{"host equal to ip never gets 443",
+			vault.Profile{Host: "203.0.113.7", IP: "203.0.113.7", ReverseProxy: true, Port: 8443},
+			"203.0.113.7", 8443},
+		{"proxied domain-only profile still dials 443",
+			vault.Profile{Host: "edge.example.com", ReverseProxy: true, Port: 8443},
+			"edge.example.com", 443},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := dialPort(c.p, c.addr); got != c.want {
+				t.Fatalf("dialPort(%q) = %d, want %d", c.addr, got, c.want)
+			}
+		})
+	}
+}
+
 // IdentityHost drives the TLS ServerName: the domain when one exists, so a
 // client dialing by IP still validates the cert against the domain.
 func TestIdentityHost(t *testing.T) {

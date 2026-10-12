@@ -87,8 +87,8 @@ func askBool(br *bufio.Reader, out io.Writer, label string, def bool) (bool, err
 }
 
 // askPort reads a port, falling back to def, until it parses. lo is the
-// lowest accepted value: 0 when the setting means "same as advertised",
-// 1 for a real advertised port.
+// lowest accepted value: 0 when the setting means "same as the app port",
+// 1 for a real port.
 func askPort(br *bufio.Reader, out io.Writer, label string, def, lo int) (int, error) {
 	for {
 		ans, err := askLine(br, out, label, strconv.Itoa(def))
@@ -134,7 +134,6 @@ type initSettings struct {
 	reverseProxy bool
 	port         int
 	bind         string
-	listenPort   int
 	udpPort      int
 	protocol     string
 	genPass      bool
@@ -168,16 +167,13 @@ func wizardInit(stdin io.Reader, out io.Writer, s initSettings) (initSettings, e
 			return s, err
 		}
 	}
-	if s.port, err = askPort(br, out, "advertised port", s.port, 1); err != nil {
+	if s.port, err = askPort(br, out, "app port (bind + the port clients dial on the IP)", s.port, 1); err != nil {
 		return s, err
 	}
 	if s.bind, err = askLine(br, out, "bind address", s.bind); err != nil {
 		return s, err
 	}
-	if s.listenPort, err = askPort(br, out, "listen port (0 = same as advertised)", s.listenPort, 0); err != nil {
-		return s, err
-	}
-	if s.udpPort, err = askPort(br, out, "udp port (0 = same as advertised)", s.udpPort, 0); err != nil {
+	if s.udpPort, err = askPort(br, out, "udp port (0 = same as the app port)", s.udpPort, 0); err != nil {
 		return s, err
 	}
 	if s.protocol, err = askLine(br, out, "starting protocol (tcp/ws/grpc/wsn/http/udp)", s.protocol); err != nil {
