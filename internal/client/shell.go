@@ -42,6 +42,19 @@ func SetShellStdin(r io.Reader) func() {
 	return func() { shellStdin = prev }
 }
 
+// shellSize overrides the PTY dimensions sent in Hello. 0x0 = use the
+// real terminal size (standalone mode).
+var shellCols, shellRows int
+
+// SetShellSize pins the PTY size for the next shell session (TUI embed —
+// the content pane dimensions, not the full terminal). Returns a function
+// that restores auto-sizing.
+func SetShellSize(cols, rows int) func() {
+	prevC, prevR := shellCols, shellRows
+	shellCols, shellRows = cols, rows
+	return func() { shellCols, shellRows = prevC, prevR }
+}
+
 // detachByte (Ctrl+]) closes the local end while the remote bash keeps
 // running — the detach primitive (spec §4.9).
 const detachByte = 0x1d

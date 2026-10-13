@@ -49,9 +49,11 @@ type sessionViewState struct {
 	connect   string // "ip"/"domain"/""
 	pin       string // protocol pin; "" = auto (full failover)
 
-	// Embedded shell: pipe into client.Shell's stdin.
-	stdinW      *io.PipeWriter
+	// Embedded shell: buffered pipe into client.Shell's stdin.
+	stdinCh     chan []byte
 	shellActive bool
+	shellConn   bool // true once the goroutine has entered client.Shell
+	shellErr    string
 }
 
 func (s *sessionViewState) transcript() []byte {
@@ -76,17 +78,22 @@ func (s *sessionViewState) view() string {
 			dimStyle.Render("address: "+s.connect) + "\n\n" +
 			s.protoSel.view()
 	case s.mode == svShell:
-		out := titleStyle.Render("session — shell") + "\n\n"
-		if s.pin != "" || s.connect != "" {
-			meta := "address: " + orDash(s.connect) + "  protocol: " + orDash(s.pin)
-			if s.pin == "" {
-				meta = "address: " + orDash(s.connect) + "  protocol: auto"
-			}
-			out += dimStyle.Render(meta) + "\n\n"
+		// Dial done. Show connecting state until the goroutine is live,
+		// then the transcript (or a cursor prompt when still empty).
+		if !s.shellConn {
+			out := titleStyle.Render("session — shell") + "\n\n"
+			out += dimStyle.Render("address: "+orDash(s.connect)+"  connecting…") + "\n"
+			return out
 		}
-		out += string(s.transcript())
-		out += "\n\n" + hintJoin(hint("Ctrl+C", "quit"))
-		return out
+		text := string(s.transcript())
+		if text == "" {
+			// No output yet — show a prompt cursor so the pane isn't blank.
+			return dimStyle.Render("connected. type a command…") + "\n" + cursorStyle.Render("█")
+		}
+		if s.shellErr != "" {
+			return text + "\n\n" + errStyle.Render(s.shellErr)
+		}
+		return text
 	case s.mode == svRun:
 		if s.cmd == "" {
 			out := titleStyle.Render("session — run") + "\n\n"
@@ -118,6 +125,7 @@ func (s *sessionViewState) view() string {
 
 // shellOutputMsg: remote stdout arrived — re-render the transcript.
 type shellOutputMsg struct{}
+type shellConnMsg struct{}
 
 // startShell launches the embedded shell: a pipe feeds keystrokes into
 // client.Shell; remote stdout (OSC52-filtered) lands in the transcript and
@@ -136,10 +144,26 @@ func (s *sessionViewState) startShell(m *Model) tea.Cmd {
 	rec := s.rec
 	pin := s.pin
 	ch := m.waiting
+	cols, rows := m.shellSize()
 
-	r, w := io.Pipe()
-	s.stdinW = w
+	// Buffered channel instead of io.Pipe — keystrokes queue without
+	// blocking the UI, and order is preserved.
+	stdinCh := make(chan []byte, 64)
+	s.stdinCh = stdinCh
 	s.shellActive = true
+	s.shellConn = false
+	s.shellErr = ""
+
+	// Adapt the channel to io.Reader for client.SetShellStdin.
+	pr, pw := io.Pipe()
+	go func() {
+		defer pw.Close()
+		for b := range stdinCh {
+			if _, err := pw.Write(b); err != nil {
+				return
+			}
+		}
+	}()
 
 	return func() tea.Msg {
 		restoreOut := client.SetShellOutput(writerFunc(func(b []byte) (int, error) {
@@ -151,9 +175,15 @@ func (s *sessionViewState) startShell(m *Model) tea.Cmd {
 			return n, err
 		}))
 		defer restoreOut()
-		restoreIn := client.SetShellStdin(r)
+		restoreIn := client.SetShellStdin(pr)
 		defer restoreIn()
-		defer func() { _ = w.Close() }()
+		client.SetShellSize(cols, rows)
+		defer client.SetShellSize(0, 0)
+		// Tell the TUI the goroutine is live and reading from the pipe.
+		select {
+		case ch <- shellConnMsg{}:
+		default:
+		}
 		_, err := client.Shell(context.Background(), p, verifier, pin, nil)
 		if err != nil {
 			select {
@@ -174,6 +204,9 @@ type shellDoneMsg struct{}
 
 func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case shellConnMsg:
+		m.view.shellConn = true
+		return m, nil
 	case shellOutputMsg:
 		return m, m.awaitMsg()
 	case runOutputMsg:
@@ -188,10 +221,7 @@ func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice = fmt.Sprintf("run finished (exit %d)", msg.code)
 		return m, nil
 	case shellDoneMsg:
-		if m.view.stdinW != nil {
-			_ = m.view.stdinW.Close()
-			m.view.stdinW = nil
-		}
+		m.closeStdin()
 		m.view.shellActive = false
 		m.recordSession("shell")
 		m.notice = "shell closed"
@@ -202,11 +232,14 @@ func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.view.dialPhase != dialNone {
 			return m.updateDial(msg)
 		}
-		// Live shell: forward keystrokes into the pipe (Ctrl+C is handled
-		// by the global quit path before we get here).
+		// Live shell: forward keystrokes into the buffered pipe (Ctrl+C is
+		// handled by the global quit path before we get here).
 		if m.view.mode == svShell && m.view.shellActive {
-			if b := keyToBytes(msg); len(b) > 0 && m.view.stdinW != nil {
-				_, _ = m.view.stdinW.Write(b)
+			if b := keyToBytes(msg); len(b) > 0 && m.view.stdinCh != nil {
+				select {
+				case m.view.stdinCh <- b:
+				default: // buffer full — drop rather than freeze
+				}
 			}
 			return m, nil
 		}
@@ -315,12 +348,17 @@ func (m *Model) beginSessionView(mode svMode) tea.Cmd {
 
 // endSessionView returns to Home with the sidebar focused on the origin item.
 func (m *Model) endSessionView() {
-	if m.view.stdinW != nil {
-		_ = m.view.stdinW.Close()
-		m.view.stdinW = nil
-	}
+	m.closeStdin()
 	m.view.shellActive = false
 	m.goHome()
+}
+
+// closeStdin closes the stdin channel so the pipe adapter goroutine exits.
+func (m *Model) closeStdin() {
+	if m.view.stdinCh != nil {
+		close(m.view.stdinCh)
+		m.view.stdinCh = nil
+	}
 }
 
 // sessionBack steps the session-view back one phase; false = nothing to

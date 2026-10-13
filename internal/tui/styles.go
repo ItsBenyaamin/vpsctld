@@ -8,6 +8,7 @@ var (
 	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
 	selStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("212"))
 	keyStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("255"))
+	cursorStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("212"))
 	statusStyle = lipgloss.NewStyle().
 			Background(lipgloss.Color("255")).
 			Foreground(lipgloss.Color("0")).

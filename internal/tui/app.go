@@ -356,8 +356,6 @@ func (m *Model) View() string {
 }
 
 // layout joins the sidebar and content pane and appends the status bar.
-// The live shell pane is the PTY: no title, no padding — the transcript
-// tail fills the height.
 func (m *Model) layout(content string) string {
 	h := m.height - 1 // one row for the status bar
 	if h < 1 {
@@ -373,16 +371,6 @@ func (m *Model) layout(content string) string {
 		sideW = w - 1
 	}
 	contentW := w - sideW
-
-	if m.page == pageSessionView && m.view.mode == svShell && m.view.dialPhase == dialNone {
-		// Pure PTY pane: truncate the transcript tail to the pane height,
-		// no padding, no title — the page IS the shell.
-		text := string(m.view.transcript())
-		lines := splitTail(text, h)
-		contentStyle := lipgloss.NewStyle().Width(contentW).Height(h)
-		body := lipgloss.JoinHorizontal(lipgloss.Top, side, contentStyle.Render(lines))
-		return lipgloss.NewStyle().Width(w).Height(h).Render(body) + "\n" + m.statusBar()
-	}
 
 	contentStyle := lipgloss.NewStyle().Width(contentW).Height(h).Padding(1, 2)
 	body := lipgloss.JoinHorizontal(lipgloss.Top, side, contentStyle.Render(content))
@@ -530,6 +518,20 @@ func (m *Model) statusBarWidth(s ...string) string {
 type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// shellSize returns the content-pane dimensions for the remote PTY. The
+// sidebar takes 41 columns (40 + border); status bar takes 1 row.
+func (m *Model) shellSize() (cols, rows int) {
+	cols = m.width - 41
+	rows = m.height - 3 // status bar + top/bottom padding
+	if cols < 20 {
+		cols = 20
+	}
+	if rows < 5 {
+		rows = 5
+	}
+	return cols, rows
+}
 
 // nowUTC is a tiny seam for timestamped records.
 func nowUTC() time.Time { return time.Now().UTC() }

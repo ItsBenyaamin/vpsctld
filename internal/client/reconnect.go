@@ -298,7 +298,10 @@ func openShell(ctx context.Context, p vault.Profile, verifier []byte, pairs []di
 			return err
 		}
 		cols, rows := 80, 24
-		if wdt, hgt, err := term.GetSize(int(os.Stdin.Fd())); err == nil && wdt > 0 && hgt > 0 {
+		if shellCols > 0 && shellRows > 0 {
+			// TUI embed: the content pane dimensions.
+			cols, rows = shellCols, shellRows
+		} else if wdt, hgt, err := term.GetSize(int(os.Stdin.Fd())); err == nil && wdt > 0 && hgt > 0 {
 			cols, rows = wdt, hgt
 		}
 		if err := fw.JSON(protocol.TypeHello, protocol.Hello{
