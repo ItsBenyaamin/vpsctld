@@ -219,6 +219,9 @@ func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.view.cmdInput = m.view.cmdInput[:n-1]
 				}
 				return m, nil
+			case tea.KeySpace:
+				m.view.cmdInput += " "
+				return m, nil
 			}
 			if msg.Type == tea.KeyRunes {
 				m.view.cmdInput += string(msg.Runes)
@@ -248,10 +251,7 @@ func (m *Model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.view.protoSel = newSelect("protocol", protoOptions(m.view.mode == svShell)...)
 			return m, nil
 		}
-		if msg.Type == tea.KeyEsc {
-			m.endSessionView()
-			return m, nil
-		}
+		// Esc handled globally via pageBack/sessionBack.
 	case dialProto:
 		if m.view.protoSel.move(msg) {
 			return m, nil
@@ -266,15 +266,6 @@ func (m *Model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.view.startShell(m)
 			}
 			// Run: fall through to command entry.
-			return m, nil
-		}
-		if msg.Type == tea.KeyEsc {
-			// One step back to address if it was shown, else exit.
-			if m.needsAddrChoice() {
-				m.view.dialPhase = dialAddr
-				return m, nil
-			}
-			m.endSessionView()
 			return m, nil
 		}
 	}
@@ -324,6 +315,29 @@ func (m *Model) endSessionView() {
 	m.view.stdinW = nil
 	m.view.shellActive = false
 	m.goHome()
+}
+
+// sessionBack steps the session-view back one phase; false = nothing to
+// step back to (caller exits the page).
+func (m *Model) sessionBack() bool {
+	switch m.view.dialPhase {
+	case dialProto:
+		if m.needsAddrChoice() {
+			m.view.dialPhase = dialAddr
+			return true
+		}
+		m.endSessionView()
+		return true
+	case dialAddr:
+		m.endSessionView()
+		return true
+	}
+	// Dial done: run cmd-entry exits; live shell owns esc via shellOwnsKeys.
+	if m.view.mode == svRun && m.view.cmd == "" {
+		m.endSessionView()
+		return true
+	}
+	return false
 }
 
 type runDoneMsg struct{ code int }

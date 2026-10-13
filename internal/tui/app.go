@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -67,6 +68,7 @@ type Model struct {
 
 	sidebarCursor  int  // navItems index the sidebar cursor sits on
 	contentFocused bool // true = keys go to the page, false = sidebar
+	lastEsc        time.Time
 
 	// waiting funnels async results back into the tea loop; awaitMsg re-arms
 	// itself until a terminal msg (done/err) arrives.
@@ -143,6 +145,29 @@ func (m *Model) shellOwnsKeys() bool {
 	return m.page == pageSessionView && m.view.mode == svShell && m.view.shellActive
 }
 
+// pageBack runs the page's one-step-back action (close filter, previous
+// wizard step, stop serving…). Returns false when the page has nothing to
+// step back to — the caller then exits the page.
+func (m *Model) pageBack() bool {
+	switch m.page {
+	case pageSessions:
+		if m.sessions.filtering {
+			m.sessions.filtering = false
+			m.sessions.input.SetValue("")
+			return true
+		}
+	case pageFiles:
+		return m.filesBack()
+	case pageVault:
+		return m.vaultBack()
+	case pageSync:
+		return m.syncBack()
+	case pageSessionView:
+		return m.sessionBack()
+	}
+	return false
+}
+
 func (m *Model) Init() tea.Cmd {
 	return tea.Batch(m.boot.input.Focus(), m.awaitMsg())
 }
@@ -183,32 +208,47 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		// ctrl+c: quit (confirm inside a session, plan T20).
+		// ctrl+c: confirm inside a session (incl. live shell), else quit.
 		if msg.Type == tea.KeyCtrlC {
 			if m.page == pageSessionView {
-				m.confirmQuit = !m.confirmQuit
-				if m.confirmQuit {
+				if !m.confirmQuit {
+					m.confirmQuit = true
 					m.notice = "quit? press ctrl+c again to confirm, esc to cancel"
 					return m, nil
 				}
-				m.notice = ""
-				return m, nil
+				// Second ctrl+c: confirmed — close the shell and quit.
+				m.confirmQuit = false
+				m.endSessionView()
+				m.closeStore()
+				return m, tea.Quit
 			}
 			m.closeStore()
 			return m, tea.Quit
 		}
-		// esc: back to Home + sidebar focus (except Boot/Home = no-op).
-		// The live shell owns esc (sent to the remote program).
+		// esc: step back one; two quick escs exit the page. The live
+		// shell owns esc (sent to the remote program).
 		if msg.Type == tea.KeyEsc && !m.shellOwnsKeys() {
 			if m.confirmQuit {
 				m.confirmQuit = false
 				m.notice = ""
 				return m, nil
 			}
-			if m.page != pageBoot && m.page != pageHome {
+			if m.page == pageBoot || m.page == pageHome {
+				return m, nil
+			}
+			// Two escs within 400ms → exit the page entirely.
+			now := time.Now()
+			if !m.lastEsc.IsZero() && now.Sub(m.lastEsc) < 400*time.Millisecond {
+				m.lastEsc = time.Time{}
 				m.goHome()
 				return m, nil
 			}
+			m.lastEsc = now
+			// First esc: page-specific back-step if available.
+			if m.pageBack() {
+				return m, nil
+			}
+			m.goHome()
 			return m, nil
 		}
 		// tab: toggle focus sidebar ↔ content (not during a live session —
@@ -315,8 +355,9 @@ func (m *Model) View() string {
 	return m.layout(content)
 }
 
-// layout joins the sidebar and content pane (or full-width for the live
-// shell) and appends the status bar.
+// layout joins the sidebar and content pane and appends the status bar.
+// The live shell pane is the PTY: no title, no padding — the transcript
+// tail fills the height.
 func (m *Model) layout(content string) string {
 	h := m.height - 1 // one row for the status bar
 	if h < 1 {
@@ -326,27 +367,38 @@ func (m *Model) layout(content string) string {
 	if w < 1 {
 		w = 80
 	}
-	var body string
-	if m.page == pageSessionView && m.view.mode == svShell && m.view.dialPhase == dialNone {
-		// Live shell or post-dial shell view: sidebar + full content, no
-		// extra padding so the transcript isn't clipped.
-		side := m.sidebar()
-		sideW := lipgloss.Width(side)
-		if sideW >= w {
-			sideW = w - 1
-		}
-		contentStyle := lipgloss.NewStyle().Width(w-sideW).Height(h).Padding(1, 1)
-		body = lipgloss.JoinHorizontal(lipgloss.Top, side, contentStyle.Render(content))
-	} else {
-		side := m.sidebar()
-		sideW := lipgloss.Width(side)
-		if sideW >= w {
-			sideW = w - 1
-		}
-		contentStyle := lipgloss.NewStyle().Width(w-sideW).Height(h).Padding(1, 2)
-		body = lipgloss.JoinHorizontal(lipgloss.Top, side, contentStyle.Render(content))
+	side := m.sidebar()
+	sideW := lipgloss.Width(side)
+	if sideW >= w {
+		sideW = w - 1
 	}
+	contentW := w - sideW
+
+	if m.page == pageSessionView && m.view.mode == svShell && m.view.dialPhase == dialNone {
+		// Pure PTY pane: truncate the transcript tail to the pane height,
+		// no padding, no title — the page IS the shell.
+		text := string(m.view.transcript())
+		lines := splitTail(text, h)
+		contentStyle := lipgloss.NewStyle().Width(contentW).Height(h)
+		body := lipgloss.JoinHorizontal(lipgloss.Top, side, contentStyle.Render(lines))
+		return lipgloss.NewStyle().Width(w).Height(h).Render(body) + "\n" + m.statusBar()
+	}
+
+	contentStyle := lipgloss.NewStyle().Width(contentW).Height(h).Padding(1, 2)
+	body := lipgloss.JoinHorizontal(lipgloss.Top, side, contentStyle.Render(content))
 	return lipgloss.NewStyle().Width(w).Height(h).Render(body) + "\n" + m.statusBar()
+}
+
+// splitTail returns the last maxLines lines of text (for the PTY pane).
+func splitTail(text string, maxLines int) string {
+	if maxLines <= 0 {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m *Model) quitConfirmView() string {
@@ -394,6 +446,7 @@ func (m *Model) activateNav(idx int) (tea.Model, tea.Cmd) {
 		m.page = pageSessions
 		m.contentFocused = true
 	case "Sync":
+		m.beginSync()
 		m.page = pageSync
 		m.contentFocused = true
 	case "Vault":

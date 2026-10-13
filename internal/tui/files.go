@@ -114,10 +114,6 @@ func (m *Model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			}
-			if msg.Type == tea.KeyEsc {
-				m.goHome()
-				return m, nil
-			}
 			return m, nil
 		}
 		// Text-input steps.
@@ -142,25 +138,30 @@ func (m *Model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.startTransfer(true)
 			}
 			return m, nil
-		case tea.KeyEsc:
-			// One step back.
-			switch m.files.step {
-			case filesLocal:
-				m.files.step = filesDir
-			case filesRemoteDest:
-				m.files.step = filesLocal
-				m.files.input = newInput("local path", false)
-				m.files.input.SetValue(m.files.localPath)
-			case filesRemoteSrc:
-				m.files.step = filesDir
-			}
-			return m, nil
 		}
 		var cmd tea.Cmd
 		m.files.input, cmd = m.files.input.Update(msg)
 		return m, cmd
 	}
 	return m, nil
+}
+
+// filesBack steps the wizard back one; false = at direction select (exit).
+func (m *Model) filesBack() bool {
+	switch m.files.step {
+	case filesLocal:
+		m.files.step = filesDir
+		return true
+	case filesRemoteDest:
+		m.files.step = filesLocal
+		m.files.input = newInput("local path", false)
+		m.files.input.SetValue(m.files.localPath)
+		return true
+	case filesRemoteSrc:
+		m.files.step = filesDir
+		return true
+	}
+	return false
 }
 
 // startTransfer launches Put (upload) or Get (download) in a goroutine.

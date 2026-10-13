@@ -13,23 +13,32 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// syncState: serve (print code + LAN addrs, one joiner, mm:ss countdown) or
-// join (addr → code → y/n diff confirm). Deviation from plan: the raw
-// 32-hex code is rendered ungrouped on its own line (test regex).
+// syncState: linear Serve / Join flow like Vault — operation select, then
+// stacked prompts. Esc steps back; two quick escs exit the page.
+const (
+	syncOp      = iota // Serve / Join select
+	syncAddr           // join: remote addr
+	syncCode           // join: pairing code
+	syncConfirm        // join: y/n diff confirm
+	syncServing        // serve: code + addrs on screen
+)
+
 type syncState struct {
-	serving   bool
-	code      string
+	step    int
+	opSel   selectState
+	input   textinput.Model
+	op      string // "Serve" / "Join"
+	addr    string
+	code    string // join code entered
+	pending vault.Data
+	diff    client.Diff
+	err     string
+
+	// serve fields
+	serveCode string
 	addrs     []string
 	listener  net.Listener
 	expiresAt time.Time
-
-	joinAddr string
-	joinCode string
-	step     int // 0 idle, 1 addr entry, 2 code entry, 3 confirm
-	input    textinput.Model
-	pending  vault.Data
-	diff     client.Diff
-	err      string
 }
 
 func (s *syncState) stopServe() {
@@ -37,16 +46,47 @@ func (s *syncState) stopServe() {
 		s.listener.Close()
 		s.listener = nil
 	}
-	s.serving = false
 }
 
 func (s *syncState) view() string {
-	if s.serving {
+	switch s.step {
+	case syncOp:
+		return s.opSel.view()
+	case syncAddr:
+		out := titleStyle.Render("sync — join") + "\n\n"
+		out += "  " + dimStyle.Render("operation: Join") + "\n\n"
+		out += "remote addr (ip:port):\n"
+		out += "  " + s.input.View() + "\n"
+		out += "\n" + hintJoin(hint("Enter", "next"), hint("Esc", "back"))
+		return out
+	case syncCode:
+		out := titleStyle.Render("sync — join") + "\n\n"
+		out += "  " + dimStyle.Render("operation: Join") + "\n"
+		out += "  " + dimStyle.Render("addr: "+s.addr) + "\n\n"
+		out += "pairing code:\n"
+		out += "  " + s.input.View() + "\n"
+		if s.err != "" {
+			out += "\n" + errStyle.Render(s.err) + "\n"
+		}
+		out += "\n" + hintJoin(hint("Enter", "join"), hint("Esc", "back"))
+		return out
+	case syncConfirm:
+		out := titleStyle.Render("sync — join") + "\n\n"
+		out += "  " + dimStyle.Render("operation: Join") + "\n"
+		out += "  " + dimStyle.Render("addr: "+s.addr) + "\n\n"
+		out += "diff:\n"
+		for _, d := range s.diff.Details {
+			out += "  " + d + "\n"
+		}
+		out += "\nmerge? [y/N] " + s.input.View() + "\n"
+		out += "\n" + hintJoin(hint("y", "merge"), hint("n/Esc", "cancel"))
+		return out
+	default: // syncServing
 		// No pane padding — the bare code line must match ^[0-9a-f]{32}$.
-		out := titleStyle.Render("sync") + "\n\n"
+		out := titleStyle.Render("sync — serve") + "\n\n"
 		out += "serving — one joiner, single-use\n"
 		out += "code:\n"
-		out += s.code + "\n"
+		out += s.serveCode + "\n"
 		out += dimStyle.Render("connect from the other machine: vpsctl sync join <ip:port>") + "\n"
 		for _, a := range s.addrs {
 			out += "  " + a + "\n"
@@ -59,27 +99,6 @@ func (s *syncState) view() string {
 		out += "\n" + hintJoin(hint("Esc", "back (stops serving)"))
 		return out
 	}
-	out := titleStyle.Render("sync") + "\n\n"
-	out += "  " + hint("s", "serve this vault") + "\n"
-	out += "  " + hint("j", "join a remote vault") + "\n"
-	switch s.step {
-	case 1:
-		out += "remote addr (ip:port): " + s.input.View() + "\n"
-	case 2:
-		out += "addr: " + s.joinAddr + "\n"
-		out += "pairing code: " + s.input.View() + "\n"
-	case 3:
-		out += "addr: " + s.joinAddr + "\n"
-		out += "diff:\n"
-		for _, d := range s.diff.Details {
-			out += "  " + d + "\n"
-		}
-		out += "merge? [y/N] " + s.input.View() + "\n"
-	}
-	if s.err != "" {
-		out += errStyle.Render(s.err) + "\n"
-	}
-	return out
 }
 
 type syncTickMsg struct{}
@@ -90,19 +109,29 @@ type syncJoinResultMsg struct {
 	err  error
 }
 
+// beginSync resets the wizard to the operation select.
+func (m *Model) beginSync() {
+	m.sync = syncState{
+		step:  syncOp,
+		opSel: newSelect("operation", "Serve", "Join"),
+	}
+}
+
 func (m *Model) updateSync(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case syncTickMsg:
-		if m.sync.serving && time.Now().Before(m.sync.expiresAt) {
+		if m.sync.step == syncServing && time.Now().Before(m.sync.expiresAt) {
 			return m, tea.Tick(time.Second, func(time.Time) tea.Msg { return syncTickMsg{} })
 		}
-		if m.sync.serving {
+		if m.sync.step == syncServing {
 			m.sync.stopServe()
+			m.sync.step = syncOp
 			m.notice = "sync window expired"
 		}
 		return m, nil
 	case syncServeDoneMsg:
 		m.sync.stopServe()
+		m.sync.step = syncOp
 		if msg.err != nil && !strings.Contains(msg.err.Error(), "use of closed") {
 			m.notice = msg.err.Error()
 		} else {
@@ -112,41 +141,93 @@ func (m *Model) updateSync(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case syncJoinResultMsg:
 		if msg.err != nil {
 			m.sync.err = msg.err.Error()
-			m.sync.step = 0
+			m.sync.step = syncCode
+			m.sync.input = newInput("code", false)
+			m.sync.input.SetValue(m.sync.code)
 			return m, nil
 		}
 		m.sync.pending = msg.data
 		m.sync.diff = msg.diff
-		m.sync.step = 3
+		m.sync.step = syncConfirm
 		m.sync.input = newInput("y/N", false)
 		return m, nil
 	case tea.KeyMsg:
-		switch msg.Type {
-		case tea.KeyEnter:
-			return m.syncEnter()
-		case tea.KeyRunes:
-			if m.sync.step == 0 && !m.sync.serving {
-				switch msg.Runes[0] {
-				case 's':
+		switch m.sync.step {
+		case syncOp:
+			if m.sync.opSel.move(msg) {
+				return m, nil
+			}
+			if msg.Type == tea.KeyEnter {
+				m.sync.op = m.sync.opSel.chosen()
+				m.sync.err = ""
+				if m.sync.op == "Serve" {
 					return m.startServe()
-				case 'j':
-					m.sync.step = 1
-					m.sync.err = ""
-					m.sync.input = newInput("ip:port", false)
+				}
+				m.sync.step = syncAddr
+				m.sync.input = newInput("ip:port", false)
+				return m, nil
+			}
+			// Esc handled globally via syncBack.
+			return m, nil
+		case syncConfirm:
+			if msg.Type == tea.KeyEnter {
+				return m.syncEnter()
+			}
+			// y/n single-key merge.
+			if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 {
+				switch msg.Runes[0] {
+				case 'y':
+					merged := client.Merge(*m.store.Data(), m.sync.pending, time.Now())
+					*m.store.Data() = merged
+					if err := m.store.Save(); err != nil {
+						m.sync.err = err.Error()
+						return m, nil
+					}
+					m.notice = "vault merged"
+					m.sync.step = syncOp
+					return m, nil
+				case 'n':
+					m.sync.err = "merge declined"
+					m.sync.step = syncOp
 					return m, nil
 				}
 			}
-			var cmd tea.Cmd
-			m.sync.input, cmd = m.sync.input.Update(msg)
-			return m, cmd
-		}
-		if m.sync.step >= 1 {
+			return m, nil
+		default: // syncAddr / syncCode text steps
+			switch msg.Type {
+			case tea.KeyEnter:
+				return m.syncEnter()
+			}
 			var cmd tea.Cmd
 			m.sync.input, cmd = m.sync.input.Update(msg)
 			return m, cmd
 		}
 	}
 	return m, nil
+}
+
+// syncBack steps back one; false = at operation select (exit).
+func (m *Model) syncBack() bool {
+	switch m.sync.step {
+	case syncServing:
+		m.sync.stopServe()
+		m.sync.step = syncOp
+		return true
+	case syncAddr:
+		m.sync.step = syncOp
+		return true
+	case syncCode:
+		m.sync.step = syncAddr
+		m.sync.input = newInput("ip:port", false)
+		m.sync.input.SetValue(m.sync.addr)
+		return true
+	case syncConfirm:
+		m.sync.step = syncCode
+		m.sync.input = newInput("code", false)
+		m.sync.input.SetValue(m.sync.code)
+		return true
+	}
+	return false
 }
 
 func (m *Model) startServe() (tea.Model, tea.Cmd) {
@@ -160,8 +241,8 @@ func (m *Model) startServe() (tea.Model, tea.Cmd) {
 		m.notice = err.Error()
 		return m, nil
 	}
-	m.sync.serving = true
-	m.sync.code = code
+	m.sync.step = syncServing
+	m.sync.serveCode = code
 	m.sync.listener = l
 	m.sync.expiresAt = time.Now().Add(5 * time.Minute)
 	var addrs []string
@@ -191,31 +272,29 @@ func (m *Model) syncEnter() (tea.Model, tea.Cmd) {
 	val := strings.TrimSpace(m.sync.input.Value())
 	m.sync.input.SetValue("")
 	switch m.sync.step {
-	case 1:
+	case syncAddr:
 		if val == "" {
 			return m, nil
 		}
-		m.sync.joinAddr = val
-		m.sync.step = 2
+		m.sync.addr = val
+		m.sync.step = syncCode
 		m.sync.input = newInput("code", false)
 		return m, nil
-	case 2:
-		m.sync.joinCode = val
-		addr := m.sync.joinAddr
-		code := m.sync.joinCode
+	case syncCode:
+		m.sync.code = val
+		addr := m.sync.addr
 		local := m.store.Data()
 		ch := m.waiting
 		m.sync.err = ""
 		return m, tea.Batch(func() tea.Msg {
-			data, diff, err := client.SyncJoin(addr, code, local)
+			data, diff, err := client.SyncJoin(addr, val, local)
 			ch <- syncJoinResultMsg{data: data, diff: diff, err: err}
 			return nil
 		}, m.awaitMsg())
-	case 3:
+	case syncConfirm:
 		if strings.ToLower(val) != "y" {
 			m.sync.err = "merge declined"
-			m.sync.step = 0
-			m.sync.joinAddr = ""
+			m.sync.step = syncOp
 			return m, nil
 		}
 		merged := client.Merge(*m.store.Data(), m.sync.pending, time.Now())
@@ -225,8 +304,7 @@ func (m *Model) syncEnter() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.notice = "vault merged"
-		m.sync.step = 0
-		m.sync.joinAddr = ""
+		m.sync.step = syncOp
 		return m, nil
 	}
 	return m, nil

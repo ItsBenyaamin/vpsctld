@@ -66,10 +66,7 @@ func (m *Model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.sessions.filtering = false
 			m.sessions.cursor = 0
 			return m, nil
-		case tea.KeyEsc:
-			m.sessions.filtering = false
-			m.sessions.input.SetValue("")
-			return m, nil
+			// Esc handled globally via pageBack (closes filter first).
 		}
 		var cmd tea.Cmd
 		m.sessions.input, cmd = m.sessions.input.Update(km)

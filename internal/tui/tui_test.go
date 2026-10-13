@@ -161,14 +161,40 @@ func TestSyncServeCodeFormat(t *testing.T) {
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
 	tm.Type("5")
-	waitFor(t, tm, "serve this vault")
-	tm.Type("s")
+	waitFor(t, tm, "Serve")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // select Serve (default)
 	// The code is a bare 32-hex token; the sidebar layout puts other text
 	// on the line's left, so no ^ anchor.
 	re := regexp.MustCompile(`[0-9a-f]{32}`)
 	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
 		return re.Match(b)
 	}, teatest.WithDuration(3*time.Second))
+}
+
+// TestSyncServeStartsOnEnter: Enter on the Serve option transitions to the
+// serving step with a 32-hex code and a live listener.
+func TestSyncServeStartsOnEnter(t *testing.T) {
+	path := newTestVault(t, nil)
+	m := NewModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	m.beginSync()
+	m.page = pageSync
+	m.contentFocused = true
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.sync.step != syncServing {
+		t.Fatalf("step=%d, want syncServing", m.sync.step)
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(m.sync.serveCode) {
+		t.Fatalf("serveCode = %q, want 32 hex", m.sync.serveCode)
+	}
+	if m.sync.listener == nil {
+		t.Fatal("listener should be set")
+	}
+	m.sync.stopServe()
 }
 
 // TestTranscriptOSC52Filter is the sessionview filter unit test (plan T20):
@@ -366,5 +392,96 @@ func TestNeedsAddrChoice(t *testing.T) {
 	m.store.Data().Profiles[0].IP = ""
 	if m.needsAddrChoice() {
 		t.Fatal("ip empty should skip addr choice")
+	}
+}
+
+// TestRunCmdAcceptsSpace: space is a distinct KeyType (not KeyRunes) and
+// must append to the run command input.
+func TestRunCmdAcceptsSpace(t *testing.T) {
+	m := NewModel("unused.vps")
+	m.page = pageSessionView
+	m.view = sessionViewState{mode: svRun, dialPhase: dialNone, rec: newTranscriptRecorder()}
+	for _, r := range "echo hi" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	for _, r := range "there" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if m.view.cmdInput != "echo hi there" {
+		t.Fatalf("cmdInput = %q, want %q", m.view.cmdInput, "echo hi there")
+	}
+}
+
+// TestDoubleEscExitsPage: first esc steps back one, second quick esc exits.
+func TestDoubleEscExitsPage(t *testing.T) {
+	m := NewModel("unused.vps")
+	m.page = pageVault
+	m.vaultPage = vaultState{step: vaultPath, op: "Export"}
+	// First esc: back to vaultOp.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.vaultPage.step != vaultOp || m.page == pageHome {
+		t.Fatalf("first esc: step=%d page=%d, want step=vaultOp still on page", m.vaultPage.step, m.page)
+	}
+	// Second esc within 400ms: exit to home.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.page != pageHome {
+		t.Fatalf("second quick esc: page=%d, want pageHome", m.page)
+	}
+}
+
+// TestEscStepsBackInWizard: single esc (with gap) steps one at a time.
+func TestEscStepsBackInWizard(t *testing.T) {
+	m := NewModel("unused.vps")
+	m.page = pageVault
+	m.vaultPage = vaultState{step: vaultConfirm, op: "Export", path: "p", pass: "s"}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.vaultPage.step != vaultPass {
+		t.Fatalf("esc: step=%d, want vaultPass", m.vaultPage.step)
+	}
+	// Simulate time gap so the next esc is a step-back, not a double-esc exit.
+	m.lastEsc = time.Now().Add(-time.Second)
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.vaultPage.step != vaultPath {
+		t.Fatalf("esc after gap: step=%d, want vaultPath", m.vaultPage.step)
+	}
+}
+
+// TestSessionsEscClosesFilter: esc while filtering clears the filter input
+// and returns to the list — does not exit the page.
+func TestSessionsEscClosesFilter(t *testing.T) {
+	path := newTestVault(t, nil)
+	m := NewModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	m.page = pageSessions
+	m.sessions.filtering = true
+	m.sessions.input = newInput("filter", false)
+	m.sessions.input.SetValue("beta")
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.sessions.filtering {
+		t.Fatal("esc should close the filter input")
+	}
+	if m.page != pageSessions {
+		t.Fatalf("esc closing filter should stay on pageSessions, got %d", m.page)
+	}
+}
+
+// TestSyncBackStopsServing: esc from the serving step stops the listener
+// and returns to the operation select.
+func TestSyncBackStopsServing(t *testing.T) {
+	m := NewModel("unused.vps")
+	m.page = pageSync
+	m.sync.step = syncServing
+	m.sync.serveCode = "deadbeef"
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.sync.step != syncOp {
+		t.Fatalf("esc from serving: step=%d, want syncOp", m.sync.step)
+	}
+	if m.sync.listener != nil {
+		t.Fatal("listener should be closed")
 	}
 }

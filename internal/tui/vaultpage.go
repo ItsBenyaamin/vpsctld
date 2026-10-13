@@ -93,35 +93,36 @@ func (m *Model) updateVault(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.vaultPage.input = newInput("path", false)
 				return m, nil
 			}
-			if msg.Type == tea.KeyEsc {
-				m.goHome()
-				return m, nil
-			}
 			return m, nil
 		}
 		switch msg.Type {
 		case tea.KeyEnter:
 			return m.vaultEnter()
-		case tea.KeyEsc:
-			// One step back; at path step, exit to sidebar.
-			switch m.vaultPage.step {
-			case vaultPath:
-				m.vaultPage.step = vaultOp
-			case vaultPass:
-				m.vaultPage.step = vaultPath
-				m.vaultPage.input = newInput("path", false)
-				m.vaultPage.input.SetValue(m.vaultPage.path)
-			case vaultConfirm:
-				m.vaultPage.step = vaultPass
-				m.vaultPage.input = newInput("passphrase", true)
-			}
-			return m, nil
 		}
 		var cmd tea.Cmd
 		m.vaultPage.input, cmd = m.vaultPage.input.Update(msg)
 		return m, cmd
 	}
 	return m, nil
+}
+
+// vaultBack steps the wizard back one; false = at operation select (exit).
+func (m *Model) vaultBack() bool {
+	switch m.vaultPage.step {
+	case vaultPath:
+		m.vaultPage.step = vaultOp
+		return true
+	case vaultPass:
+		m.vaultPage.step = vaultPath
+		m.vaultPage.input = newInput("path", false)
+		m.vaultPage.input.SetValue(m.vaultPage.path)
+		return true
+	case vaultConfirm:
+		m.vaultPage.step = vaultPass
+		m.vaultPage.input = newInput("passphrase", true)
+		return true
+	}
+	return false
 }
 
 func (m *Model) vaultEnter() (tea.Model, tea.Cmd) {
