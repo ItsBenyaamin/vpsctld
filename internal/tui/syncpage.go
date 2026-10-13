@@ -78,7 +78,7 @@ func (s *syncState) view() string {
 	if s.err != "" {
 		out += errStyle.Render(s.err) + "\n"
 	}
-	return paneStyle.Render(out)
+	return out
 }
 
 type syncTickMsg struct{}

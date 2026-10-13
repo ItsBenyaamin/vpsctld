@@ -50,7 +50,7 @@ func (s sessionsState) view(m *Model) string {
 		out += line + "\n"
 	}
 	out += "\n" + dimStyle.Render("/ filter  enter open  r rename  y delete  esc back")
-	return paneStyle.Render(out)
+	return out
 }
 
 func (m *Model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {

@@ -25,7 +25,7 @@ func (m *Model) settingsView() string {
 	}
 	out += "download_dir: " + m.settings.input.View() + "\n"
 	out += "\n" + dimStyle.Render("enter save  esc back")
-	return paneStyle.Render(out)
+	return out
 }
 
 func (m *Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -39,7 +39,7 @@ func (m *Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 		_ = m.store.Save()
 		m.notice = "settings saved"
 		m.settings.input.Blur()
-		m.page = pageHome
+		m.goHome()
 		return m, nil
 	}
 	var cmd tea.Cmd

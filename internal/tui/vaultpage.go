@@ -37,7 +37,7 @@ func (s *vaultState) view() string {
 	if s.err != "" {
 		out += errStyle.Render(s.err) + "\n"
 	}
-	return paneStyle.Render(out)
+	return out
 }
 
 type vaultIODoneMsg struct{ err error }

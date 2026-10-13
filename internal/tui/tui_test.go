@@ -73,8 +73,8 @@ func TestBootWrongPassword(t *testing.T) {
 func TestBootCorrectPasswordShowsHome(t *testing.T) {
 	path := newTestVault(t, nil)
 	tm, _ := newTestModel(t, path)
-	// boot waits for "Quit" (last item) — the same frame contains every
-	// homeItems entry, which is what this test asserts.
+	// boot waits for "Quit" (last sidebar item) — the same frame contains
+	// the whole sidebar, which is what this test asserts.
 	boot(t, tm)
 }
 

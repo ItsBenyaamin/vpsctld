@@ -39,7 +39,7 @@ func (s *profilesState) view() string {
 	if !s.wizard {
 		out += dimStyle.Render("a — add profile (enrollment wizard)") + "\n"
 		out += dimStyle.Render("esc — back") + "\n"
-		return paneStyle.Render(out)
+		return out
 	}
 	out += "step " + fmt.Sprint(s.pos) + "/" + fmt.Sprint(s.total) + "\n"
 	switch s.step {
@@ -61,7 +61,7 @@ func (s *profilesState) view() string {
 	if s.err != "" {
 		out += errStyle.Render(s.err) + "\n"
 	}
-	return paneStyle.Render(out)
+	return out
 }
 
 func (m *Model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {

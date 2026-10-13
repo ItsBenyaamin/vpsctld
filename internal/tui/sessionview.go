@@ -67,7 +67,7 @@ func (s *sessionViewState) view() string {
 		out += dimStyle.Render("replay — "+s.name) + "\n"
 		out += string(s.replay)
 	}
-	return paneStyle.Render(out)
+	return out
 }
 
 // shellExec is the tea.ExecCommand for a live shell: bubbletea releases the
@@ -123,6 +123,7 @@ func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case shellDoneMsg:
 		m.recordSession("shell")
 		m.notice = "shell closed"
+		m.goHome()
 		return m, nil
 	case tea.KeyMsg:
 		// Run-mode command entry: keystrokes accumulate in cmdInput only.

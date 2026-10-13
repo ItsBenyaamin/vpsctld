@@ -29,7 +29,7 @@ func (s *filesState) view() string {
 		} else {
 			out += fmt.Sprintf("transfer %d bytes\n", s.progDone)
 		}
-		return paneStyle.Render(out)
+		return out
 	}
 	mode := "put (local → remote)"
 	if s.getMode {
@@ -38,7 +38,7 @@ func (s *filesState) view() string {
 	out += mode + "\n"
 	out += "path: " + s.input.View() + "\n"
 	out += dimStyle.Render("enter submit  p put  g get  esc back")
-	return paneStyle.Render(out)
+	return out
 }
 
 type transferProgressMsg struct{ done, total int64 }

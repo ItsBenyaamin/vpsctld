@@ -24,8 +24,24 @@ const (
 	pageSettings
 )
 
-// homeItems is the Home menu, one per 1–8 digit shortcut.
-var homeItems = []string{"New Shell", "New Run", "Files", "Sessions", "Sync", "Vault", "Settings", "Quit"}
+// navItem is one sidebar entry — THE menu. digit is the sidebar-only shortcut
+// (0 = none; Home has none).
+type navItem struct {
+	label string
+	digit rune
+}
+
+var navItems = []navItem{
+	{"Home", 0},
+	{"New Shell", '1'},
+	{"New Run", '2'},
+	{"Files", '3'},
+	{"Sessions", '4'},
+	{"Sync", '5'},
+	{"Vault", '6'},
+	{"Settings", '7'},
+	{"Quit", '8'},
+}
 
 // Model is the root TUI state (one page at a time, plan T20).
 type Model struct {
@@ -35,7 +51,6 @@ type Model struct {
 
 	page        page
 	boot        bootState
-	home        homeState
 	profiles    profilesState
 	sessions    sessionsState
 	view        sessionViewState
@@ -46,9 +61,11 @@ type Model struct {
 	notice      string
 	confirmQuit bool
 
-	width       int
-	height      int
-	sidebarOpen bool
+	width  int
+	height int
+
+	sidebarCursor  int  // navItems index the sidebar cursor sits on
+	contentFocused bool // true = keys go to the page, false = sidebar
 
 	// waiting funnels async results back into the tea loop; awaitMsg re-arms
 	// itself until a terminal msg (done/err) arrives.
@@ -59,12 +76,12 @@ type Model struct {
 // vaultPath. The store is opened by Update on a successful password.
 func NewModel(vaultPath string) *Model {
 	return &Model{
-		vaultPath:   vaultPath,
-		page:        pageBoot,
-		boot:        bootState{input: newInput("vault password", true)},
-		home:        homeState{cursor: 0},
-		sidebarOpen: true,
-		waiting:     make(chan tea.Msg, 16),
+		vaultPath:      vaultPath,
+		page:           pageBoot,
+		boot:           bootState{input: newInput("vault password", true)},
+		sidebarCursor:  0,
+		contentFocused: false,
+		waiting:        make(chan tea.Msg, 16),
 	}
 }
 
@@ -155,7 +172,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.closeStore()
 			return m, tea.Quit
 		}
-		// esc: back one page (except Boot/Home = no-op).
+		// esc: back to Home + sidebar focus (except Boot/Home = no-op).
 		if msg.Type == tea.KeyEsc {
 			if m.confirmQuit {
 				m.confirmQuit = false
@@ -163,16 +180,53 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.page != pageBoot && m.page != pageHome {
-				m.page = pageHome
+				m.goHome()
 				return m, nil
 			}
 			return m, nil
 		}
-		// tab: collapse/expand the sidebar (not during a live session —
+		// tab: toggle focus sidebar ↔ content (not during a live session —
 		// the remote program may own tab).
 		if msg.Type == tea.KeyTab && m.page != pageBoot && m.page != pageSessionView {
-			m.sidebarOpen = !m.sidebarOpen
+			m.contentFocused = !m.contentFocused
 			return m, nil
+		}
+		// Sidebar keys when focused (not Boot, not sessionview — the live
+		// shell owns the terminal; run/replay keep content focus for input).
+		if !m.contentFocused && m.page != pageBoot && m.page != pageSessionView {
+			switch msg.Type {
+			case tea.KeyUp:
+				if m.sidebarCursor > 0 {
+					m.sidebarCursor--
+				}
+				return m, nil
+			case tea.KeyDown:
+				if m.sidebarCursor < len(navItems)-1 {
+					m.sidebarCursor++
+				}
+				return m, nil
+			case tea.KeyEnter:
+				return m.activateNav(m.sidebarCursor)
+			case tea.KeyLeft:
+				if m.sidebarCursor == 0 {
+					m.cycleProfile(-1)
+				}
+				return m, nil
+			case tea.KeyRight:
+				if m.sidebarCursor == 0 {
+					m.cycleProfile(1)
+				}
+				return m, nil
+			}
+			// Digit shortcuts 1–8 (sidebar-only; content inputs keep digits).
+			if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 {
+				for i, item := range navItems {
+					if item.digit != 0 && msg.Runes[0] == item.digit {
+						m.sidebarCursor = i
+						return m.activateNav(i)
+					}
+				}
+			}
 		}
 	}
 	// Page routing.
@@ -180,7 +234,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pageBoot:
 		return m.updateBoot(msg)
 	case pageHome:
-		return m.updateHome(msg)
+		return m, nil
 	case pageProfiles:
 		return m.updateProfiles(msg)
 	case pageSessions:
@@ -211,7 +265,7 @@ func (m *Model) View() string {
 	var content string
 	switch m.page {
 	case pageHome:
-		content = m.home.view(m)
+		content = m.homeView()
 	case pageProfiles:
 		content = m.profiles.view()
 	case pageSessions:
@@ -238,72 +292,93 @@ func (m *Model) View() string {
 		w = 80
 	}
 	var body string
-	if m.page == pageSessionView {
+	if m.page == pageSessionView && m.view.mode == svShell {
 		body = content // live PTY owns the window
-	} else if m.sidebarOpen {
+	} else {
 		side := m.sidebar()
 		sideW := lipgloss.Width(side)
 		if sideW >= w {
 			sideW = w - 1
 		}
-		fill := lipgloss.NewStyle().Width(w - sideW).Height(h)
-		body = lipgloss.JoinHorizontal(lipgloss.Top, side, fill.Render(content))
-	} else {
-		body = lipgloss.NewStyle().Width(w).Height(h).Render(content)
+		// Content pane: full height, padded; no border — sidebar's
+		// right-border is the only divider.
+		contentStyle := lipgloss.NewStyle().Width(w-sideW).Height(h).Padding(1, 2)
+		body = lipgloss.JoinHorizontal(lipgloss.Top, side, contentStyle.Render(content))
 	}
 	return lipgloss.NewStyle().Width(w).Height(h).Render(body) + "\n" + m.statusBar()
 }
 
-// sidebarItems pairs the sidebar labels with their home-menu digit index
-// (-1 = no shortcut; Home has none).
-var sidebarItems = []struct {
-	label string
-	home  int
-}{
-	{"Home", -1},
-	{"New Shell", 0},
-	{"New Run", 1},
-	{"Files", 2},
-	{"Sessions", 3},
-	{"Sync", 4},
-	{"Vault", 5},
-	{"Settings", 6},
-	{"Quit", 7},
+// goHome resets to the Home dashboard with the sidebar focused.
+func (m *Model) goHome() {
+	m.page = pageHome
+	m.contentFocused = false
+	m.sidebarCursor = 0
 }
 
-func (m *Model) sidebarActive() int {
-	switch m.page {
-	case pageHome:
-		return 0
-	case pageSessionView:
-		if m.view.mode == svShell {
-			return 1
+// activateNav runs the action for navItems[idx]. Called from the sidebar
+// (Enter or digit shortcut).
+func (m *Model) activateNav(idx int) (tea.Model, tea.Cmd) {
+	switch navItems[idx].label {
+	case "Home":
+		m.goHome()
+	case "New Shell":
+		if _, ok := m.selectedProfile(); !ok {
+			m.notice = "no profile — enroll one first"
+			return m, nil
 		}
-		return 2
-	case pageFiles:
-		return 3
-	case pageSessions:
-		return 4
-	case pageSync:
-		return 5
-	case pageVault:
-		return 6
-	case pageSettings:
-		return 7
+		m.view = sessionViewState{mode: svShell, rec: newTranscriptRecorder()}
+		m.page = pageSessionView
+		m.contentFocused = true
+		return m, m.view.startShell(m)
+	case "New Run":
+		if _, ok := m.selectedProfile(); !ok {
+			m.notice = "no profile — enroll one first"
+			return m, nil
+		}
+		m.view = sessionViewState{mode: svRun, rec: newTranscriptRecorder()}
+		m.page = pageSessionView
+		m.contentFocused = true
+	case "Files":
+		m.page = pageFiles
+		m.contentFocused = true
+	case "Sessions":
+		m.sessions.filter = ""
+		m.sessions.filtering = false
+		m.sessions.cursor = 0
+		m.page = pageSessions
+		m.contentFocused = true
+	case "Sync":
+		m.page = pageSync
+		m.contentFocused = true
+	case "Vault":
+		m.page = pageVault
+		m.contentFocused = true
+	case "Settings":
+		dir := ""
+		if m.store != nil {
+			dir = m.store.Data().Settings.DownloadDir
+		}
+		m.settings.input = newInput("download dir", false)
+		m.settings.input.SetValue(dir)
+		m.settings.input.Focus()
+		m.page = pageSettings
+		m.contentFocused = true
+	case "Quit":
+		m.closeStore()
+		return m, tea.Quit
 	}
-	return -1
+	return m, nil
 }
 
 func (m *Model) sidebar() string {
-	active := m.sidebarActive()
 	out := titleStyle.Render("vpsctl") + "\n\n"
-	for i, item := range sidebarItems {
+	for i, item := range navItems {
 		label := "  " + item.label
-		if item.home >= 0 {
-			label = fmt.Sprintf("  %d %s", item.home+1, item.label)
+		if item.digit != 0 {
+			label = fmt.Sprintf("  %c %s", item.digit, item.label)
 		}
 		switch {
-		case i == active:
+		case i == m.sidebarCursor:
 			out += selStyle.Render(">"+label[1:]) + "\n"
 		case item.label == "Quit":
 			out += dimStyle.Render(label) + "\n"
@@ -311,7 +386,7 @@ func (m *Model) sidebar() string {
 			out += label + "\n"
 		}
 	}
-	out += "\n" + dimStyle.Render("tab: sidebar")
+	out += "\n" + dimStyle.Render("tab focus  esc home")
 	h := m.height - 1
 	if h < 4 {
 		h = 4
@@ -327,7 +402,11 @@ func (m *Model) statusBar() string {
 	if p, ok := m.selectedProfile(); ok {
 		name = p.Name
 	}
-	s := fmt.Sprintf("%s · auto · vault unlocked", name)
+	focus := "sidebar"
+	if m.contentFocused {
+		focus = "content"
+	}
+	s := fmt.Sprintf("%s · %s · vault unlocked", name, focus)
 	if m.notice != "" {
 		s += "  |  " + m.notice
 	}
