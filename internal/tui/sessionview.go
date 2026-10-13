@@ -95,7 +95,7 @@ func (s *sessionViewState) startShell(m *Model) tea.Cmd {
 	return tea.Exec(shellExec{inner: func() error {
 		restore := client.SetShellOutput(io.MultiWriter(os.Stdout, rec))
 		defer restore()
-		_, err := client.Shell(context.Background(), p, verifier, nil)
+		_, err := client.Shell(context.Background(), p, verifier, "", nil)
 		return err
 	}}, func(err error) tea.Msg {
 		if err != nil {

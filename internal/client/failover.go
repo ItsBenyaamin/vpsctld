@@ -30,34 +30,51 @@ var (
 	ErrFileTooLarge = errors.New("file too large")
 )
 
-// canonicalProtos is the failover ladder after the profile preference
-// (spec §6.3): preferred first, then this list, deduped.
+// canonicalProtos is the failover ladder (spec §6.3): tcp → ws → grpc →
+// wsn → http → udp.
 var canonicalProtos = []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
 
 // failoverOrder returns the protocols to attempt: pinned → [X] only
-// (disables failover, spec §6.3); else the profile preference first,
-// then the canonical ladder with duplicates removed.
-func failoverOrder(profileProto, pinned string) []string {
+// (disables failover, spec §6.3); else the canonical ladder.
+func failoverOrder(pinned string) []string {
 	if pinned != "" {
 		return []string{pinned}
 	}
-	order := make([]string, 0, len(canonicalProtos)+1)
-	if profileProto != "" {
-		order = append(order, profileProto)
-	}
-	for _, proto := range canonicalProtos {
-		seen := false
-		for _, p := range order {
-			if p == proto {
-				seen = true
-				break
+	return append([]string(nil), canonicalProtos...)
+}
+
+// dialPair is one (address, protocol) attempt in the failover walk: the
+// chosen address is tried with every protocol first, then the other
+// address with every protocol.
+type dialPair struct {
+	Addr  string
+	Proto string
+}
+
+// dialPairs builds the ordered attempt list: every protocol on the
+// preferred address, then every protocol on the fallback address.
+// connect reorders the address groups (chosen first) but keeps both —
+// the other address is the next GROUP, not an in-dial fallback.
+// filter (nil = none) drops protocols from both groups (shell: no http).
+func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto string) bool) []dialPair {
+	protos := failoverOrder(pinnedProto)
+	if filter != nil {
+		kept := protos[:0:0]
+		for _, proto := range protos {
+			if filter(proto) {
+				kept = append(kept, proto)
 			}
 		}
-		if !seen {
-			order = append(order, proto)
+		protos = kept
+	}
+	addrs := dialTargets(p, connect)
+	pairs := make([]dialPair, 0, len(addrs)*len(protos))
+	for _, addr := range addrs {
+		for _, proto := range protos {
+			pairs = append(pairs, dialPair{Addr: addr, Proto: proto})
 		}
 	}
-	return order
+	return pairs
 }
 
 // isDefinitive reports whether err belongs to the no-failover class:
@@ -73,51 +90,57 @@ func isDefinitive(err error) bool {
 		errors.Is(err, ErrNotAuthorized),
 		errors.Is(err, ErrEnrollmentClosed),
 		errors.Is(err, ErrShellHTTP),
-		errors.Is(err, ErrUnsupportedProtocol):
+		errors.Is(err, ErrUnsupportedProtocol),
+		errors.Is(err, context.Canceled):
 		return true
 	}
 	var ri *RunInterruptedError
 	return errors.As(err, &ri)
 }
 
-// withFailover walks order through fn until one protocol succeeds.
-// Transport-class failures trigger onNotice(proto, cause, next) and the
-// walk continues; definitive errors return immediately; an exhausted
-// order returns the last transport cause (spec §6.3).
-func withFailover(ctx context.Context, p vault.Profile, pinned string,
+// withFailover walks pairs through fn until one (address, protocol) pair
+// succeeds. Transport-class failures trigger onNotice and the walk
+// continues; definitive errors return immediately; an exhausted walk
+// returns the last transport cause (spec §6.3). fn receives a copy of the
+// profile with Connect pinned to the pair's address.
+func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 	onNotice func(proto string, cause error, next string),
-	fn func(ctx context.Context, proto string) error) (string, error) {
-	return withFailoverOrder(ctx, failoverOrder(p.Protocol, pinned), onNotice, fn)
-}
-
-// withFailoverOrder is withFailover over a precomputed order — shell
-// derives its own (no http: one-shot, no PTY).
-func withFailoverOrder(ctx context.Context, order []string,
-	onNotice func(proto string, cause error, next string),
-	fn func(ctx context.Context, proto string) error) (string, error) {
+	fn func(ctx context.Context, p vault.Profile, proto string) error) (string, error) {
 	var last error
-	for i, proto := range order {
-		err := fn(ctx, proto)
+	for i, pair := range pairs {
+		if err := ctx.Err(); err != nil {
+			return pair.Proto, err
+		}
+		p2 := p
+		if pair.Addr == p.IP && p.IP != p.Host {
+			p2.Connect = "ip"
+		} else {
+			p2.Connect = "domain"
+		}
+		err := fn(ctx, p2, pair.Proto)
 		if err == nil {
-			return proto, nil
+			return pair.Proto, nil
 		}
 		if isDefinitive(err) {
-			return proto, err
+			return pair.Proto, err
 		}
-		// Pinned to a single protocol: surface the raw transport cause
+		// Pinned to a single attempt: surface the raw transport cause
 		// (not ErrUnreachable) so callers can match sentinels like
 		// ErrUDPHandshake and fail fast without re-walking.
-		if len(order) == 1 {
-			return proto, err
+		if len(pairs) == 1 {
+			return pair.Proto, err
 		}
 		next := ""
-		if i+1 < len(order) {
-			next = order[i+1]
+		if i+1 < len(pairs) {
+			next = pairs[i+1].Proto
 		}
 		if onNotice != nil {
-			onNotice(proto, err, next)
+			onNotice(pair.Proto, err, next)
 		}
 		last = err
+	}
+	if last == nil {
+		last = ErrUnreachable
 	}
 	return "", fmt.Errorf("%w: %v", ErrUnreachable, last)
 }
@@ -142,11 +165,13 @@ func NoticeMessage(proto string, cause error, next string) string {
 
 // ExitCode maps terminal errors onto the CLI exit classes (spec §7):
 // generic 1; unreachable/busy/protocol refusals 2; auth/identity 3;
-// file-too-large 4; ack-gated run failure 5.
+// file-too-large 4; ack-gated run failure 5; interrupt 130.
 func ExitCode(err error) int {
 	switch {
 	case err == nil:
 		return 0
+	case errors.Is(err, context.Canceled):
+		return 130
 	case errors.Is(err, ErrFileTooLarge):
 		return 4
 	case errors.Is(err, ErrServerIdentity),

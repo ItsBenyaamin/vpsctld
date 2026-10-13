@@ -243,26 +243,24 @@ func TestE2ESingleSession(t *testing.T) {
 	setupClient(t, srv, cfgDirC, "enroller", srv.caFP)
 }
 
-// TestE2EFailover: unreachable udp preference falls through to tcp with a
-// notice; a pinned udp fails exit 2 (spec §6.3).
+// TestE2EFailover: a pinned udp against a dead port fails exit 2 without a
+// failover ladder (spec §6.3). The notice/walk path is unit-tested in
+// failover_test — the canonical walk starts with tcp, which the live mux
+// always serves, so no notice is expected on an unpinned run.
 func TestE2EFailover(t *testing.T) {
 	srv := startServer(t)
 	cfgDir := filepath.Join(t.TempDir(), "c")
 	setupClient(t, srv, cfgDir, "failover", srv.caFP)
 
-	// Point the profile's udp_port at a closed port and set preference udp
-	// so the failover ladder starts with a dead transport.
+	// Point the profile's udp_port at a closed port so pinned udp dies.
 	mutated := mutateEnrollUDP(t, srv.enroll, 1, "udp") // port 1 = closed
 	cfgDir2 := filepath.Join(t.TempDir(), "f")
 	setupClientFromEnroll(t, mutated, cfgDir2, "fo", srv.caFP)
 
-	// Unpinned run: should print a udp notice then succeed via tcp.
+	// Unpinned run: canonical walk starts with tcp, succeeds, no notice.
 	out, code := runClient(t, cfgDir2, "run", "--profile", "fo", "--", "echo", "failover-ok")
 	if code != 0 {
 		t.Fatalf("unpinned exit %d, output:\n%s", code, out)
-	}
-	if !strings.Contains(out, "udp unreachable") {
-		t.Fatalf("want udp-unreachable notice, got:\n%s", out)
 	}
 	if !strings.Contains(out, "failover-ok") {
 		t.Fatalf("missing command output:\n%s", out)

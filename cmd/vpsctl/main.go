@@ -10,9 +10,13 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+
+	"golang.org/x/term"
 
 	"vpscontroller/internal/auth"
 	"vpscontroller/internal/client"
@@ -23,14 +27,16 @@ import (
 const version = "0.1.0"
 
 func main() {
-	code, err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	code, err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	}
 	os.Exit(code)
 }
 
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	// help with no command prints the full reference. `vpsctl` with no
 	// arguments still launches the TUI (spec §6.2).
 	if len(args) > 0 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
@@ -49,15 +55,15 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) 
 	case "setup":
 		return cmdSetup(args[1:], stdin, stdout)
 	case "shell":
-		return cmdShell(args[1:], stdin, stdout, stderr)
+		return cmdShell(ctx, args[1:], stdin, stdout, stderr)
 	case "run":
-		return cmdRun(args[1:], stdin, stdout, stderr)
+		return cmdRun(ctx, args[1:], stdin, stdout, stderr)
 	case "put":
-		return cmdPutGet(args[1:], stdin, stdout, stderr, true)
+		return cmdPutGet(ctx, args[1:], stdin, stdout, stderr, true)
 	case "get":
-		return cmdPutGet(args[1:], stdin, stdout, stderr, false)
+		return cmdPutGet(ctx, args[1:], stdin, stdout, stderr, false)
 	case "renew":
-		return cmdRenew(args[1:], stdin, stdout)
+		return cmdRenew(ctx, args[1:], stdin, stdout)
 	case "export":
 		return cmdExport(args[1:], stdin, stdout)
 	case "import":
@@ -129,6 +135,51 @@ func checkConnect(c string) error {
 	}
 }
 
+// stdinIsTTY reports whether r is an interactive terminal — gates the
+// per-invocation dial prompts (pipes and e2e stay prompt-free).
+func stdinIsTTY(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+// dialPrompt asks for the per-invocation address and protocol when stdin
+// is a TTY and the corresponding flag is empty (design: a/d/i + auto).
+// Non-TTY returns the flag values unchanged (auto/auto when empty).
+func dialPrompt(p *client.Prompter, isTTY bool, connect, pin string) (string, string, error) {
+	if !isTTY {
+		return connect, pin, nil
+	}
+	if connect == "" {
+		ans, err := p.Line("address [a]uto/[d]omain/[i]p (default a): ")
+		if err != nil {
+			return connect, pin, err
+		}
+		switch strings.ToLower(strings.TrimSpace(ans)) {
+		case "", "a", "auto":
+		case "d", "domain":
+			connect = "domain"
+		case "i", "ip":
+			connect = "ip"
+		default:
+			return connect, pin, fmt.Errorf("unsupported connect target: %s (want auto, domain, or ip)", ans)
+		}
+	}
+	if pin == "" {
+		ans, err := p.Line("protocol [a]uto/tcp/ws/grpc/wsn/http/udp (default a): ")
+		if err != nil {
+			return connect, pin, err
+		}
+		switch s := strings.ToLower(strings.TrimSpace(ans)); s {
+		case "", "a", "auto":
+		case "tcp", "ws", "grpc", "wsn", "http", "udp":
+			pin = s
+		default:
+			return connect, pin, fmt.Errorf("unsupported protocol: %s", s)
+		}
+	}
+	return connect, pin, nil
+}
+
 func noticePrinter(stderr io.Writer) func(proto string, cause error, next string) {
 	return func(proto string, cause error, next string) {
 		fmt.Fprintln(stderr, client.NoticeMessage(proto, cause, next))
@@ -158,7 +209,7 @@ func cmdSetup(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	return 0, nil
 }
 
-func cmdShell(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+func cmdShell(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	fs := flag.NewFlagSet("shell", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	profile := fs.String("profile", "", "profile name")
@@ -174,12 +225,17 @@ func cmdShell(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, er
 		return 1, err
 	}
 	p := client.NewPrompter(stdin, stdout)
+	conn, prot, err := dialPrompt(p, stdinIsTTY(stdin), *connect, *pin)
+	if err != nil {
+		return fail(err)
+	}
+	*connect, *pin = conn, prot
 	s, prof, verifier, err := unlock(p, *profile, *connect)
 	if err != nil {
 		return fail(err)
 	}
 	defer s.Close()
-	code, err := client.Shell(context.Background(), prof, verifier, func(attempt int) {
+	code, err := client.Shell(ctx, prof, verifier, *pin, func(attempt int) {
 		fmt.Fprintln(stderr, "— reconnected, new shell —")
 	})
 	if err != nil {
@@ -188,7 +244,7 @@ func cmdShell(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, er
 	return code, nil
 }
 
-func cmdRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+func cmdRun(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	profile := fs.String("profile", "", "profile name")
@@ -208,6 +264,11 @@ func cmdRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, erro
 		return 1, errors.New("usage: vpsctl run --profile <p> [--protocol X] -- cmd")
 	}
 	p := client.NewPrompter(stdin, stdout)
+	conn, prot, err := dialPrompt(p, stdinIsTTY(stdin), *connect, *pin)
+	if err != nil {
+		return fail(err)
+	}
+	*connect, *pin = conn, prot
 	s, prof, verifier, err := unlock(p, *profile, *connect)
 	if err != nil {
 		return fail(err)
@@ -215,7 +276,7 @@ func cmdRun(args []string, stdin io.Reader, stdout, stderr io.Writer) (int, erro
 	defer s.Close()
 	// Everything after -- joined: the server runs it via the remote shell
 	// (spec §6.2).
-	code, err := client.Run(context.Background(), prof, verifier, join(cmdArgs), stdout, *pin, noticePrinter(stderr))
+	code, err := client.Run(ctx, prof, verifier, join(cmdArgs), stdout, *pin, noticePrinter(stderr))
 	if err != nil {
 		return fail(err)
 	}
@@ -233,7 +294,7 @@ func join(args []string) string {
 	return out
 }
 
-func cmdPutGet(args []string, stdin io.Reader, stdout, stderr io.Writer, isPut bool) (int, error) {
+func cmdPutGet(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, isPut bool) (int, error) {
 	name := "put"
 	if !isPut {
 		name = "get"
@@ -265,7 +326,6 @@ func cmdPutGet(args []string, stdin io.Reader, stdout, stderr io.Writer, isPut b
 	progress := func(done, total int64) {
 		fmt.Fprintf(stderr, "\r%d/%d bytes", done, total)
 	}
-	ctx := context.Background()
 	if isPut {
 		local, remote := pos[0], ""
 		if len(pos) == 2 {
@@ -291,7 +351,7 @@ func cmdPutGet(args []string, stdin io.Reader, stdout, stderr io.Writer, isPut b
 	return 0, nil
 }
 
-func cmdRenew(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
+func cmdRenew(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	fs := flag.NewFlagSet("renew", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	profile := fs.String("profile", "", "profile name")
@@ -304,7 +364,7 @@ func cmdRenew(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 		return fail(err)
 	}
 	defer s.Close()
-	cert, err := client.RenewCert(context.Background(), prof, verifier)
+	cert, err := client.RenewCert(ctx, prof, verifier)
 	if err != nil {
 		return fail(err)
 	}

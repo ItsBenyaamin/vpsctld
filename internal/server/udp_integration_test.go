@@ -48,7 +48,7 @@ func startUDP(t *testing.T) (*muxFixture, int) {
 
 func udpProfile(f *muxFixture, name string, port int) vault.Profile {
 	p := f.enroll(name)
-	p.Protocol = "udp"
+	p.DialProto = "udp"
 	p.UDPPort = port
 	return p
 }
@@ -169,7 +169,7 @@ func TestUDPTCPCoexistence(t *testing.T) {
 	f, port := startUDP(t)
 
 	tcp := f.enroll("laptop")
-	tcp.Protocol = "tcp"
+	tcp.DialProto = "tcp"
 	var out bytes.Buffer
 	if _, err := client.RunOnce(testCtx(t), tcp, f.verifier, "echo tcp-ok", &out); err != nil {
 		t.Fatalf("tcp RunOnce: %v", err)

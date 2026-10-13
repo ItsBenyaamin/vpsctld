@@ -127,7 +127,7 @@ func (f *muxFixture) enroll(name string) vault.Profile {
 	}
 	return vault.Profile{
 		ID: name, Name: name,
-		Host: "127.0.0.1", Port: f.port, Protocol: "tcp",
+		Host: "127.0.0.1", Port: f.port,
 		ServerVerifyCA:  f.caPEM,
 		DeviceCert:      certPEM,
 		DeviceKey:       pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
@@ -192,6 +192,7 @@ func TestMuxWrongServerCAIsIdentityFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.ServerVerifyCA = foreign.ServerVerifyCA
+	p.DialProto = "tcp" // pin TLS: the unpinned walk would fall through to wsn (noise, no CA check)
 
 	_, err = client.RunOnce(testCtx(t), p, f.verifier, "echo nope", io.Discard)
 	if !errors.Is(err, client.ErrServerIdentity) {

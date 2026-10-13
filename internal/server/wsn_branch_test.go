@@ -252,7 +252,7 @@ func TestDialWSNRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.authorizeNoise(t, "laptop", static.Public)
-	p.Protocol = "wsn"
+	p.DialProto = "wsn"
 	var out bytes.Buffer
 	code, err := client.RunOnce(testCtx(t), p, f.verifier, "echo wsn-round-trip", &out)
 	if err != nil {

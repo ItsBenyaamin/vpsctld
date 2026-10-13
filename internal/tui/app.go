@@ -5,6 +5,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"vpscontroller/internal/vault"
 )
@@ -26,9 +27,6 @@ const (
 // homeItems is the Home menu, one per 1–8 digit shortcut.
 var homeItems = []string{"New Shell", "New Run", "Files", "Sessions", "Sync", "Vault", "Settings", "Quit"}
 
-// protocolOrder is the left/right cycle for the Settings protocol field.
-var protocolOrder = []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
-
 // Model is the root TUI state (one page at a time, plan T20).
 type Model struct {
 	vaultPath string
@@ -44,8 +42,13 @@ type Model struct {
 	files       filesState
 	sync        syncState
 	vaultPage   vaultState
+	settings    settingsState
 	notice      string
 	confirmQuit bool
+
+	width       int
+	height      int
+	sidebarOpen bool
 
 	// waiting funnels async results back into the tea loop; awaitMsg re-arms
 	// itself until a terminal msg (done/err) arrives.
@@ -56,11 +59,12 @@ type Model struct {
 // vaultPath. The store is opened by Update on a successful password.
 func NewModel(vaultPath string) *Model {
 	return &Model{
-		vaultPath: vaultPath,
-		page:      pageBoot,
-		boot:      bootState{input: newInput("vault password", true)},
-		home:      homeState{cursor: 0},
-		waiting:   make(chan tea.Msg, 16),
+		vaultPath:   vaultPath,
+		page:        pageBoot,
+		boot:        bootState{input: newInput("vault password", true)},
+		home:        homeState{cursor: 0},
+		sidebarOpen: true,
+		waiting:     make(chan tea.Msg, 16),
 	}
 }
 
@@ -88,14 +92,6 @@ func (m *Model) selectedProfile() (vault.Profile, bool) {
 		}
 	}
 	return vault.Profile{}, false
-}
-
-// protocol returns the active protocol preference (status bar, plan T20).
-func (m *Model) protocol() string {
-	if p, ok := m.selectedProfile(); ok && p.Protocol != "" {
-		return p.Protocol
-	}
-	return "none"
 }
 
 func (m *Model) closeStore() {
@@ -130,6 +126,7 @@ func (m *Model) Init() tea.Cmd {
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
 		return m, nil
 	case noticeMsg:
 		m.notice = string(msg)
@@ -171,6 +168,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		// tab: collapse/expand the sidebar (not during a live session —
+		// the remote program may own tab).
+		if msg.Type == tea.KeyTab && m.page != pageBoot && m.page != pageSessionView {
+			m.sidebarOpen = !m.sidebarOpen
+			return m, nil
+		}
 	}
 	// Page routing.
 	switch m.page {
@@ -200,47 +203,149 @@ func (m *Model) View() string {
 	// closeStore nils the store; bubbletea may still call View once more on
 	// the way out — don't panic.
 	if m.store == nil && m.page != pageBoot {
-		return statusStyle.Render("vault locked")
+		return m.statusBarWidth()
+	}
+	if m.page == pageBoot {
+		return m.boot.view(m.width, m.height)
+	}
+	var content string
+	switch m.page {
+	case pageHome:
+		content = m.home.view(m)
+	case pageProfiles:
+		content = m.profiles.view()
+	case pageSessions:
+		content = m.sessions.view(m)
+	case pageSessionView:
+		content = m.view.view()
+	case pageFiles:
+		content = m.files.view()
+	case pageSync:
+		content = m.sync.view()
+	case pageVault:
+		content = m.vaultPage.view()
+	case pageSettings:
+		content = m.settingsView()
+	default:
+		content = "unknown page"
+	}
+	h := m.height - 1 // one row for the status bar
+	if h < 1 {
+		h = 1
+	}
+	w := m.width
+	if w < 1 {
+		w = 80
 	}
 	var body string
-	switch m.page {
-	case pageBoot:
-		body = m.boot.view()
-	case pageHome:
-		body = m.home.view(m)
-	case pageProfiles:
-		body = m.profiles.view()
-	case pageSessions:
-		body = m.sessions.view(m)
-	case pageSessionView:
-		body = m.view.view()
-	case pageFiles:
-		body = m.files.view()
-	case pageSync:
-		body = m.sync.view()
-	case pageVault:
-		body = m.vaultPage.view()
-	case pageSettings:
-		body = m.settingsView()
-	default:
-		body = "unknown page"
+	if m.page == pageSessionView {
+		body = content // live PTY owns the window
+	} else if m.sidebarOpen {
+		side := m.sidebar()
+		sideW := lipgloss.Width(side)
+		if sideW >= w {
+			sideW = w - 1
+		}
+		fill := lipgloss.NewStyle().Width(w - sideW).Height(h)
+		body = lipgloss.JoinHorizontal(lipgloss.Top, side, fill.Render(content))
+	} else {
+		body = lipgloss.NewStyle().Width(w).Height(h).Render(content)
 	}
-	return body + "\n" + m.statusBar()
+	return lipgloss.NewStyle().Width(w).Height(h).Render(body) + "\n" + m.statusBar()
+}
+
+// sidebarItems pairs the sidebar labels with their home-menu digit index
+// (-1 = no shortcut; Home has none).
+var sidebarItems = []struct {
+	label string
+	home  int
+}{
+	{"Home", -1},
+	{"New Shell", 0},
+	{"New Run", 1},
+	{"Files", 2},
+	{"Sessions", 3},
+	{"Sync", 4},
+	{"Vault", 5},
+	{"Settings", 6},
+	{"Quit", 7},
+}
+
+func (m *Model) sidebarActive() int {
+	switch m.page {
+	case pageHome:
+		return 0
+	case pageSessionView:
+		if m.view.mode == svShell {
+			return 1
+		}
+		return 2
+	case pageFiles:
+		return 3
+	case pageSessions:
+		return 4
+	case pageSync:
+		return 5
+	case pageVault:
+		return 6
+	case pageSettings:
+		return 7
+	}
+	return -1
+}
+
+func (m *Model) sidebar() string {
+	active := m.sidebarActive()
+	out := titleStyle.Render("vpsctl") + "\n\n"
+	for i, item := range sidebarItems {
+		label := "  " + item.label
+		if item.home >= 0 {
+			label = fmt.Sprintf("  %d %s", item.home+1, item.label)
+		}
+		switch {
+		case i == active:
+			out += selStyle.Render(">"+label[1:]) + "\n"
+		case item.label == "Quit":
+			out += dimStyle.Render(label) + "\n"
+		default:
+			out += label + "\n"
+		}
+	}
+	out += "\n" + dimStyle.Render("tab: sidebar")
+	h := m.height - 1
+	if h < 4 {
+		h = 4
+	}
+	return sidebarStyle.Copy().Height(h).Render(out)
 }
 
 func (m *Model) statusBar() string {
 	if m.store == nil {
-		return statusStyle.Render("vault locked")
+		return m.statusBarWidth("vault locked")
 	}
 	name := "-"
 	if p, ok := m.selectedProfile(); ok {
 		name = p.Name
 	}
-	s := fmt.Sprintf("%s · %s · vault unlocked", name, m.protocol())
+	s := fmt.Sprintf("%s · auto · vault unlocked", name)
 	if m.notice != "" {
 		s += "  |  " + m.notice
 	}
-	return statusStyle.Render(s)
+	return m.statusBarWidth(s)
+}
+
+// statusBarWidth renders the status line across the full terminal width
+// (white background, black text).
+func (m *Model) statusBarWidth(s ...string) string {
+	text := ""
+	if len(s) > 0 {
+		text = s[0]
+	}
+	w := m.width
+	if w < 1 {
+		w = 80
+	}
+	return statusStyle.Copy().Width(w).Render(text)
 }
 
 // writerFunc adapts a func to io.Writer (async progress → tea msgs).

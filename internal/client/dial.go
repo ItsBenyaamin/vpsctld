@@ -45,11 +45,16 @@ func firstNonEmpty(vs ...string) string {
 	return ""
 }
 
-// dialTargets returns the addresses to try for a profile, in order. The
-// preferred address comes first; the other (domain via reverse proxy, or the
-// public IP for direct dial) is the fallback. A profile with only one of the
-// two yields a single target. connect can pin "ip" or "domain" and inverts
-// the preference (spec §6.3 extension, design review 2026-10-11).
+// dialTargets returns the addresses to try for a profile, in order.
+// Two pin styles, deliberately different:
+//   - connect PARAM non-empty ("domain"/"ip"): reorder preference, BOTH
+//     addresses kept — enroll/setup show and try a fallback (wsn design §3).
+//   - p.Connect FIELD set (pair-walk attempt pin): exactly that address —
+//     the other address is the NEXT GROUP in the failover walk, not an
+//     in-dial fallback.
+//
+// No pin (auto) prefers the domain when the server is reverse-proxied and
+// the IP otherwise.
 func dialTargets(p vault.Profile, connect string) []string {
 	var domain, ip string
 	if p.Host != "" && p.Host != p.IP {
@@ -58,12 +63,24 @@ func dialTargets(p vault.Profile, connect string) []string {
 	if p.IP != "" && p.IP != p.Host {
 		ip = p.IP
 	}
-	// Reverse proxy means the domain is reachable through nginx; otherwise
-	// prefer the direct IP. A pin always wins, and the profile's own Connect
-	// (set by `vpsctl --connect`) beats the caller's parameter so transports
-	// that only receive the profile still honour it.
+	if connect == "" {
+		// Field pin: hard single address for this pair attempt.
+		switch p.Connect {
+		case "domain":
+			if domain != "" {
+				return []string{domain}
+			}
+		case "ip":
+			if ip != "" {
+				return []string{ip}
+			}
+		}
+	}
+	// Auto or param pin: reverse proxy means the domain is reachable
+	// through nginx; otherwise prefer the direct IP. A param pin inverts
+	// the preference but keeps the other address as fallback.
 	preferDomain := p.ReverseProxy
-	switch firstNonEmpty(connect, p.Connect) {
+	switch connect {
 	case "domain":
 		preferDomain = true
 	case "ip":

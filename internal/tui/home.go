@@ -119,6 +119,13 @@ func (m *Model) activateHome(item string) (tea.Model, tea.Cmd) {
 		m.page = pageVault
 		return m, nil
 	case "Settings":
+		dir := ""
+		if m.store != nil {
+			dir = m.store.Data().Settings.DownloadDir
+		}
+		m.settings.input = newInput("download dir", false)
+		m.settings.input.SetValue(dir)
+		m.settings.input.Focus()
 		m.page = pageSettings
 		return m, nil
 	case "Quit":

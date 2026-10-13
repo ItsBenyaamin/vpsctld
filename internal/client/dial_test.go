@@ -22,37 +22,42 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// The address model (design review 2026-10-11): reverse_proxy means the
-// domain is reachable, so prefer it; without one the direct IP is preferred.
-// The non-preferred address always stays as the fallback, and --connect
-// pins the order for one invocation.
+// The address model (design review 2026-10-11, reworked 2026-10-13): the
+// field pin (p.Connect, set by the pair walk) yields exactly one address —
+// the other is the next walk group. The connect PARAM reorders but keeps
+// both (enroll/setup fallback). Auto: reverse_proxy prefers the domain.
 func TestDialTargetsOrdering(t *testing.T) {
 	both := vault.Profile{Host: "edge.example.com", IP: "203.0.113.7"}
 	cases := []struct {
-		name string
-		p    vault.Profile
-		want []string
+		name    string
+		p       vault.Profile
+		connect string
+		want    []string
 	}{
 		{"reverse proxy prefers domain", vault.Profile{Host: both.Host, IP: both.IP, ReverseProxy: true},
-			[]string{"edge.example.com", "203.0.113.7"}},
+			"", []string{"edge.example.com", "203.0.113.7"}},
 		{"no reverse proxy prefers ip", vault.Profile{Host: both.Host, IP: both.IP},
-			[]string{"203.0.113.7", "edge.example.com"}},
-		{"pin domain inverts a no-proxy profile", vault.Profile{Host: both.Host, IP: both.IP, Connect: "domain"},
-			[]string{"edge.example.com", "203.0.113.7"}},
-		{"pin ip inverts a reverse-proxy profile", vault.Profile{Host: both.Host, IP: both.IP, ReverseProxy: true, Connect: "ip"},
-			[]string{"203.0.113.7", "edge.example.com"}},
+			"", []string{"203.0.113.7", "edge.example.com"}},
+		{"param domain inverts a no-proxy profile", vault.Profile{Host: both.Host, IP: both.IP},
+			"domain", []string{"edge.example.com", "203.0.113.7"}},
+		{"param ip inverts a reverse-proxy profile", vault.Profile{Host: both.Host, IP: both.IP, ReverseProxy: true},
+			"ip", []string{"203.0.113.7", "edge.example.com"}},
+		{"field pin domain yields one address", vault.Profile{Host: both.Host, IP: both.IP, Connect: "domain"},
+			"", []string{"edge.example.com"}},
+		{"field pin ip yields one address", vault.Profile{Host: both.Host, IP: both.IP, ReverseProxy: true, Connect: "ip"},
+			"", []string{"203.0.113.7"}},
 		{"ip only yields one target", vault.Profile{IP: "203.0.113.7"},
-			[]string{"203.0.113.7"}},
+			"", []string{"203.0.113.7"}},
 		{"domain only yields one target", vault.Profile{Host: "edge.example.com"},
-			[]string{"edge.example.com"}},
+			"", []string{"edge.example.com"}},
 		// Host and IP identical means there is only one address to try.
 		{"host equal to ip collapses to one", vault.Profile{Host: "203.0.113.7", IP: "203.0.113.7", ReverseProxy: true},
-			[]string{"203.0.113.7"}},
-		{"empty profile yields no targets", vault.Profile{}, nil},
+			"", []string{"203.0.113.7"}},
+		{"empty profile yields no targets", vault.Profile{}, "", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := dialTargets(c.p, "")
+			got := dialTargets(c.p, c.connect)
 			if len(got) != len(c.want) {
 				t.Fatalf("dialTargets() = %v, want %v", got, c.want)
 			}
@@ -66,7 +71,8 @@ func TestDialTargetsOrdering(t *testing.T) {
 }
 
 // The connect parameter (per-invocation) must beat the profile's stored
-// Connect, so `vpsctl --connect` on the command line always wins.
+// Connect, so `vpsctl --connect` on the command line always wins: the
+// param takes the reorder branch (both addresses, pinned first).
 func TestDialTargetsParameterBeatsProfile(t *testing.T) {
 	p := vault.Profile{Host: "edge.example.com", IP: "203.0.113.7", ReverseProxy: true, Connect: "ip"}
 	got := dialTargets(p, "domain")

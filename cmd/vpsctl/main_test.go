@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ func useTempVaultRoot(t *testing.T) string {
 func TestPurgeVaultConfirmed(t *testing.T) {
 	path := useTempVaultRoot(t)
 	var out bytes.Buffer
-	code, err := run([]string{"purge"}, strings.NewReader("y\n"), &out, io.Discard)
+	code, err := run(context.Background(), []string{"purge"}, strings.NewReader("y\n"), &out, io.Discard)
 	if err != nil {
 		t.Fatalf("purge: %v", err)
 	}
@@ -53,7 +54,7 @@ func TestPurgeVaultConfirmed(t *testing.T) {
 func TestPurgeVaultCancelled(t *testing.T) {
 	path := useTempVaultRoot(t)
 	var out bytes.Buffer
-	code, err := run([]string{"purge"}, strings.NewReader("n\n"), &out, io.Discard)
+	code, err := run(context.Background(), []string{"purge"}, strings.NewReader("n\n"), &out, io.Discard)
 	if err != nil {
 		t.Fatalf("purge: %v", err)
 	}
@@ -72,7 +73,7 @@ func TestPurgeVaultCancelled(t *testing.T) {
 func TestPurgeVaultAbsent(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	var out bytes.Buffer
-	code, err := run([]string{"purge"}, strings.NewReader(""), &out, io.Discard)
+	code, err := run(context.Background(), []string{"purge"}, strings.NewReader(""), &out, io.Discard)
 	if err != nil {
 		t.Fatalf("purge: %v", err)
 	}

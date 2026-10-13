@@ -109,11 +109,11 @@ func TestIsDefinitiveDomainIdentity(t *testing.T) {
 }
 
 func TestWithFailoverDomainIdentityWalksToWSN(t *testing.T) {
-	p := vault.Profile{Protocol: "tcp"}
+	pairs := dialPairs(vault.Profile{Host: "h.example.com"}, "", "", nil)
 	var notices int
-	proto, err := withFailover(context.Background(), p, "", func(string, error, string) {
+	proto, err := withFailover(context.Background(), vault.Profile{Host: "h.example.com"}, pairs, func(string, error, string) {
 		notices++
-	}, func(_ context.Context, proto string) error {
+	}, func(_ context.Context, _ vault.Profile, proto string) error {
 		if proto == "wsn" {
 			return nil
 		}

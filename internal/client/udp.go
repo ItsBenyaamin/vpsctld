@@ -90,6 +90,9 @@ type udpConn struct {
 }
 
 func newUDPConn(pc net.PacketConn, remote net.Addr, key, hash []byte) *udpConn {
+	// Clear the handshake read deadline — it would kill the read loop
+	// (and with it the session) moments after connect.
+	_ = pc.SetReadDeadline(time.Time{})
 	u := &udpConn{pc: pc, remote: remote, hash: hash}
 	sess, err := noiseconn.NewUDPSession(key, func(d []byte) error {
 		_, err := pc.WriteTo(d, remote)
@@ -126,12 +129,25 @@ func (u *udpConn) Close() error {
 // HandshakeHash feeds doChallenge's first-frame HMAC (spec §5.8).
 func (u *udpConn) HandshakeHash() []byte { return u.hash }
 
-// dialFor is the transport picker: udp goes to its dedicated branch, every
-// other protocol keeps the TLS dial. Task 15 widens this into the full
-// protocol union + failover order (tcp → ws → grpc → http → udp).
+// dialFor opens a stream connection with the pair failover walk (no http —
+// one-shot). Put/Get/RunOnce use it; DialProto pins a single transport.
 func dialFor(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
-	if p.Protocol == "udp" {
-		return DialUDP(ctx, p)
+	var conn io.ReadWriteCloser
+	_, err := withFailover(ctx, p, dialPairs(p, p.DialProto, "", notHTTP), nil,
+		func(ctx context.Context, p vault.Profile, proto string) error {
+			dial, ok := protoDials[proto]
+			if !ok {
+				return errUnsupported(proto)
+			}
+			c, err := dial(ctx, p)
+			if err != nil {
+				return err
+			}
+			conn = c
+			return nil
+		})
+	if err != nil {
+		return nil, err
 	}
-	return Dial(ctx, p)
+	return conn, nil
 }

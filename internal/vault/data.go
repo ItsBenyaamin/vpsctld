@@ -12,7 +12,6 @@ type Profile struct {
 	DialHostOverride string    `json:"dial_host,omitempty"`     // operator pin: dial this address, keep Host as cert identity
 	Port             int       `json:"port"`
 	UDPPort          int       `json:"udp_port"`
-	Protocol         string    `json:"protocol"` // starting preference only (§6.3)
 	ServerVerifyCA   []byte    `json:"server_verify_ca"`
 	DeviceKey        []byte    `json:"device_key"`
 	DeviceCert       []byte    `json:"device_cert"`
@@ -27,15 +26,30 @@ type Profile struct {
 	// It is deliberately not serialized: it is a per-command preference, not
 	// profile state, so it never reaches the vault file or a LAN sync.
 	Connect string `json:"-"`
+
+	// DialProto pins the transport for single-dial entries (RunOnce/Put/Get)
+	// to one protocol ("udp" etc). Session-only, like Connect — the
+	// retry/walk paths (retryRun/shellLoop) pin via their own arguments.
+	DialProto string `json:"-"`
 }
 
 // DialHost is the address to actually connect to: the explicit override when
-// set, else the domain (Host), else the public IP. TLS identity is unaffected
-// — that comes from IdentityHost, so the cert is verified against the domain
-// even when we dial the server by IP.
+// set, else the Connect pin ("ip"/"domain"), else the domain (Host), else the
+// public IP. TLS identity is unaffected — that comes from IdentityHost, so
+// the cert is verified against the domain even when we dial by IP.
 func (p Profile) DialHost() string {
 	if p.DialHostOverride != "" {
 		return p.DialHostOverride
+	}
+	switch p.Connect {
+	case "ip":
+		if p.IP != "" {
+			return p.IP
+		}
+	case "domain":
+		if p.Host != "" {
+			return p.Host
+		}
 	}
 	if p.Host != "" {
 		return p.Host
@@ -72,7 +86,6 @@ type SessionRec struct {
 type Settings struct {
 	DefaultProfile string    `json:"default_profile"`
 	DownloadDir    string    `json:"download_dir"`
-	Theme          string    `json:"theme"`
 	UpdatedAt      time.Time `json:"updated_at,omitempty"`
 }
 

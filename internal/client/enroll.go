@@ -62,6 +62,14 @@ func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []b
 	if isWireVerdict(err) {
 		return nil, err
 	}
+	// Plain ErrServerIdentity (terminal at the IP / single shared address)
+	// is the locked posture: an ip-pinned dial never continues past an
+	// identity failure — not even to wsn. Only the Domain flavour (proxy
+	// in front, per-address walk exhausted) and non-identity transport
+	// failures retry.
+	if errors.Is(err, ErrServerIdentity) && !errors.Is(err, ErrServerIdentityDomain) {
+		return nil, err
+	}
 	tlsErr := err
 	debugf("tls enroll failed (%v) — retrying over wsn", tlsErr)
 	cert, werr := enrollVia(ctx, e, connect, verifier, deviceName, csrPEM, noisePriv, true)

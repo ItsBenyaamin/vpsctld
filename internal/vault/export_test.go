@@ -11,8 +11,8 @@ func sampleData() Data {
 	return Data{
 		Profiles: []Profile{testProfile(), {
 			ID: "p2", Name: "db", Host: "db.example.com", Port: 8443, UDPPort: 8443,
-			Protocol: "udp", AuthorizedSerial: "77",
-			UpdatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+			AuthorizedSerial: "77",
+			UpdatedAt:        time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		}},
 		Sessions: []SessionRec{{
 			ID: "s1", ProfileID: "p1", Kind: "put", Name: "/etc/hosts",
@@ -20,7 +20,7 @@ func sampleData() Data {
 			Transcript: []byte("1024 bytes\n"), ExitCode: 0,
 			TransferLog: []string{"put /etc/hosts 1024B sha256=ab…"},
 		}},
-		Settings: Settings{DefaultProfile: "p1", DownloadDir: "/home/u/dl", Theme: "dark"},
+		Settings: Settings{DefaultProfile: "p1", DownloadDir: "/home/u/dl"},
 	}
 }
 

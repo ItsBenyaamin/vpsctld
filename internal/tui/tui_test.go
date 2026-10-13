@@ -83,7 +83,7 @@ func TestNavSettingsThenEscBackHome(t *testing.T) {
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
 	tm.Type("7")
-	waitFor(t, tm, "protocol:")
+	waitFor(t, tm, "download_dir:")
 	tm.Send(tea.KeyMsg{Type: tea.KeyEsc})
 	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
 	fm := tm.FinalModel(t, teatest.WithFinalTimeout(2*time.Second))
@@ -96,72 +96,33 @@ func TestNavSettingsThenEscBackHome(t *testing.T) {
 	}
 }
 
-func TestProtocolPreferencePersistsAcrossReopen(t *testing.T) {
+// download_dir is the one editable setting; enter saves it to the vault.
+func TestSettingsDownloadDirSaves(t *testing.T) {
 	path := newTestVault(t, func(d *vault.Data) {
 		d.Profiles = []vault.Profile{{
 			ID: "vps", Name: "vps", Host: "example.com", Port: 8443, UDPPort: 8443,
-			Protocol: "tcp",
 		}}
 		d.Settings.DefaultProfile = "vps"
+		d.Settings.DownloadDir = "/tmp/dl"
 	})
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
 	tm.Type("7")
-	waitFor(t, tm, "protocol: tcp")
-	tm.Send(tea.KeyMsg{Type: tea.KeyRight})
-	waitFor(t, tm, "protocol: ws")
+	waitFor(t, tm, "/tmp/dl")
+	// Overwrite the field and save.
+	for i := 0; i < len("/tmp/dl"); i++ {
+		tm.Send(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	tm.Type("/tmp/newdl")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitFor(t, tm, "settings saved")
 	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(2*time.Second))
 
 	tm2, _ := newTestModel(t, path)
 	boot(t, tm2)
-	// Differential rendering may not re-emit an unchanged status bar —
-	// assert the reloaded model state directly.
-	tm2.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
-	fm2 := tm2.FinalModel(t, teatest.WithFinalTimeout(2*time.Second))
-	m2 := fm2.(*Model)
-	if m2.protocol() != "ws" {
-		t.Fatalf("reloaded protocol = %q, want ws", m2.protocol())
-	}
-}
-
-// The connect pin cycles default → domain → ip → default in the live model.
-// It is session-only by design (vault.Profile marks Connect json:"-"), so this
-// asserts the in-memory cycle and that a reopen falls back to the default.
-func TestConnectPreferenceCyclesInSession(t *testing.T) {
-	path := newTestVault(t, func(d *vault.Data) {
-		d.Profiles = []vault.Profile{{
-			ID: "vps", Name: "vps", Host: "example.com", IP: "203.0.113.7", Port: 8443, UDPPort: 8443,
-			Protocol: "tcp",
-		}}
-		d.Settings.DefaultProfile = "vps"
-	})
-	tm, _ := newTestModel(t, path)
-	boot(t, tm)
-	tm.Type("7")
-	waitFor(t, tm, "connect:   (left/right")
-	tm.Send(tea.KeyMsg{Type: tea.KeyRight})
-	waitFor(t, tm, "connect: domain")
-	tm.Send(tea.KeyMsg{Type: tea.KeyRight})
-	waitFor(t, tm, "connect: ip")
-	// Wraps back to the default rather than sticking on ip.
-	tm.Send(tea.KeyMsg{Type: tea.KeyRight})
-	waitFor(t, tm, "connect:   (left/right")
-	tm.Send(tea.KeyMsg{Type: tea.KeyRight})
-	waitFor(t, tm, "connect: domain")
-
-	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
-	tm.WaitFinished(t, teatest.WithFinalTimeout(2*time.Second))
-
-	// Session-only: a fresh model must not have inherited the pin.
-	tm2, _ := newTestModel(t, path)
-	boot(t, tm2)
-	tm2.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
-	fm2 := tm2.FinalModel(t, teatest.WithFinalTimeout(2*time.Second))
-	m2 := fm2.(*Model)
-	if p, ok := m2.selectedProfile(); !ok || p.Connect != "" {
-		t.Fatalf("reloaded connect = %q, want empty (session-only)", p.Connect)
-	}
+	tm2.Type("7")
+	waitFor(t, tm2, "/tmp/newdl")
 }
 
 func TestSessionsListAndFilter(t *testing.T) {
@@ -202,8 +163,9 @@ func TestSyncServeCodeFormat(t *testing.T) {
 	tm.Type("5")
 	waitFor(t, tm, "serve this vault")
 	tm.Type("s")
-	// Trailing ANSI erase-line ([K) follows the code — match the line prefix.
-	re := regexp.MustCompile(`(?m)^[0-9a-f]{32}`)
+	// The code is a bare 32-hex token; the sidebar layout puts other text
+	// on the line's left, so no ^ anchor.
+	re := regexp.MustCompile(`[0-9a-f]{32}`)
 	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
 		return re.Match(b)
 	}, teatest.WithDuration(3*time.Second))

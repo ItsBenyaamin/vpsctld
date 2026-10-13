@@ -84,10 +84,8 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 	if err != nil {
 		return 0, false, err
 	}
-	// Try each dial address in turn (domain via reverse proxy, then the
-	// direct IP) — the same fallback the stream transports get from
-	// dialAddrs. The URL host is the dial address; TLS identity is the
-	// profile's IdentityHost via the shared client.
+	// The pair walk set p.Connect — pass "" so the field pin yields the
+	// pair's single address (the other address is a later walk group).
 	var last error
 	for _, addr := range dialTargets(p, "") {
 		u := url.URL{Scheme: "http", Host: net.JoinHostPort(addr, strconv.Itoa(p.Port)), Path: "/"}

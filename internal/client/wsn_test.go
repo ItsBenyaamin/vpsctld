@@ -1,6 +1,10 @@
 package client
 
-import "testing"
+import (
+	"testing"
+
+	"vpscontroller/internal/vault"
+)
 
 func TestCleartextPorts(t *testing.T) {
 	// Domain, advertised 443 → 443 then 80 fallback.
@@ -20,7 +24,7 @@ func TestCleartextPorts(t *testing.T) {
 
 func TestFailoverOrderIncludesWSN(t *testing.T) {
 	want := []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
-	got := failoverOrder("", "")
+	got := failoverOrder("")
 	if len(got) != len(want) {
 		t.Fatalf("failoverOrder = %v, want %v", got, want)
 	}
@@ -30,14 +34,25 @@ func TestFailoverOrderIncludesWSN(t *testing.T) {
 		}
 	}
 	// Shell drops only http — wsn must flow through.
-	shell := shellOrder(failoverOrder("", ""))
-	for _, p := range shell {
-		if p == "http" {
-			t.Fatalf("shellOrder leaked http: %v", shell)
+	shell := dialPairs(vault.Profile{Host: "h.example.com"}, "", "", notHTTP)
+	var protos []string
+	for _, pr := range shell {
+		if pr.Proto == "http" {
+			t.Fatalf("notHTTP leaked http: %v", shell)
 		}
-		if p == "wsn" {
-			return
+		protos = append(protos, pr.Proto)
+	}
+	// One address group × 5 stream protos (http filtered).
+	if len(protos) != 5 {
+		t.Fatalf("shell protos = %v, want 5 entries", protos)
+	}
+	hasWSN := false
+	for _, pr := range protos {
+		if pr == "wsn" {
+			hasWSN = true
 		}
 	}
-	t.Fatalf("shellOrder missing wsn: %v", shell)
+	if !hasWSN {
+		t.Fatalf("shell protos missing wsn: %v", protos)
+	}
 }

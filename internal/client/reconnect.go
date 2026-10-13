@@ -46,9 +46,29 @@ const (
 	idleWindow = 10 * time.Minute
 )
 
-// sleepFn is the retry/reconnect clock — tests inject a no-op instead of
-// real sleeping (plan T16: "clock injected").
-var sleepFn = time.Sleep
+// sleepFn is the retry/reconnect clock — ctx-aware; false means the wait
+// was cut short (context cancelled). Tests inject a no-op instead of real
+// sleeping (plan T16: "clock injected").
+var sleepFn = sleepCtx
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// backoffWait sleeps delay, aborting early on context cancellation (Ctrl+C
+// during backoff is SIGINT — the terminal is cooked between connections).
+// It deliberately does NOT drain the stdin pump: bytes typed mid-backoff
+// must survive for the next live session's consumer.
+func backoffWait(ctx context.Context, d time.Duration, _ <-chan []byte) bool {
+	return sleepFn(ctx, d)
+}
 
 // dialFn opens one stream connection for a protocol (spec §6.3 registry).
 type dialFn func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error)
@@ -121,7 +141,7 @@ func retryRun(ctx context.Context, p vault.Profile, verifier []byte, cmd string,
 	}
 	var code int
 	var anyAcked bool
-	fn := func(ctx context.Context, proto string) error {
+	fn := func(ctx context.Context, p vault.Profile, proto string) error {
 		rf, ok := protoFns[proto]
 		if !ok {
 			return errUnsupported(proto)
@@ -136,16 +156,20 @@ func retryRun(ctx context.Context, p vault.Profile, verifier []byte, cmd string,
 		return err
 	}
 	var last error
+	pairs := dialPairs(p, pinned, "", nil)
 	for attempt := 0; attempt < maxRunAttempts; attempt++ {
-		if attempt > 0 {
-			sleepFn(Backoff(attempt - 1))
+		if attempt > 0 && !sleepFn(ctx, Backoff(attempt-1)) {
+			return ExitCode(ctx.Err()), ctx.Err()
 		}
 		if onAttempt != nil {
 			onAttempt(attempt + 1)
 		}
-		_, err := withFailover(ctx, p, pinned, onNotice, fn)
+		_, err := withFailover(ctx, p, pairs, onNotice, fn)
 		if err == nil {
 			return code, nil
+		}
+		if errors.Is(err, context.Canceled) {
+			return ExitCode(err), err
 		}
 		if anyAcked {
 			// Ack seen somewhere in this attempt: never re-run (spec §6.3)
@@ -184,23 +208,16 @@ func isFatal(err error) bool {
 	return errors.Is(err, ErrServerIdentity) || errors.Is(err, ErrServerBusy)
 }
 
-// shellOrder is the failover order minus http — one-shot, no PTY.
-func shellOrder(order []string) []string {
-	out := order[:0:0]
-	for _, proto := range order {
-		if proto != "http" {
-			out = append(out, proto)
-		}
-	}
-	return out
-}
+// notHTTP is the shell/transfer protocol filter — http is one-shot, no PTY.
+func notHTTP(proto string) bool { return proto != "http" }
 
 // shellLoop runs the interactive shell with failover per connection and
 // reconnect across connections: Backoff between attempts, at most
 // maxShellAttempts, and only while a local keystroke landed within
-// idleWindow (spec §6.3). Identity/busy stop immediately.
+// idleWindow (spec §6.3). Identity/busy stop immediately; Ctrl+C or a
+// cancelled context aborts the reconnect loop.
 func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks ShellHooks) (int, error) {
-	order := shellOrder(failoverOrder(p.Protocol, hooks.Pinned))
+	pairs := dialPairs(p, hooks.Pinned, "", notHTTP)
 	// Keystroke clock: updated by the pumps; tests inject hooks.LastInput.
 	var lastLocal atomic.Int64
 	lastLocal.Store(time.Now().UnixNano())
@@ -213,7 +230,7 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 	// new pump never races the old one for os.Stdin bytes.
 	stdinCh := startStdinPump(onLocal)
 	for attempt := 0; ; attempt++ {
-		conn, err := openShell(ctx, p, verifier, order, hooks.Notice)
+		conn, err := openShell(ctx, p, verifier, pairs, hooks.Notice)
 		if err == nil {
 			if attempt > 0 && hooks.OnReconnect != nil {
 				hooks.OnReconnect(attempt)
@@ -231,6 +248,9 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 		if isFatal(err) {
 			return ExitCode(err), err
 		}
+		if errors.Is(err, context.Canceled) {
+			return ExitCode(err), err
+		}
 		if attempt+1 >= maxShellAttempts {
 			return 2, fmt.Errorf("cannot reach %s:%d (%w)", p.DialHost(), dialPort(p, p.DialHost()), err)
 		}
@@ -242,13 +262,15 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 			hooks.Notice(fmt.Sprintf("cannot reach %s:%d (%v); retrying in %s",
 				p.DialHost(), dialPort(p, p.DialHost()), err, delay))
 		}
-		sleepFn(delay)
+		if !backoffWait(ctx, delay, stdinCh) {
+			return ExitCode(context.Canceled), context.Canceled
+		}
 	}
 }
 
 // openShell dials + authenticates one new shell session through the
 // failover walk; on success the caller owns conn.
-func openShell(ctx context.Context, p vault.Profile, verifier []byte, order []string,
+func openShell(ctx context.Context, p vault.Profile, verifier []byte, pairs []dialPair,
 	onNotice func(msg string)) (io.ReadWriteCloser, error) {
 	notice := func(proto string, cause error, next string) {
 		if onNotice != nil {
@@ -256,7 +278,7 @@ func openShell(ctx context.Context, p vault.Profile, verifier []byte, order []st
 		}
 	}
 	var conn io.ReadWriteCloser
-	_, err := withFailoverOrder(ctx, order, notice, func(ctx context.Context, proto string) error {
+	_, err := withFailover(ctx, p, pairs, notice, func(ctx context.Context, p vault.Profile, proto string) error {
 		dial, ok := protoDials[proto]
 		if !ok {
 			return errUnsupported(proto)

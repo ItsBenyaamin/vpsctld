@@ -36,9 +36,11 @@ const detachByte = 0x1d
 // across protocols, reconnect with backoff (max 10 attempts, only while a
 // keystroke landed in the last 10 minutes), a fresh shell on every
 // reconnect. verifier is the pre-derived 32B passphrase key (no Argon2 per
-// connection); onReconnect fires after each successful reconnect.
-func Shell(ctx context.Context, p vault.Profile, verifier []byte, onReconnect func(attempt int)) (int, error) {
+// connection); pinned disables failover; onReconnect fires after each
+// successful reconnect.
+func Shell(ctx context.Context, p vault.Profile, verifier []byte, pinned string, onReconnect func(attempt int)) (int, error) {
 	return shellLoop(ctx, p, verifier, ShellHooks{
+		Pinned:      pinned,
 		OnReconnect: onReconnect,
 		Notice: func(msg string) {
 			fmt.Fprintln(os.Stderr, msg)

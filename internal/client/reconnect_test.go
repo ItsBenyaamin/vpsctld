@@ -59,7 +59,7 @@ func scriptHandshake(t *testing.T, srv net.Conn) string {
 func TestRetryRunPreAckRetriesSameOpID(t *testing.T) {
 	oldFns, oldSleep := protoFns, sleepFn
 	t.Cleanup(func() { protoFns, sleepFn = oldFns, oldSleep })
-	sleepFn = func(time.Duration) {}
+	sleepFn = func(context.Context, time.Duration) bool { return true }
 
 	var mu sync.Mutex
 	var ops []string
@@ -86,7 +86,7 @@ func TestRetryRunPreAckRetriesSameOpID(t *testing.T) {
 
 	var attempts []int
 	var out bytes.Buffer
-	p := vault.Profile{Protocol: "tcp"}
+	p := vault.Profile{Host: "h.example.com"}
 	code, err := retryRun(context.Background(), p, []byte("v"), "echo ok", &out, "tcp", nil,
 		func(n int) { attempts = append(attempts, n) })
 	if err != nil || code != 0 {
@@ -116,7 +116,7 @@ func TestRetryRunPreAckRetriesSameOpID(t *testing.T) {
 func TestRetryRunPostAckNeverRetries(t *testing.T) {
 	oldFns, oldSleep := protoFns, sleepFn
 	t.Cleanup(func() { protoFns, sleepFn = oldFns, oldSleep })
-	sleepFn = func(time.Duration) {}
+	sleepFn = func(context.Context, time.Duration) bool { return true }
 
 	var mu sync.Mutex
 	var dials int
@@ -136,7 +136,7 @@ func TestRetryRunPostAckNeverRetries(t *testing.T) {
 	}}
 
 	var attempts []int
-	p := vault.Profile{Protocol: "tcp"}
+	p := vault.Profile{Host: "h.example.com"}
 	code, err := retryRun(context.Background(), p, []byte("v"), "echo ok", io.Discard, "tcp", nil,
 		func(n int) { attempts = append(attempts, n) })
 	var ri *RunInterruptedError
@@ -166,7 +166,7 @@ func shellTestHooks(t *testing.T, dial dialFn) (dials *int) {
 	t.Helper()
 	oldDials, oldSleep := protoDials, sleepFn
 	t.Cleanup(func() { protoDials, sleepFn = oldDials, oldSleep })
-	sleepFn = func(time.Duration) {}
+	sleepFn = func(context.Context, time.Duration) bool { return true }
 	var d int
 	protoDials = map[string]dialFn{"tcp": func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 		d++
@@ -194,7 +194,7 @@ func TestShellLoopIdentityFatalNoRetry(t *testing.T) {
 		return nil, fmt.Errorf("%w: x509: certificate signed by unknown authority", ErrServerIdentity)
 	})
 	var onReconnects int
-	p := vault.Profile{Protocol: "tcp"}
+	p := vault.Profile{Host: "h.example.com"}
 	code, err := shellLoop(context.Background(), p, []byte("v"), ShellHooks{
 		LastInput:   time.Now,
 		OnReconnect: func(int) { onReconnects++ },
@@ -219,7 +219,7 @@ func TestShellLoopAttemptCap(t *testing.T) {
 		return nil, errors.New("connection refused")
 	})
 	var onReconnects int
-	p := vault.Profile{Protocol: "tcp"}
+	p := vault.Profile{Host: "h.example.com"}
 	code, err := shellLoop(context.Background(), p, []byte("v"), ShellHooks{
 		LastInput:   time.Now,
 		OnReconnect: func(int) { onReconnects++ },
@@ -246,7 +246,7 @@ func TestShellLoopIdleDetaches(t *testing.T) {
 		return nil, errors.New("connection refused")
 	})
 	var onReconnects int
-	p := vault.Profile{Protocol: "tcp"}
+	p := vault.Profile{Host: "h.example.com"}
 	code, err := shellLoop(context.Background(), p, []byte("v"), ShellHooks{
 		LastInput:   func() time.Time { return time.Now().Add(-11 * time.Minute) },
 		OnReconnect: func(int) { onReconnects++ },
@@ -273,9 +273,9 @@ func TestSleepHookWired(t *testing.T) {
 	oldSleep := sleepFn
 	t.Cleanup(func() { sleepFn = oldSleep })
 	var got []time.Duration
-	sleepFn = func(d time.Duration) { got = append(got, d) }
-	sleepFn(Backoff(0))
-	sleepFn(Backoff(5))
+	sleepFn = func(_ context.Context, d time.Duration) bool { got = append(got, d); return true }
+	sleepFn(context.Background(), Backoff(0))
+	sleepFn(context.Background(), Backoff(5))
 	if len(got) != 2 || got[0] != time.Second || got[1] != 30*time.Second {
 		t.Fatalf("slept %v, want [1s 30s]", got)
 	}

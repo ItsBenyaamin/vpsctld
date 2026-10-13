@@ -95,13 +95,13 @@ func TestMergeTable(t *testing.T) {
 	})
 
 	t.Run("settings later wins", func(t *testing.T) {
-		a := vault.Data{Settings: vault.Settings{Theme: "dark", UpdatedAt: now}}
-		b := vault.Data{Settings: vault.Settings{Theme: "light", UpdatedAt: now.Add(-time.Hour)}}
-		if got := Merge(a, b, now).Settings.Theme; got != "dark" {
+		a := vault.Data{Settings: vault.Settings{DownloadDir: "/a", UpdatedAt: now}}
+		b := vault.Data{Settings: vault.Settings{DownloadDir: "/b", UpdatedAt: now.Add(-time.Hour)}}
+		if got := Merge(a, b, now).Settings.DownloadDir; got != "/a" {
 			t.Fatalf("want a's newer settings, got %q", got)
 		}
 		b.Settings.UpdatedAt = now.Add(2 * time.Minute)
-		if got := Merge(a, b, now).Settings.Theme; got != "light" {
+		if got := Merge(a, b, now).Settings.DownloadDir; got != "/b" {
 			t.Fatalf("want b's newer settings, got %q", got)
 		}
 	})

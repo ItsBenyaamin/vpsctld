@@ -11,13 +11,13 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// (a) preferred ws is transport-dead: notices fire for each skipped
-// protocol, and the first live one down the order wins.
-func TestWithFailoverSkipsDeadPreferred(t *testing.T) {
-	p := vault.Profile{Protocol: "ws"}
+// (a) dead protocols in the walk are skipped with notices, and the first
+// live pair wins.
+func TestWithFailoverSkipsDeadProtocols(t *testing.T) {
+	pairs := []dialPair{{Addr: "h", Proto: "ws"}, {Addr: "h", Proto: "tcp"}, {Addr: "h", Proto: "grpc"}}
 	var notices []string
 	var used string
-	fn := func(_ context.Context, proto string) error {
+	fn := func(_ context.Context, _ vault.Profile, proto string) error {
 		switch proto {
 		case "ws":
 			return errors.New("i/o timeout")
@@ -34,7 +34,7 @@ func TestWithFailoverSkipsDeadPreferred(t *testing.T) {
 	notice := func(proto string, cause error, next string) {
 		notices = append(notices, NoticeMessage(proto, cause, next))
 	}
-	gotProto, err := withFailover(context.Background(), p, "", notice, fn)
+	gotProto, err := withFailover(context.Background(), vault.Profile{}, pairs, notice, fn)
 	if err != nil {
 		t.Fatalf("withFailover: %v", err)
 	}
@@ -55,10 +55,10 @@ func TestWithFailoverSkipsDeadPreferred(t *testing.T) {
 	}
 }
 
-// (b) order = preferred first, then the canonical list, deduped.
+// (b) failoverOrder: pinned → [X] only; else the canonical ladder.
 func TestFailoverOrder(t *testing.T) {
-	got := failoverOrder("grpc", "")
-	want := []string{"grpc", "tcp", "ws", "wsn", "http", "udp"}
+	got := failoverOrder("")
+	want := []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
 	if len(got) != len(want) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
@@ -67,38 +67,99 @@ func TestFailoverOrder(t *testing.T) {
 			t.Fatalf("order = %v, want %v", got, want)
 		}
 	}
-	if got := failoverOrder("ws", "http"); len(got) != 1 || got[0] != "http" {
+	if got := failoverOrder("http"); len(got) != 1 || got[0] != "http" {
 		t.Fatalf("pinned order = %v, want [http]", got)
 	}
 }
 
-// (c) a pinned protocol disables failover entirely — one call, ever.
-func TestWithFailoverPinnedSingleProtocol(t *testing.T) {
-	p := vault.Profile{Protocol: "tcp"}
-	var calls int
-	fn := func(context.Context, string) error {
-		calls++
-		return errors.New("i/o timeout")
+// (b2) dialPairs: every protocol on the preferred address, then every
+// protocol on the fallback; filter drops protocols everywhere.
+func TestDialPairs(t *testing.T) {
+	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1"}
+	got := dialPairs(p, "", "", nil)
+	if len(got) != 12 { // 2 addrs × 6 protos
+		t.Fatalf("len(pairs) = %d, want 12", len(got))
 	}
-	_, err := withFailover(context.Background(), p, "http", nil, fn)
-	if err == nil {
-		t.Fatal("want error, got nil")
+	if got[0].Addr != "10.0.0.1" || got[0].Proto != "tcp" { // no ReverseProxy → IP first
+		t.Fatalf("pairs[0] = %+v, want {10.0.0.1 tcp}", got[0])
+	}
+	if got[6].Addr != "h.example.com" {
+		t.Fatalf("pairs[6] = %+v, want domain group start", got[6])
+	}
+	shell := dialPairs(p, "", "", notHTTP)
+	for _, pr := range shell {
+		if pr.Proto == "http" {
+			t.Fatal("notHTTP filter leaked http")
+		}
+	}
+	if len(shell) != 10 {
+		t.Fatalf("shell pairs = %d, want 10", len(shell))
+	}
+	// Pinned protocol: one proto per address only.
+	pinned := dialPairs(p, "ws", "", nil)
+	if len(pinned) != 2 || pinned[0].Proto != "ws" || pinned[1].Proto != "ws" {
+		t.Fatalf("pinned pairs = %v, want [ws ws]", pinned)
+	}
+	// Address pin reorders the groups but keeps both (chosen × protos,
+	// then other × protos) — the other address is the next group.
+	one := dialPairs(p, "", "domain", nil)
+	if len(one) != 12 {
+		t.Fatalf("addr-pinned pairs = %d, want 12", len(one))
+	}
+	if one[0].Addr != "h.example.com" || one[6].Addr != "10.0.0.1" {
+		t.Fatalf("addr-pinned order = %+v…, want domain group first", one[0])
+	}
+}
+
+// (c) a single-pair walk disables failover entirely — one call, ever —
+// and surfaces the raw cause (not ErrUnreachable).
+func TestWithFailoverPinnedSingleProtocol(t *testing.T) {
+	pairs := []dialPair{{Addr: "h", Proto: "http"}}
+	var calls int
+	raw := errors.New("i/o timeout")
+	fn := func(context.Context, vault.Profile, string) error {
+		calls++
+		return raw
+	}
+	_, err := withFailover(context.Background(), vault.Profile{}, pairs, nil, fn)
+	if err != raw {
+		t.Fatalf("err = %v, want raw cause", err)
 	}
 	if calls != 1 {
 		t.Fatalf("calls = %d, want 1", calls)
 	}
 }
 
-// (d) identity errors are definitive: no further protocol is attempted.
+// (c2) each attempt pins Connect so the dialer uses only the pair's address.
+func TestWithFailoverPinsConnect(t *testing.T) {
+	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1"}
+	pairs := []dialPair{{Addr: "h.example.com", Proto: "tcp"}, {Addr: "10.0.0.1", Proto: "tcp"}}
+	var gotConnect []string
+	fn := func(_ context.Context, p2 vault.Profile, _ string) error {
+		gotConnect = append(gotConnect, p2.Connect)
+		if p2.Connect == "domain" {
+			return errors.New("dead")
+		}
+		return nil
+	}
+	if _, err := withFailover(context.Background(), p, pairs, nil, fn); err != nil {
+		t.Fatalf("withFailover: %v", err)
+	}
+	if len(gotConnect) != 2 || gotConnect[0] != "domain" || gotConnect[1] != "ip" {
+		t.Fatalf("Connect pins = %v, want [domain ip]", gotConnect)
+	}
+}
+
+// (d) identity errors are definitive: no further pair is attempted.
 func TestWithFailoverIdentityIsDefinitive(t *testing.T) {
-	p := vault.Profile{Protocol: "tcp"}
+	pairs := []dialPair{{Addr: "h", Proto: "tcp"}, {Addr: "h", Proto: "ws"}}
 	var calls int
 	idErr := errors.Join(ErrServerIdentity, errors.New("x509: certificate signed by unknown authority"))
-	fn := func(context.Context, string) error {
+	fn := func(context.Context, vault.Profile, string) error {
 		calls++
 		return idErr
 	}
-	_, err := withFailover(context.Background(), p, "", nil, fn)
+	_, err := withFailover(context.Background(), vault.Profile{}, pairs, nil, fn)
 	if !errors.Is(err, ErrServerIdentity) {
 		t.Fatalf("err = %v, want ErrServerIdentity", err)
 	}
@@ -111,15 +172,15 @@ func TestWithFailoverIdentityIsDefinitive(t *testing.T) {
 }
 
 // (e) busy is definitive with the exact stable string — the slot is
-// server-wide, so no other protocol can help.
+// server-wide, so no other pair can help.
 func TestWithFailoverBusyIsDefinitive(t *testing.T) {
-	p := vault.Profile{Protocol: "tcp"}
+	pairs := []dialPair{{Addr: "h", Proto: "tcp"}, {Addr: "h", Proto: "ws"}}
 	var calls int
-	fn := func(context.Context, string) error {
+	fn := func(context.Context, vault.Profile, string) error {
 		calls++
 		return ErrServerBusy
 	}
-	_, err := withFailover(context.Background(), p, "", nil, fn)
+	_, err := withFailover(context.Background(), vault.Profile{}, pairs, nil, fn)
 	if !errors.Is(err, ErrServerBusy) {
 		t.Fatalf("err = %v, want busy", err)
 	}
@@ -137,7 +198,7 @@ func TestWithFailoverBusyIsDefinitive(t *testing.T) {
 func TestRetryRunAllProtocolsDead(t *testing.T) {
 	oldFns, oldSleep := protoFns, sleepFn
 	t.Cleanup(func() { protoFns, sleepFn = oldFns, oldSleep })
-	sleepFn = func(time.Duration) {}
+	sleepFn = func(context.Context, time.Duration) bool { return true }
 
 	var calls int
 	protoFns = map[string]runFn{}
@@ -155,7 +216,7 @@ func TestRetryRunAllProtocolsDead(t *testing.T) {
 			return 0, false, errors.New(e.cause)
 		}
 	}
-	p := vault.Profile{Protocol: "tcp"}
+	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1"}
 	code, err := retryRun(context.Background(), p, []byte("v"), "echo x", io.Discard, "", nil, nil)
 	if !errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "udp dead") {
 		t.Fatalf("err = %v, want ErrUnreachable wrapping udp dead (last in order)", err)
@@ -163,8 +224,30 @@ func TestRetryRunAllProtocolsDead(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("code = %d, want 2", code)
 	}
-	if want := maxRunAttempts * 6; calls != want {
+	if want := maxRunAttempts * 12; calls != want { // 6 protos × 2 addrs
 		t.Fatalf("calls = %d, want %d", calls, want)
+	}
+}
+
+// (f2) context cancellation aborts retryRun immediately (Ctrl+C path).
+func TestRetryRunCancelled(t *testing.T) {
+	oldFns, oldSleep := protoFns, sleepFn
+	t.Cleanup(func() { protoFns, sleepFn = oldFns, oldSleep })
+	sleepFn = func(context.Context, time.Duration) bool { return true }
+
+	protoFns = map[string]runFn{}
+	protoFns["tcp"] = func(context.Context, vault.Profile, []byte, string, string, io.Writer) (int, bool, error) {
+		return 0, false, errors.New("dead")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := vault.Profile{Host: "h.example.com"}
+	code, err := retryRun(ctx, p, []byte("v"), "echo x", io.Discard, "", nil, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if code != 130 {
+		t.Fatalf("code = %d, want 130", code)
 	}
 }
 
@@ -185,6 +268,7 @@ func TestExitCode(t *testing.T) {
 		{ErrShellHTTP, 2},
 		{ErrUnsupportedProtocol, 2},
 		{&RunInterruptedError{}, 5},
+		{context.Canceled, 130},
 		{errors.New("boom"), 1},
 	} {
 		if got := ExitCode(tc.err); got != tc.code {

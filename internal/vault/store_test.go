@@ -20,7 +20,6 @@ func testProfile() Profile {
 		Host:             "example.com",
 		Port:             8443,
 		UDPPort:          8443,
-		Protocol:         "tcp",
 		ServerVerifyCA:   []byte{0x30, 0x82},
 		DeviceKey:        []byte{0x01, 0x02, 0x03},
 		DeviceCert:       []byte{0x30, 0x81},
@@ -242,7 +241,7 @@ func TestNonceCounterNeverReuses(t *testing.T) {
 	}
 	seen := map[string]bool{string(nonces()): true}
 	for i := 0; i < 3; i++ {
-		s.Data().Settings.Theme = string(rune('a' + i))
+		s.Data().Settings.DownloadDir = string(rune('a' + i))
 		if err := s.Save(); err != nil {
 			t.Fatalf("Save: %v", err)
 		}
