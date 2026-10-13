@@ -265,3 +265,106 @@ func TestWizardSkipsDialForSingleAddress(t *testing.T) {
 		t.Fatalf("after path: step=%d total=%d, want stepFingerprint/4", m.profiles.step, m.profiles.total)
 	}
 }
+
+// TestGoHomeKeepsSidebarCursor: esc from a page returns to Home but leaves
+// the sidebar cursor on the item you entered from (not reset to Home).
+func TestGoHomeKeepsSidebarCursor(t *testing.T) {
+	m := NewModel("unused.vps")
+	m.page = pageSettings
+	m.sidebarCursor = 7 // Settings
+	m.contentFocused = true
+	m.goHome()
+	if m.page != pageHome {
+		t.Fatalf("page = %v, want home", m.page)
+	}
+	if m.contentFocused {
+		t.Fatal("contentFocused should be false after goHome")
+	}
+	if m.sidebarCursor != 7 {
+		t.Fatalf("sidebarCursor = %d, want 7 (kept on Settings)", m.sidebarCursor)
+	}
+}
+
+// TestSelectStateMove: up/down clamp at the ends; chosen returns the option.
+func TestSelectStateMove(t *testing.T) {
+	s := newSelect("op", "a", "b", "c")
+	up := tea.KeyMsg{Type: tea.KeyUp}
+	down := tea.KeyMsg{Type: tea.KeyDown}
+	if !s.move(up) {
+		t.Fatal("up should be consumed")
+	}
+	if s.cursor != 0 {
+		t.Fatalf("cursor at top after up = %d, want 0", s.cursor)
+	}
+	s.move(down)
+	s.move(down)
+	if s.cursor != 2 || s.chosen() != "c" {
+		t.Fatalf("cursor = %d chosen = %q, want 2/c", s.cursor, s.chosen())
+	}
+	s.move(down)
+	if s.cursor != 2 {
+		t.Fatalf("cursor after down at bottom = %d, want 2", s.cursor)
+	}
+}
+
+// TestQuitConfirmTransition: activating Quit sets the confirm dialog; y
+// would quit, n cancels.
+func TestQuitConfirmTransition(t *testing.T) {
+	m := NewModel("unused.vps")
+	m.page = pageHome
+	m.sidebarCursor = 8 // Quit
+	m.contentFocused = false
+	nm, _ := m.activateNav(8)
+	m = nm.(*Model)
+	if !m.quitConfirm {
+		t.Fatal("activateNav(Quit) should set quitConfirm")
+	}
+	// n cancels
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	m = nm.(*Model)
+	if m.quitConfirm {
+		t.Fatal("n should clear quitConfirm")
+	}
+}
+
+// TestKeyToBytes: common keys map to PTY bytes.
+func TestKeyToBytes(t *testing.T) {
+	cases := []struct {
+		msg  tea.KeyMsg
+		want string
+	}{
+		{tea.KeyMsg{Type: tea.KeyEnter}, "\r"},
+		{tea.KeyMsg{Type: tea.KeyBackspace}, "\x7f"},
+		{tea.KeyMsg{Type: tea.KeyTab}, "\t"},
+		{tea.KeyMsg{Type: tea.KeyEsc}, "\x1b"},
+		{tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("hi")}, "hi"},
+		{tea.KeyMsg{Type: tea.KeyUp}, "\x1b[A"},
+	}
+	for _, c := range cases {
+		if got := string(keyToBytes(c.msg)); got != c.want {
+			t.Fatalf("keyToBytes(%v) = %q, want %q", c.msg.Type, got, c.want)
+		}
+	}
+}
+
+// TestNeedsAddrChoice: both addresses and different → true; single → false.
+func TestNeedsAddrChoice(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{ID: "p", Name: "p", Host: "h.example.com", IP: "203.0.113.7"}}
+		d.Settings.DefaultProfile = "p"
+	})
+	m := NewModel(path)
+	// store nil until boot — exercise the helper on a built model.
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	if !m.needsAddrChoice() {
+		t.Fatal("host+ip different should need addr choice")
+	}
+	m.store.Data().Profiles[0].IP = ""
+	if m.needsAddrChoice() {
+		t.Fatal("ip empty should skip addr choice")
+	}
+}

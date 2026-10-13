@@ -24,7 +24,7 @@ func (m *Model) settingsView() string {
 		out += dimStyle.Render("(no profile — enroll one first)") + "\n\n"
 	}
 	out += "download_dir: " + m.settings.input.View() + "\n"
-	out += "\n" + dimStyle.Render("enter save  esc back")
+	out += "\n" + hintJoin(hint("Enter", "save"), hint("Esc", "back"))
 	return out
 }
 

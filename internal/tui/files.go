@@ -12,18 +12,56 @@ import (
 	"vpscontroller/internal/client"
 )
 
-// filesState: put/get with progress messages (plan T20).
+// Files wizard steps: direction select, then linear path prompts.
+const (
+	filesDir        = iota // Upload / Download select
+	filesLocal             // upload: local source path
+	filesRemoteDest        // upload: remote destination
+	filesRemoteSrc         // download: remote source path
+	filesBusy              // transfer in progress
+)
+
+// filesState: linear Upload/Download flow — direction select, then path
+// prompts stacked under each other. No p/g mode toggles.
 type filesState struct {
+	step      int
+	dirSel    selectState
 	input     textinput.Model
-	getMode   bool
+	localPath string // upload source
+	remoteSrc string // download source (remote path)
+	remoteDst string // upload destination (remote path)
 	progDone  int64
 	progTotal int64
-	busy      bool
 }
 
 func (s *filesState) view() string {
-	out := titleStyle.Render("files") + "\n\n"
-	if s.busy {
+	switch s.step {
+	case filesDir:
+		return s.dirSel.view()
+	case filesLocal:
+		out := titleStyle.Render("files — upload") + "\n\n"
+		out += "  " + dimStyle.Render("direction: Upload") + "\n\n"
+		out += "Enter file or folder path on your device:\n"
+		out += "  " + s.input.View() + "\n"
+		out += "\n" + hintJoin(hint("Enter", "next"), hint("Esc", "back"))
+		return out
+	case filesRemoteDest:
+		out := titleStyle.Render("files — upload") + "\n\n"
+		out += "  " + dimStyle.Render("direction: Upload") + "\n"
+		out += "  " + dimStyle.Render("local: "+s.localPath) + "\n\n"
+		out += "Enter the destination on remote:\n"
+		out += "  " + s.input.View() + "\n"
+		out += "\n" + hintJoin(hint("Enter", "transfer"), hint("Esc", "back"))
+		return out
+	case filesRemoteSrc:
+		out := titleStyle.Render("files — download") + "\n\n"
+		out += "  " + dimStyle.Render("direction: Download") + "\n\n"
+		out += "Enter file or folder path on the remote:\n"
+		out += "  " + s.input.View() + "\n"
+		out += "\n" + hintJoin(hint("Enter", "transfer"), hint("Esc", "back"))
+		return out
+	default: // filesBusy
+		out := titleStyle.Render("files") + "\n\n"
 		if s.progTotal > 0 {
 			out += fmt.Sprintf("transfer %d/%d bytes\n", s.progDone, s.progTotal)
 		} else {
@@ -31,14 +69,14 @@ func (s *filesState) view() string {
 		}
 		return out
 	}
-	mode := "put (local → remote)"
-	if s.getMode {
-		mode = "get (remote → local)"
+}
+
+// beginFiles resets the wizard to the direction select.
+func (m *Model) beginFiles() {
+	m.files = filesState{
+		step:   filesDir,
+		dirSel: newSelect("direction", "Upload", "Download"),
 	}
-	out += mode + "\n"
-	out += "path: " + s.input.View() + "\n"
-	out += dimStyle.Render("enter submit  p put  g get  esc back")
-	return out
 }
 
 type transferProgressMsg struct{ done, total int64 }
@@ -51,7 +89,7 @@ func (m *Model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.files.progTotal = msg.total
 		return m, m.awaitMsg()
 	case transferDoneMsg:
-		m.files.busy = false
+		m.files.step = filesDir
 		if msg.err != nil {
 			m.notice = msg.err.Error()
 		} else {
@@ -59,61 +97,108 @@ func (m *Model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyMsg:
-		switch msg.Type {
-		case tea.KeyRunes:
-			if len(msg.Runes) == 1 {
-				switch msg.Runes[0] {
-				case 'p':
-					m.files.getMode = false
-					return m, nil
-				case 'g':
-					m.files.getMode = true
-					return m, nil
-				}
-			}
-			var cmd tea.Cmd
-			m.files.input, cmd = m.files.input.Update(msg)
-			return m, cmd
-		case tea.KeyEnter:
-			path := m.files.input.Value()
-			m.files.input.SetValue("")
-			if path == "" {
+		if m.files.step == filesBusy {
+			return m, nil
+		}
+		if m.files.step == filesDir {
+			if m.files.dirSel.move(msg) {
 				return m, nil
 			}
-			p, ok := m.selectedProfile()
-			if !ok {
-				m.notice = "no profile"
-				return m, nil
-			}
-			verifier := auth.KDF(m.pass, p.Salt)
-			m.files.busy = true
-			m.files.progDone, m.files.progTotal = 0, 0
-			ch := m.waiting
-			progress := client.Progress(func(done, total int64) {
-				select {
-				case ch <- transferProgressMsg{done, total}:
-				default:
-				}
-			})
-			getMode := m.files.getMode
-			dlDir := m.store.Data().Settings.DownloadDir
-			if dlDir == "" {
-				dlDir = "."
-			}
-			return m, tea.Batch(func() tea.Msg {
-				var err error
-				if getMode {
-					err = client.Get(context.Background(), p, verifier, path, filepath.Join(dlDir, filepath.Base(path)), progress)
+			if msg.Type == tea.KeyEnter {
+				if m.files.dirSel.chosen() == "Upload" {
+					m.files.step = filesLocal
+					m.files.input = newInput("local path", false)
 				} else {
-					err = client.Put(context.Background(), p, verifier, path, path, progress)
+					m.files.step = filesRemoteSrc
+					m.files.input = newInput("remote path", false)
 				}
-				ch <- transferDoneMsg{err: err}
-				return nil
-			}, m.awaitMsg())
+				return m, nil
+			}
+			if msg.Type == tea.KeyEsc {
+				m.goHome()
+				return m, nil
+			}
+			return m, nil
+		}
+		// Text-input steps.
+		switch msg.Type {
+		case tea.KeyEnter:
+			val := m.files.input.Value()
+			if val == "" {
+				return m, nil
+			}
+			switch m.files.step {
+			case filesLocal:
+				m.files.localPath = val
+				m.files.input.SetValue("")
+				m.files.step = filesRemoteDest
+				m.files.input = newInput("remote destination", false)
+				return m, nil
+			case filesRemoteDest:
+				m.files.remoteDst = val
+				return m.startTransfer(false)
+			case filesRemoteSrc:
+				m.files.remoteSrc = val
+				return m.startTransfer(true)
+			}
+			return m, nil
+		case tea.KeyEsc:
+			// One step back.
+			switch m.files.step {
+			case filesLocal:
+				m.files.step = filesDir
+			case filesRemoteDest:
+				m.files.step = filesLocal
+				m.files.input = newInput("local path", false)
+				m.files.input.SetValue(m.files.localPath)
+			case filesRemoteSrc:
+				m.files.step = filesDir
+			}
+			return m, nil
 		}
 		var cmd tea.Cmd
 		m.files.input, cmd = m.files.input.Update(msg)
 		return m, cmd
 	}
 	return m, nil
+}
+
+// startTransfer launches Put (upload) or Get (download) in a goroutine.
+func (m *Model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
+	p, ok := m.selectedProfile()
+	if !ok {
+		m.notice = "no profile"
+		return m, nil
+	}
+	verifier := auth.KDF(m.pass, p.Salt)
+	m.files.step = filesBusy
+	m.files.progDone, m.files.progTotal = 0, 0
+	ch := m.waiting
+	progress := client.Progress(func(done, total int64) {
+		select {
+		case ch <- transferProgressMsg{done, total}:
+		default:
+		}
+	})
+	dlDir := "."
+	if m.store != nil {
+		if d := m.store.Data().Settings.DownloadDir; d != "" {
+			dlDir = d
+		}
+	}
+	local, remote := m.files.localPath, m.files.remoteDst
+	if !upload {
+		remote = m.files.remoteSrc
+		local = filepath.Join(dlDir, filepath.Base(remote))
+	}
+	return m, tea.Batch(func() tea.Msg {
+		var err error
+		if upload {
+			err = client.Put(context.Background(), p, verifier, local, remote, progress)
+		} else {
+			err = client.Get(context.Background(), p, verifier, remote, local, progress)
+		}
+		ch <- transferDoneMsg{err: err}
+		return nil
+	}, m.awaitMsg())
 }

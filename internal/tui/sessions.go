@@ -49,7 +49,7 @@ func (s sessionsState) view(m *Model) string {
 		}
 		out += line + "\n"
 	}
-	out += "\n" + dimStyle.Render("/ filter  enter open  r rename  y delete  esc back")
+	out += "\n" + hintJoin(hint("/", "filter"), hint("Enter", "open"), hint("r", "rename"), hint("y", "delete"), hint("Esc", "back"))
 	return out
 }
 

@@ -28,6 +28,20 @@ func SetShellOutput(w io.Writer) func() {
 	return func() { shellOutput = prev }
 }
 
+// shellStdin overrides where keystrokes are read from (the TUI embeds the
+// shell in a content pane and feeds bubbletea KeyMsg through a pipe). nil
+// = os.Stdin. When set, runShellPumps also skips term.MakeRaw — the host
+// program already owns the terminal.
+var shellStdin io.Reader
+
+// SetShellStdin redirects the shell's stdin source and returns a function
+// that restores the previous reader.
+func SetShellStdin(r io.Reader) func() {
+	prev := shellStdin
+	shellStdin = r
+	return func() { shellStdin = prev }
+}
+
 // detachByte (Ctrl+]) closes the local end while the remote bash keeps
 // running — the detach primitive (spec §4.9).
 const detachByte = 0x1d
@@ -56,8 +70,12 @@ func startStdinPump(onLocal func()) <-chan []byte {
 	ch := make(chan []byte, 32)
 	go func() {
 		defer close(ch)
-		// captured once: tests may swap os.Stdin after we start.
-		stdin := os.Stdin
+		// captured once: tests may swap os.Stdin after we start. An
+		// injected reader (TUI embed) takes precedence.
+		stdin := io.Reader(os.Stdin)
+		if shellStdin != nil {
+			stdin = shellStdin
+		}
 		buf := make([]byte, 4096)
 		for {
 			n, err := stdin.Read(buf)
@@ -85,12 +103,14 @@ func startStdinPump(onLocal func()) <-chan []byte {
 // fires on every local keystroke — shellLoop's idle-detach clock (spec §6.3).
 func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan struct{}, onLocal func()) (int, error) {
 	fw := protocol.NewFrameWriter(rw)
-	// Raw mode only when stdin really is a TTY — piped stdin (e2e, tests)
-	// simply runs without it.
-	if fd := os.Stdin.Fd(); term.IsTerminal(int(fd)) {
-		old, err := term.MakeRaw(int(fd))
-		if err == nil {
-			defer func() { _ = term.Restore(int(fd), old) }()
+	// Raw mode only when stdin really is a TTY and we own the terminal —
+	// piped stdin (e2e, tests) and an injected reader (TUI embed) skip it.
+	if shellStdin == nil {
+		if fd := os.Stdin.Fd(); term.IsTerminal(int(fd)) {
+			old, err := term.MakeRaw(int(fd))
+			if err == nil {
+				defer func() { _ = term.Restore(int(fd), old) }()
+			}
 		}
 	}
 

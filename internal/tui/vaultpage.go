@@ -9,35 +9,65 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// vaultState: export/import the sealed vault blob (plan T20).
+// Vault wizard steps: operation select, then linear prompts stacked under
+// each other. Esc steps back one; Esc at step 0 exits to the sidebar.
+const (
+	vaultOp = iota // Export / Import select
+	vaultPath
+	vaultPass
+	vaultConfirm // export only
+)
+
+// vaultState: linear export/import flow — operation select, then path and
+// passphrase prompts. Completed steps stay visible above the live input.
 type vaultState struct {
-	step  int // 0 menu, 1 export path, 2 export pass, 3 export confirm, 4 import path, 5 import pass
+	step  int
+	opSel selectState
 	input textinput.Model
+	op    string // "export" / "import"
 	path  string
 	pass  string
 	err   string
 }
 
 func (s *vaultState) view() string {
+	if s.step == vaultOp {
+		return s.opSel.view()
+	}
 	out := titleStyle.Render("vault") + "\n\n"
-	switch s.step {
-	case 0:
-		out += "e — export sealed vault\ni — import vault (replaces current)\n"
-	case 1:
-		out += "export path: " + s.input.View() + "\n"
-	case 2:
-		out += "export passphrase: " + s.input.View() + "\n"
-	case 3:
-		out += "confirm export passphrase: " + s.input.View() + "\n"
-	case 4:
-		out += "import path: " + s.input.View() + "\n"
-	case 5:
-		out += "import passphrase: " + s.input.View() + "\n"
+	// Stacked completed steps under the operation choice.
+	out += "  " + dimStyle.Render("operation: "+s.op) + "\n"
+	if s.step > vaultPath {
+		out += "  " + dimStyle.Render("path: "+s.path) + "\n"
+	} else {
+		out += "\n"
+		out += "path:\n"
+		out += "  " + s.input.View() + "\n"
+	}
+	if s.step > vaultPass {
+		// Confirm step (export): show masked pass, live confirm input.
+		out += "  " + dimStyle.Render("passphrase: ••••••••") + "\n"
+		out += "\n"
+		out += "confirm passphrase:\n"
+		out += "  " + s.input.View() + "\n"
+	} else if s.step == vaultPass {
+		out += "\n"
+		out += "passphrase:\n"
+		out += "  " + s.input.View() + "\n"
 	}
 	if s.err != "" {
-		out += errStyle.Render(s.err) + "\n"
+		out += "\n" + errStyle.Render(s.err) + "\n"
 	}
+	out += "\n" + hintJoin(hint("Enter", "next"), hint("Esc", "back"))
 	return out
+}
+
+// beginVault resets the wizard to the operation select.
+func (m *Model) beginVault() {
+	m.vaultPage = vaultState{
+		step:  vaultOp,
+		opSel: newSelect("operation", "Export", "Import"),
+	}
 }
 
 type vaultIODoneMsg struct{ err error }
@@ -49,30 +79,43 @@ func (m *Model) updateVault(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.vaultPage.err = msg.err.Error()
 		} else {
 			m.notice = "vault io complete"
-			m.vaultPage.step = 0
-			m.vaultPage.path, m.vaultPage.pass = "", ""
+			m.beginVault()
 		}
 		return m, nil
 	case tea.KeyMsg:
+		if m.vaultPage.step == vaultOp {
+			if m.vaultPage.opSel.move(msg) {
+				return m, nil
+			}
+			if msg.Type == tea.KeyEnter {
+				m.vaultPage.op = m.vaultPage.opSel.chosen()
+				m.vaultPage.step = vaultPath
+				m.vaultPage.input = newInput("path", false)
+				return m, nil
+			}
+			if msg.Type == tea.KeyEsc {
+				m.goHome()
+				return m, nil
+			}
+			return m, nil
+		}
 		switch msg.Type {
 		case tea.KeyEnter:
 			return m.vaultEnter()
-		case tea.KeyRunes:
-			if m.vaultPage.step == 0 {
-				switch msg.Runes[0] {
-				case 'e':
-					m.vaultPage.step = 1
-					m.vaultPage.input = newInput("path", false)
-					return m, nil
-				case 'i':
-					m.vaultPage.step = 4
-					m.vaultPage.input = newInput("path", false)
-					return m, nil
-				}
+		case tea.KeyEsc:
+			// One step back; at path step, exit to sidebar.
+			switch m.vaultPage.step {
+			case vaultPath:
+				m.vaultPage.step = vaultOp
+			case vaultPass:
+				m.vaultPage.step = vaultPath
+				m.vaultPage.input = newInput("path", false)
+				m.vaultPage.input.SetValue(m.vaultPage.path)
+			case vaultConfirm:
+				m.vaultPage.step = vaultPass
+				m.vaultPage.input = newInput("passphrase", true)
 			}
-			var cmd tea.Cmd
-			m.vaultPage.input, cmd = m.vaultPage.input.Update(msg)
-			return m, cmd
+			return m, nil
 		}
 		var cmd tea.Cmd
 		m.vaultPage.input, cmd = m.vaultPage.input.Update(msg)
@@ -83,28 +126,48 @@ func (m *Model) updateVault(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *Model) vaultEnter() (tea.Model, tea.Cmd) {
 	val := m.vaultPage.input.Value()
-	m.vaultPage.input.SetValue("")
 	switch m.vaultPage.step {
-	case 1:
+	case vaultPath:
 		if val == "" {
 			return m, nil
 		}
 		m.vaultPage.path = val
-		m.vaultPage.step = 2
+		m.vaultPage.input.SetValue("")
+		m.vaultPage.step = vaultPass
 		m.vaultPage.input = newInput("passphrase", true)
-	case 2:
+	case vaultPass:
+		if val == "" {
+			return m, nil
+		}
 		m.vaultPage.pass = val
-		m.vaultPage.step = 3
-		m.vaultPage.input = newInput("confirm", true)
-	case 3:
+		m.vaultPage.input.SetValue("")
+		if m.vaultPage.op == "Export" {
+			m.vaultPage.step = vaultConfirm
+			m.vaultPage.input = newInput("confirm", true)
+			return m, nil
+		}
+		// Import: no confirm step — run it.
+		return m.runVaultIO()
+	case vaultConfirm:
 		if val != m.vaultPage.pass {
 			m.vaultPage.err = "passphrases do not match"
-			m.vaultPage.step = 2
+			m.vaultPage.step = vaultPass
 			m.vaultPage.input = newInput("passphrase", true)
 			return m, nil
 		}
 		m.vaultPage.err = ""
-		path, pass := m.vaultPage.path, m.vaultPage.pass
+		return m.runVaultIO()
+	}
+	return m, nil
+}
+
+func (m *Model) runVaultIO() (tea.Model, tea.Cmd) {
+	m.vaultPage.err = ""
+	path, pass, op := m.vaultPage.path, m.vaultPage.pass, m.vaultPage.op
+	if m.store == nil {
+		return m, nil
+	}
+	if op == "Export" {
 		data := *m.store.Data()
 		return m, func() tea.Msg {
 			blob, err := vault.Export(data, pass)
@@ -116,31 +179,20 @@ func (m *Model) vaultEnter() (tea.Model, tea.Cmd) {
 			}
 			return vaultIODoneMsg{nil}
 		}
-	case 4:
-		if val == "" {
-			return m, nil
-		}
-		m.vaultPage.path = val
-		m.vaultPage.step = 5
-		m.vaultPage.input = newInput("passphrase", true)
-	case 5:
-		m.vaultPage.err = ""
-		path, pass := m.vaultPage.path, val
-		return m, func() tea.Msg {
-			blob, err := os.ReadFile(path)
-			if err != nil {
-				return vaultIODoneMsg{err}
-			}
-			data, err := vault.Import(blob, pass)
-			if err != nil {
-				return vaultIODoneMsg{err}
-			}
-			*m.store.Data() = *data
-			if err := m.store.Save(); err != nil {
-				return vaultIODoneMsg{err}
-			}
-			return vaultIODoneMsg{nil}
-		}
 	}
-	return m, nil
+	return m, func() tea.Msg {
+		blob, err := os.ReadFile(path)
+		if err != nil {
+			return vaultIODoneMsg{err}
+		}
+		data, err := vault.Import(blob, pass)
+		if err != nil {
+			return vaultIODoneMsg{err}
+		}
+		*m.store.Data() = *data
+		if err := m.store.Save(); err != nil {
+			return vaultIODoneMsg{err}
+		}
+		return vaultIODoneMsg{nil}
+	}
 }

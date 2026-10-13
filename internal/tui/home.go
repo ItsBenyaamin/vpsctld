@@ -12,7 +12,9 @@ func (m *Model) homeView() string {
 	} else {
 		out += dimStyle.Render("(no profile)") + "\n\n"
 	}
-	out += dimStyle.Render("sidebar: up/down, enter, or 1-8  ·  left/right cycle profile")
+	out += dimStyle.Render("sidebar: ") + hintJoin(
+		hint("↑/↓", "move"), hint("Enter", "open"), hint("1-8", "jump"), hint("←/→", "cycle profile"),
+	)
 	return out
 }
 

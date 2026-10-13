@@ -37,8 +37,8 @@ type profilesState struct {
 func (s *profilesState) view() string {
 	out := titleStyle.Render("profiles") + "\n\n"
 	if !s.wizard {
-		out += dimStyle.Render("a — add profile (enrollment wizard)") + "\n"
-		out += dimStyle.Render("esc — back") + "\n"
+		out += "  " + hint("a", "add profile (enrollment wizard)") + "\n"
+		out += "  " + hint("Esc", "back") + "\n"
 		return out
 	}
 	out += "step " + fmt.Sprint(s.pos) + "/" + fmt.Sprint(s.total) + "\n"

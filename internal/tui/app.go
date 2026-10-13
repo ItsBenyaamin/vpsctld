@@ -60,6 +60,7 @@ type Model struct {
 	settings    settingsState
 	notice      string
 	confirmQuit bool
+	quitConfirm bool // Quit-menu confirmation dialog
 
 	width  int
 	height int
@@ -136,6 +137,12 @@ type noticeMsg string
 // runOutputMsg carries remote stdout bytes into the sessionview (test hook).
 type runOutputMsg struct{ data []byte }
 
+// shellOwnsKeys reports whether the embedded live shell has the terminal —
+// esc/tab then go to the remote program, not the global handlers.
+func (m *Model) shellOwnsKeys() bool {
+	return m.page == pageSessionView && m.view.mode == svShell && m.view.shellActive
+}
+
 func (m *Model) Init() tea.Cmd {
 	return tea.Batch(m.boot.input.Focus(), m.awaitMsg())
 }
@@ -158,6 +165,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyProfileAdded(msg.p)
 		return m, nil
 	case tea.KeyMsg:
+		// Quit-menu confirmation: y quits, n/Esc cancels.
+		if m.quitConfirm {
+			switch msg.Type {
+			case tea.KeyRunes:
+				if len(msg.Runes) == 1 && msg.Runes[0] == 'y' {
+					m.closeStore()
+					return m, tea.Quit
+				}
+				if len(msg.Runes) == 1 && msg.Runes[0] == 'n' {
+					m.quitConfirm = false
+					return m, nil
+				}
+			case tea.KeyEsc, tea.KeyEnter:
+				m.quitConfirm = false
+				return m, nil
+			}
+			return m, nil
+		}
 		// ctrl+c: quit (confirm inside a session, plan T20).
 		if msg.Type == tea.KeyCtrlC {
 			if m.page == pageSessionView {
@@ -173,7 +198,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		// esc: back to Home + sidebar focus (except Boot/Home = no-op).
-		if msg.Type == tea.KeyEsc {
+		// The live shell owns esc (sent to the remote program).
+		if msg.Type == tea.KeyEsc && !m.shellOwnsKeys() {
 			if m.confirmQuit {
 				m.confirmQuit = false
 				m.notice = ""
@@ -187,12 +213,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// tab: toggle focus sidebar ↔ content (not during a live session —
 		// the remote program may own tab).
-		if msg.Type == tea.KeyTab && m.page != pageBoot && m.page != pageSessionView {
+		if msg.Type == tea.KeyTab && m.page != pageBoot && !m.shellOwnsKeys() {
 			m.contentFocused = !m.contentFocused
 			return m, nil
 		}
-		// Sidebar keys when focused (not Boot, not sessionview — the live
-		// shell owns the terminal; run/replay keep content focus for input).
+		// Sidebar keys when focused (not Boot, not sessionview — the dial
+		// dialog and live shell keep content focus).
 		if !m.contentFocused && m.page != pageBoot && m.page != pageSessionView {
 			switch msg.Type {
 			case tea.KeyUp:
@@ -262,6 +288,9 @@ func (m *Model) View() string {
 	if m.page == pageBoot {
 		return m.boot.view(m.width, m.height)
 	}
+	if m.quitConfirm {
+		return m.layout(m.quitConfirmView())
+	}
 	var content string
 	switch m.page {
 	case pageHome:
@@ -283,6 +312,12 @@ func (m *Model) View() string {
 	default:
 		content = "unknown page"
 	}
+	return m.layout(content)
+}
+
+// layout joins the sidebar and content pane (or full-width for the live
+// shell) and appends the status bar.
+func (m *Model) layout(content string) string {
 	h := m.height - 1 // one row for the status bar
 	if h < 1 {
 		h = 1
@@ -292,27 +327,42 @@ func (m *Model) View() string {
 		w = 80
 	}
 	var body string
-	if m.page == pageSessionView && m.view.mode == svShell {
-		body = content // live PTY owns the window
+	if m.page == pageSessionView && m.view.mode == svShell && m.view.dialPhase == dialNone {
+		// Live shell or post-dial shell view: sidebar + full content, no
+		// extra padding so the transcript isn't clipped.
+		side := m.sidebar()
+		sideW := lipgloss.Width(side)
+		if sideW >= w {
+			sideW = w - 1
+		}
+		contentStyle := lipgloss.NewStyle().Width(w-sideW).Height(h).Padding(1, 1)
+		body = lipgloss.JoinHorizontal(lipgloss.Top, side, contentStyle.Render(content))
 	} else {
 		side := m.sidebar()
 		sideW := lipgloss.Width(side)
 		if sideW >= w {
 			sideW = w - 1
 		}
-		// Content pane: full height, padded; no border — sidebar's
-		// right-border is the only divider.
 		contentStyle := lipgloss.NewStyle().Width(w-sideW).Height(h).Padding(1, 2)
 		body = lipgloss.JoinHorizontal(lipgloss.Top, side, contentStyle.Render(content))
 	}
 	return lipgloss.NewStyle().Width(w).Height(h).Render(body) + "\n" + m.statusBar()
 }
 
-// goHome resets to the Home dashboard with the sidebar focused.
+func (m *Model) quitConfirmView() string {
+	out := titleStyle.Render("quit vpsctl?") + "\n\n"
+	out += "  " + selStyle.Render("> y  quit") + "\n"
+	out += "  n  cancel\n"
+	out += "\n" + hintJoin(hint("y", "quit"), hint("n/Esc", "cancel"))
+	return out
+}
+
+// goHome returns to the Home dashboard with the sidebar focused. The
+// sidebar cursor is intentionally NOT reset — esc keeps the item you
+// entered from selected.
 func (m *Model) goHome() {
 	m.page = pageHome
 	m.contentFocused = false
-	m.sidebarCursor = 0
 }
 
 // activateNav runs the action for navItems[idx]. Called from the sidebar
@@ -326,19 +376,15 @@ func (m *Model) activateNav(idx int) (tea.Model, tea.Cmd) {
 			m.notice = "no profile — enroll one first"
 			return m, nil
 		}
-		m.view = sessionViewState{mode: svShell, rec: newTranscriptRecorder()}
-		m.page = pageSessionView
-		m.contentFocused = true
-		return m, m.view.startShell(m)
+		return m, m.beginSessionView(svShell)
 	case "New Run":
 		if _, ok := m.selectedProfile(); !ok {
 			m.notice = "no profile — enroll one first"
 			return m, nil
 		}
-		m.view = sessionViewState{mode: svRun, rec: newTranscriptRecorder()}
-		m.page = pageSessionView
-		m.contentFocused = true
+		return m, m.beginSessionView(svRun)
 	case "Files":
+		m.beginFiles()
 		m.page = pageFiles
 		m.contentFocused = true
 	case "Sessions":
@@ -351,6 +397,7 @@ func (m *Model) activateNav(idx int) (tea.Model, tea.Cmd) {
 		m.page = pageSync
 		m.contentFocused = true
 	case "Vault":
+		m.beginVault()
 		m.page = pageVault
 		m.contentFocused = true
 	case "Settings":
@@ -364,8 +411,7 @@ func (m *Model) activateNav(idx int) (tea.Model, tea.Cmd) {
 		m.page = pageSettings
 		m.contentFocused = true
 	case "Quit":
-		m.closeStore()
-		return m, tea.Quit
+		m.quitConfirm = true
 	}
 	return m, nil
 }
@@ -386,7 +432,7 @@ func (m *Model) sidebar() string {
 			out += label + "\n"
 		}
 	}
-	out += "\n" + dimStyle.Render("tab focus  esc home")
+	out += "\n" + hintJoin(hint("Tab", "focus"), hint("Esc", "home"))
 	h := m.height - 1
 	if h < 4 {
 		h = 4
@@ -403,7 +449,7 @@ func (m *Model) statusBar() string {
 		name = p.Name
 	}
 	focus := "sidebar"
-	if m.contentFocused {
+	if m.contentFocused || m.shellOwnsKeys() {
 		focus = "content"
 	}
 	s := fmt.Sprintf("%s · %s · vault unlocked", name, focus)

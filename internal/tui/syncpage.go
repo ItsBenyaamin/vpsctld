@@ -56,11 +56,12 @@ func (s *syncState) view() string {
 			remain = 0
 		}
 		out += dimStyle.Render(fmt.Sprintf("expires in %02d:%02d", int(remain.Minutes()), int(remain.Seconds())%60)) + "\n"
-		out += dimStyle.Render("esc back (stops serving)")
+		out += "\n" + hintJoin(hint("Esc", "back (stops serving)"))
 		return out
 	}
 	out := titleStyle.Render("sync") + "\n\n"
-	out += "s — serve this vault\nj — join a remote vault\n"
+	out += "  " + hint("s", "serve this vault") + "\n"
+	out += "  " + hint("j", "join a remote vault") + "\n"
 	switch s.step {
 	case 1:
 		out += "remote addr (ip:port): " + s.input.View() + "\n"
