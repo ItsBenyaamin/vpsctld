@@ -34,9 +34,21 @@ func NewOSCFilter() func([]byte) []byte {
 // newPTYFilter returns the live-shell filter: OSC sequences are still
 // stripped (spec §4.14), but DEC private-mode CSI toggles pass through so
 // interactive full-screen programs keep working (M-2 residual risk, see the
-// oscFilter comment).
+// oscFilter comment). Used when the shell owns the raw terminal (standalone
+// `vpsctl shell`).
 func newPTYFilter() *oscFilter {
 	return &oscFilter{allowPrivateMode: true}
+}
+
+// newTUIFilter returns the filter for the TUI-embedded shell: OSC is
+// stripped, and every CSI sequence except SGR color (ESC [ … m) is
+// swallowed. The embedded pane is a plain-text view inside bubbletea's
+// alt-screen — cursor moves, alt-screen toggles, and DEC private modes
+// from the remote would directly reconfigure the operator's terminal and
+// corrupt the TUI. Cost: full-screen programs (vim/htop/tmux) don't render
+// correctly in the pane; use standalone `vpsctl shell` for those.
+func newTUIFilter() *oscFilter {
+	return &oscFilter{sgrOnly: true}
 }
 
 type oscFilter struct {
@@ -44,6 +56,12 @@ type oscFilter struct {
 	// allowPrivateMode passes ESC [ ? … h|l through untouched instead of
 	// swallowing them (live PTY only — stripping is the default).
 	allowPrivateMode bool
+	// sgrOnly (TUI-embedded shell): only ESC [ … m (SGR color) passes;
+	// every other CSI is swallowed whole.
+	sgrOnly bool
+	// csiBuf holds the parameter bytes of an in-progress CSI sequence so
+	// that an SGR can be re-emitted intact (sgrOnly mode).
+	csiBuf []byte
 }
 
 const (
@@ -53,11 +71,17 @@ const (
 	oscEscInBody // saw ESC inside OSC — possible ST terminator
 	csiGround    // saw ESC [ — deciding whether it is a private-mode toggle
 	csiPrivate   // inside ESC [ ? <digits>, awaiting the final byte
+	csiSGR       // sgrOnly: inside ESC [ <params>, awaiting final byte
 )
 
 func (f *oscFilter) filter(p []byte) []byte {
 	var out []byte
 	for _, b := range p {
+		// TUI embed: drop carriage returns — the pane renders line-based
+		// text and \r would overwrite the start of the current line.
+		if f.sgrOnly && b == '\r' {
+			continue
+		}
 		switch f.state {
 		case oscGround:
 			if b == 0x1b {
@@ -76,6 +100,12 @@ func (f *oscFilter) filter(p []byte) []byte {
 					// every byte that follows pass through untouched.
 					out = append(out, 0x1b, '[')
 					f.state = oscGround
+					continue
+				}
+				if f.sgrOnly {
+					// TUI embed: buffer params; emit only if final byte is m.
+					f.csiBuf = f.csiBuf[:0]
+					f.state = csiSGR
 					continue
 				}
 				f.state = csiGround
@@ -117,6 +147,23 @@ func (f *oscFilter) filter(p []byte) []byte {
 				f.state = oscEsc // aborted sequence — resync on the ESC
 			default:
 				f.state = oscGround // stray byte: sequence ends, byte dropped
+			}
+		case csiSGR:
+			// TUI embed: only ESC [ … m (SGR color) is emitted; every other
+			// CSI (cursor move, erase, alt-screen, private mode) is swallowed.
+			switch {
+			case b >= '0' && b <= '9', b == ';', b == '?', b == ' ', b == '"', b == '\'':
+				// parameter / intermediate bytes — buffer them
+				f.csiBuf = append(f.csiBuf, b)
+			case b == 'm':
+				out = append(out, 0x1b, '[')
+				out = append(out, f.csiBuf...)
+				out = append(out, 'm')
+				f.state = oscGround
+			case b == 0x1b:
+				f.state = oscEsc // aborted — resync
+			default:
+				f.state = oscGround // non-SGR final byte — swallowed
 			}
 		}
 	}

@@ -188,8 +188,11 @@ func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice = fmt.Sprintf("run finished (exit %d)", msg.code)
 		return m, nil
 	case shellDoneMsg:
+		if m.view.stdinW != nil {
+			_ = m.view.stdinW.Close()
+			m.view.stdinW = nil
+		}
 		m.view.shellActive = false
-		m.view.stdinW = nil
 		m.recordSession("shell")
 		m.notice = "shell closed"
 		m.goHome()
@@ -312,7 +315,10 @@ func (m *Model) beginSessionView(mode svMode) tea.Cmd {
 
 // endSessionView returns to Home with the sidebar focused on the origin item.
 func (m *Model) endSessionView() {
-	m.view.stdinW = nil
+	if m.view.stdinW != nil {
+		_ = m.view.stdinW.Close()
+		m.view.stdinW = nil
+	}
 	m.view.shellActive = false
 	m.goHome()
 }

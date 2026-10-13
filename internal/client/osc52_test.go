@@ -60,3 +60,55 @@ func TestOSCFilterPassthroughHonest(t *testing.T) {
 		t.Errorf("honest output mangled: %q → %q", in, got)
 	}
 }
+
+// TestTUIFilterStripsControlKeepsSGR: the TUI-embedded shell must strip
+// every CSI except SGR color so the remote can't corrupt bubbletea's
+// alt-screen. Cursor moves, alt-screen toggles, erase, and private modes
+// are all swallowed; colors pass through.
+func TestTUIFilterStripsControlKeepsSGR(t *testing.T) {
+	f := newTUIFilter().filter
+	cases := []struct {
+		in, want string
+	}{
+		// SGR color passes
+		{"\x1b[31mred\x1b[0m", "\x1b[31mred\x1b[0m"},
+		// cursor move stripped
+		{"before\x1b[2;5Hafter", "beforeafter"},
+		// cursor up/down stripped
+		{"a\x1b[Ab\x1b[Bc", "abc"},
+		// erase display stripped
+		{"a\x1b[2Jb", "ab"},
+		// alt-screen toggle stripped
+		{"a\x1b[?1049hb\x1b[?1049l", "ab"},
+		// bracketed paste stripped
+		{"a\x1b[?2004hb\x1b[?2004l", "ab"},
+		// OSC stripped
+		{"a\x1b]0;title\x07b", "ab"},
+		// plain text untouched
+		{"hello world\n", "hello world\n"},
+		// multi-param SGR passes
+		{"\x1b[1;32;40mgreen\x1b[0m", "\x1b[1;32;40mgreen\x1b[0m"},
+		// carriage returns stripped (line-based pane render)
+		{"line1\r\nline2\r\n", "line1\nline2\n"},
+	}
+	for _, tc := range cases {
+		got := string(f([]byte(tc.in)))
+		if got != tc.want {
+			t.Errorf("tuiFilter(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Split across chunks: cursor-move sequence cut mid-way.
+	f2 := newTUIFilter().filter
+	got := string(f2([]byte("A\x1b[2;"))) + string(f2([]byte("5HB")))
+	if got != "AB" {
+		t.Errorf("cursor-move split across chunks = %q, want %q", got, "AB")
+	}
+
+	// Split SGR across chunks still emits intact.
+	f3 := newTUIFilter().filter
+	got = string(f3([]byte("x\x1b[3"))) + string(f3([]byte("1my")))
+	if got != "x\x1b[31my" {
+		t.Errorf("SGR split across chunks = %q, want %q", got, "x\x1b[31my")
+	}
+}

@@ -53,12 +53,16 @@ const detachByte = 0x1d
 // connection); pinned disables failover; onReconnect fires after each
 // successful reconnect.
 func Shell(ctx context.Context, p vault.Profile, verifier []byte, pinned string, onReconnect func(attempt int)) (int, error) {
+	notice := func(msg string) { fmt.Fprintln(os.Stderr, msg) }
+	if shellStdin != nil {
+		// TUI embed: stderr writes would corrupt the alt-screen. Errors
+		// already reach the TUI via the waiting channel; notices are noise.
+		notice = func(string) {}
+	}
 	return shellLoop(ctx, p, verifier, ShellHooks{
 		Pinned:      pinned,
 		OnReconnect: onReconnect,
-		Notice: func(msg string) {
-			fmt.Fprintln(os.Stderr, msg)
-		},
+		Notice:      notice,
 	})
 }
 
@@ -149,7 +153,13 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 	// them. The residual risk (a hostile server reconfiguring terminal
 	// modes during an interactive session) is documented in osc52.go and
 	// audit.md M-2.
+	// Filter: TUI-embedded (injected stdin) strips all CSI except SGR color
+	// so the remote can't corrupt bubbletea's alt-screen; standalone passes
+	// DEC private modes through for full-screen programs.
 	filter := newPTYFilter()
+	if shellStdin != nil {
+		filter = newTUIFilter()
+	}
 	for {
 		typ, payload, err := protocol.ReadFrame(rw)
 		if err != nil {
