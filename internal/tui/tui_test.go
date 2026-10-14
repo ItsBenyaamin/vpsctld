@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -224,23 +225,62 @@ func TestTranscriptOSC52Filter(t *testing.T) {
 }
 
 // TestTranscriptStdinNeverRecorded is the direction test (plan T20, spec
-// §4.14): keystrokes typed into the run command input (the local→remote
-// direction) must never appear in the transcript writer, which only ever
-// receives bytes copied conn→local stdout.
+// §4.14): keystrokes typed into the REPL input (the local→remote
+// direction) must never appear in the entry transcript recorders, which
+// only ever receive bytes copied conn→local stdout — and the vault record
+// must not contain them either.
 func TestTranscriptStdinNeverRecorded(t *testing.T) {
-	m := NewModel("unused.vps")
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{ID: "p", Name: "p", Host: "h.example.com"}}
+		d.Settings.DefaultProfile = "p"
+	})
+	m := NewModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	m.sessEpoch++
+	m.view = sessionViewState{
+		mode: svRun, dialPhase: dialNone, connState: connConnected,
+		epoch: m.sessEpoch, input: newInput("", false),
+	}
 	m.page = pageSessionView
-	m.view.mode = svRun
-	m.view.rec = newTranscriptRecorder()
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	for _, r := range "supersecret" {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
-	m.Update(runOutputMsg{data: []byte("prompt: ")})
-	if bytes.Contains(m.view.transcript(), []byte("supersecret")) {
-		t.Fatal("stdin bytes reached the transcript writer")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // submit → entry with recorder
+	if len(m.view.entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(m.view.entries))
 	}
-	if !bytes.Contains(m.view.transcript(), []byte("prompt: ")) {
-		t.Fatal("stdout bytes missing from transcript")
+	m.Update(runOutputMsg{epoch: m.view.epoch, idx: 0, data: []byte("prompt: ")})
+	if bytes.Contains(m.view.entries[0].rec.Bytes(), []byte("supersecret")) {
+		t.Fatal("stdin bytes reached the entry recorder")
+	}
+	if !bytes.Contains(m.view.entries[0].rec.Bytes(), []byte("prompt: ")) {
+		t.Fatal("stdout bytes missing from the entry recorder")
+	}
+	// The REPL renders command blocks: top Esc hint, $ cmd, output below.
+	v := m.view.view(m)
+	for _, want := range []string{"Esc", "$ supersecret", "prompt: "} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("view missing %q:\n%s", want, v)
+		}
+	}
+	// Non-zero exit renders [exit N]; zero renders nothing extra.
+	m.Update(entryDoneMsg{epoch: m.view.epoch, idx: 0, code: 2})
+	if !strings.Contains(m.view.view(m), "[exit 2]") {
+		t.Fatal("failed command should show [exit 2]")
+	}
+	// The vault record is stdout-only too.
+	m.recordSession()
+	sessions := m.store.Data().Sessions
+	if len(sessions) != 1 {
+		t.Fatalf("sessions = %d, want 1", len(sessions))
+	}
+	if bytes.Contains(sessions[0].Transcript, []byte("supersecret")) {
+		t.Fatalf("recorded transcript = %q, want stdout only", sessions[0].Transcript)
 	}
 }
 
@@ -297,7 +337,7 @@ func TestWizardSkipsDialForSingleAddress(t *testing.T) {
 func TestGoHomeKeepsSidebarCursor(t *testing.T) {
 	m := NewModel("unused.vps")
 	m.page = pageSettings
-	m.sidebarCursor = 7 // Settings
+	m.sidebarCursor = 6 // Settings
 	m.contentFocused = true
 	m.goHome()
 	if m.page != pageHome {
@@ -306,8 +346,8 @@ func TestGoHomeKeepsSidebarCursor(t *testing.T) {
 	if m.contentFocused {
 		t.Fatal("contentFocused should be false after goHome")
 	}
-	if m.sidebarCursor != 7 {
-		t.Fatalf("sidebarCursor = %d, want 7 (kept on Settings)", m.sidebarCursor)
+	if m.sidebarCursor != 6 {
+		t.Fatalf("sidebarCursor = %d, want 6 (kept on Settings)", m.sidebarCursor)
 	}
 }
 
@@ -338,9 +378,9 @@ func TestSelectStateMove(t *testing.T) {
 func TestQuitConfirmTransition(t *testing.T) {
 	m := NewModel("unused.vps")
 	m.page = pageHome
-	m.sidebarCursor = 8 // Quit
+	m.sidebarCursor = 7 // Quit (no Home entry — digits stay 1–8)
 	m.contentFocused = false
-	nm, _ := m.activateNav(8)
+	nm, _ := m.activateNav(7)
 	m = nm.(*Model)
 	if !m.quitConfirm {
 		t.Fatal("activateNav(Quit) should set quitConfirm")
@@ -350,26 +390,6 @@ func TestQuitConfirmTransition(t *testing.T) {
 	m = nm.(*Model)
 	if m.quitConfirm {
 		t.Fatal("n should clear quitConfirm")
-	}
-}
-
-// TestKeyToBytes: common keys map to PTY bytes.
-func TestKeyToBytes(t *testing.T) {
-	cases := []struct {
-		msg  tea.KeyMsg
-		want string
-	}{
-		{tea.KeyMsg{Type: tea.KeyEnter}, "\r"},
-		{tea.KeyMsg{Type: tea.KeyBackspace}, "\x7f"},
-		{tea.KeyMsg{Type: tea.KeyTab}, "\t"},
-		{tea.KeyMsg{Type: tea.KeyEsc}, "\x1b"},
-		{tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("hi")}, "hi"},
-		{tea.KeyMsg{Type: tea.KeyUp}, "\x1b[A"},
-	}
-	for _, c := range cases {
-		if got := string(keyToBytes(c.msg)); got != c.want {
-			t.Fatalf("keyToBytes(%v) = %q, want %q", c.msg.Type, got, c.want)
-		}
 	}
 }
 
@@ -395,12 +415,12 @@ func TestNeedsAddrChoice(t *testing.T) {
 	}
 }
 
-// TestRunCmdAcceptsSpace: space is a distinct KeyType (not KeyRunes) and
-// must append to the run command input.
+// TestRunCmdAcceptsSpace: space arrives as a distinct KeyType (not
+// KeyRunes) and must land in the REPL textinput.
 func TestRunCmdAcceptsSpace(t *testing.T) {
 	m := NewModel("unused.vps")
 	m.page = pageSessionView
-	m.view = sessionViewState{mode: svRun, dialPhase: dialNone, rec: newTranscriptRecorder()}
+	m.view = sessionViewState{mode: svRun, dialPhase: dialNone, input: newInput("", false)}
 	for _, r := range "echo hi" {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
@@ -408,8 +428,75 @@ func TestRunCmdAcceptsSpace(t *testing.T) {
 	for _, r := range "there" {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
-	if m.view.cmdInput != "echo hi there" {
-		t.Fatalf("cmdInput = %q, want %q", m.view.cmdInput, "echo hi there")
+	if got := m.view.input.Value(); got != "echo hi there" {
+		t.Fatalf("input = %q, want %q", got, "echo hi there")
+	}
+}
+
+// TestDialAutoSkipsProtocol: the address dialog's "auto" option randomly
+// picks ip or domain and jumps straight to connecting — the protocol
+// dialog never appears and the pin stays "" (full failover).
+func TestDialAutoSkipsProtocol(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{ID: "p", Name: "p", Host: "h.example.com", IP: "203.0.113.7"}}
+		d.Settings.DefaultProfile = "p"
+	})
+	m := NewModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.beginSessionView(svShell)
+	if m.view.dialPhase != dialAddr {
+		t.Fatalf("dialPhase = %d, want dialAddr (both addresses)", m.view.dialPhase)
+	}
+	// Cursor starts on "auto" — Enter accepts it. startConnect's cmd is
+	// returned but not executed (no server), so no goroutine is started.
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.view.dialPhase != dialNone {
+		t.Fatalf("dialPhase = %d, want dialNone (auto skips protocol)", m.view.dialPhase)
+	}
+	if m.view.connect != "ip" && m.view.connect != "domain" {
+		t.Fatalf("connect = %q, want ip or domain", m.view.connect)
+	}
+	if m.view.pin != "" {
+		t.Fatalf("pin = %q, want empty (auto failover)", m.view.pin)
+	}
+	if m.view.connState != connConnecting {
+		t.Fatalf("connState = %d, want connConnecting", m.view.connState)
+	}
+	if !strings.Contains(m.view.view(m), "connecting") {
+		t.Fatal("view should show the connecting state")
+	}
+}
+
+// TestDisconnectModalOpensAndDismisses: ctrl+c inside a session opens the
+// disconnect confirm, a second ctrl+c dismisses it, Esc closes it too —
+// the app never quits from here.
+func TestDisconnectModalOpensAndDismisses(t *testing.T) {
+	m := NewModel("unused.vps")
+	m.page = pageSessionView
+	m.view = sessionViewState{mode: svShell, dialPhase: dialNone, input: newInput("", false)}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if !m.view.disconnectModal {
+		t.Fatal("first ctrl+c should open the disconnect modal")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if m.view.disconnectModal {
+		t.Fatal("second ctrl+c should dismiss the modal")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if !m.view.disconnectModal {
+		t.Fatal("modal should reopen")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.view.disconnectModal {
+		t.Fatal("esc should close the modal")
+	}
+	if m.page != pageSessionView {
+		t.Fatalf("page = %v, want to stay on the session view", m.page)
 	}
 }
 

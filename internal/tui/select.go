@@ -18,7 +18,9 @@ func newSelect(title string, options ...string) selectState {
 	return selectState{title: title, options: options}
 }
 
-func (s selectState) view() string {
+// inner renders the box content (title, options, hints); the caller wraps
+// it in m.dialog(...) to center it as a bordered modal.
+func (s selectState) inner() string {
 	out := titleStyle.Render(s.title) + "\n\n"
 	for i, opt := range s.options {
 		if i == s.cursor {
@@ -27,7 +29,7 @@ func (s selectState) view() string {
 			out += "  " + opt + "\n"
 		}
 	}
-	out += "\n" + hintJoin(hint("↑/↓", "move"), hint("Enter", "select"))
+	out += "\n" + hintJoin(hint("↑/↓", "move"), hint("Enter", "select"), hint("Esc", "back"))
 	return out
 }
 
@@ -57,55 +59,10 @@ func (s selectState) chosen() string {
 }
 
 // protoOptions is the per-invocation protocol menu: auto first, then the
-// transports. Shell excludes http (one-shot, no PTY).
-func protoOptions(forShell bool) []string {
-	if forShell {
-		return []string{"auto", "tcp", "ws", "grpc", "wsn", "udp"}
-	}
+// transports. One list for shell and run — the REPL runs commands through
+// client.Run (no PTY), so http works for both.
+func protoOptions() []string {
 	return []string{"auto", "tcp", "ws", "grpc", "wsn", "http", "udp"}
-}
-
-// keyToBytes maps a bubbletea KeyMsg to the bytes a PTY expects. Returns
-// nil for keys we handle elsewhere (or don't forward).
-func keyToBytes(msg tea.KeyMsg) []byte {
-	switch msg.Type {
-	case tea.KeyEnter:
-		return []byte{'\r'}
-	case tea.KeyBackspace:
-		return []byte{0x7f}
-	case tea.KeyTab:
-		return []byte{'\t'}
-	case tea.KeyEsc:
-		return []byte{0x1b}
-	case tea.KeySpace:
-		return []byte{' '}
-	case tea.KeyUp:
-		return []byte("\x1b[A")
-	case tea.KeyDown:
-		return []byte("\x1b[B")
-	case tea.KeyRight:
-		return []byte("\x1b[C")
-	case tea.KeyLeft:
-		return []byte("\x1b[D")
-	case tea.KeyRunes:
-		return []byte(string(msg.Runes))
-	case tea.KeyDelete:
-		return []byte("\x1b[3~")
-	case tea.KeyHome:
-		return []byte("\x1b[H")
-	case tea.KeyEnd:
-		return []byte("\x1b[F")
-	case tea.KeyPgUp:
-		return []byte("\x1b[5~")
-	case tea.KeyPgDown:
-		return []byte("\x1b[6~")
-	}
-	// Control bytes: KeyType for Ctrl+A..Z is the control byte itself
-	// (Ctrl+C = 3 is handled by the quit path before we get here).
-	if msg.Type >= tea.KeyCtrlA && msg.Type <= tea.KeyCtrlZ {
-		return []byte{byte(msg.Type)}
-	}
-	return nil
 }
 
 // hintJoin joins styled key hints with a double space.

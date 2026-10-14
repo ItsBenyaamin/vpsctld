@@ -48,10 +48,10 @@ func (s *syncState) stopServe() {
 	}
 }
 
-func (s *syncState) view() string {
+func (s *syncState) view(m *Model) string {
 	switch s.step {
 	case syncOp:
-		return s.opSel.view()
+		return m.dialog(s.opSel.inner())
 	case syncAddr:
 		out := titleStyle.Render("sync — join") + "\n\n"
 		out += "  " + dimStyle.Render("operation: Join") + "\n\n"
@@ -133,7 +133,7 @@ func (m *Model) updateSync(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sync.stopServe()
 		m.sync.step = syncOp
 		if msg.err != nil && !strings.Contains(msg.err.Error(), "use of closed") {
-			m.notice = msg.err.Error()
+			m.pageErr = msg.err.Error()
 		} else {
 			m.notice = "sync complete"
 		}
@@ -233,12 +233,12 @@ func (m *Model) syncBack() bool {
 func (m *Model) startServe() (tea.Model, tea.Cmd) {
 	code, err := client.GenCode()
 	if err != nil {
-		m.notice = err.Error()
+		m.pageErr = err.Error()
 		return m, nil
 	}
 	l, err := net.Listen("tcp", ":0")
 	if err != nil {
-		m.notice = err.Error()
+		m.pageErr = err.Error()
 		return m, nil
 	}
 	m.sync.step = syncServing

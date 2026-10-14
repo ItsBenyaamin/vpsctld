@@ -25,15 +25,14 @@ const (
 	pageSettings
 )
 
-// navItem is one sidebar entry — THE menu. digit is the sidebar-only shortcut
-// (0 = none; Home has none).
+// navItem is one sidebar entry — THE menu. digit is the sidebar-only
+// shortcut (0 = none). Home is not a menu item: it is the esc landing page.
 type navItem struct {
 	label string
 	digit rune
 }
 
 var navItems = []navItem{
-	{"Home", 0},
 	{"New Shell", '1'},
 	{"New Run", '2'},
 	{"Files", '3'},
@@ -59,9 +58,9 @@ type Model struct {
 	sync        syncState
 	vaultPage   vaultState
 	settings    settingsState
-	notice      string
-	confirmQuit bool
-	quitConfirm bool // Quit-menu confirmation dialog
+	notice      string // info only ("settings saved", …)
+	pageErr     string // error rendered inline in the content pane
+	quitConfirm bool   // Quit-menu confirmation dialog
 
 	width  int
 	height int
@@ -69,6 +68,7 @@ type Model struct {
 	sidebarCursor  int  // navItems index the sidebar cursor sits on
 	contentFocused bool // true = keys go to the page, false = sidebar
 	lastEsc        time.Time
+	sessEpoch      int // session generation counter (stale-async guard)
 
 	// waiting funnels async results back into the tea loop; awaitMsg re-arms
 	// itself until a terminal msg (done/err) arrives.
@@ -130,20 +130,7 @@ func (m *Model) awaitMsg() tea.Cmd {
 	return func() tea.Msg { return <-m.waiting }
 }
 
-type doneMsg struct{}
-
 type errMsg struct{ err error }
-
-type noticeMsg string
-
-// runOutputMsg carries remote stdout bytes into the sessionview (test hook).
-type runOutputMsg struct{ data []byte }
-
-// shellOwnsKeys reports whether the embedded live shell has the terminal —
-// esc/tab then go to the remote program, not the global handlers.
-func (m *Model) shellOwnsKeys() bool {
-	return m.page == pageSessionView && m.view.mode == svShell && m.view.shellActive
-}
 
 // pageBack runs the page's one-step-back action (close filter, previous
 // wizard step, stop serving…). Returns false when the page has nothing to
@@ -177,14 +164,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
-	case noticeMsg:
-		m.notice = string(msg)
-		return m, nil
 	case errMsg:
-		m.notice = msg.err.Error()
-		return m, nil
-	case doneMsg:
-		m.notice = "done"
+		// Errors render inline in the content pane, never the status bar.
+		m.pageErr = msg.err.Error()
 		return m, nil
 	case profileAddedMsg:
 		m.applyProfileAdded(msg.p)
@@ -208,31 +190,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		// ctrl+c: confirm inside a session (incl. live shell), else quit.
+		// ctrl+c: inside a session open the disconnect confirm (second
+		// ctrl+c dismisses it), else quit the app.
 		if msg.Type == tea.KeyCtrlC {
 			if m.page == pageSessionView {
-				if !m.confirmQuit {
-					m.confirmQuit = true
-					m.notice = "quit? press ctrl+c again to confirm, esc to cancel"
+				if m.view.disconnectModal {
+					m.view.disconnectModal = false
 					return m, nil
 				}
-				// Second ctrl+c: confirmed — close the shell and quit.
-				m.confirmQuit = false
-				m.endSessionView()
-				m.closeStore()
-				return m, tea.Quit
+				m.view.disconnectModal = true
+				m.view.disconnectSel = newSelect("disconnect?", "Cancel", "Disconnect")
+				return m, nil
 			}
 			m.closeStore()
 			return m, tea.Quit
 		}
-		// esc: step back one; two quick escs exit the page. The live
-		// shell owns esc (sent to the remote program).
-		if msg.Type == tea.KeyEsc && !m.shellOwnsKeys() {
-			if m.confirmQuit {
-				m.confirmQuit = false
-				m.notice = ""
-				return m, nil
-			}
+		// esc: step back one; two quick escs exit the page.
+		if msg.Type == tea.KeyEsc {
 			if m.page == pageBoot || m.page == pageHome {
 				return m, nil
 			}
@@ -251,9 +225,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.goHome()
 			return m, nil
 		}
-		// tab: toggle focus sidebar ↔ content (not during a live session —
-		// the remote program may own tab).
-		if msg.Type == tea.KeyTab && m.page != pageBoot && !m.shellOwnsKeys() {
+		// tab: toggle focus sidebar ↔ content — never on Boot or the
+		// session REPL (it would abandon the session to the sidebar).
+		if msg.Type == tea.KeyTab && m.page != pageBoot && m.page != pageSessionView {
 			m.contentFocused = !m.contentFocused
 			return m, nil
 		}
@@ -274,14 +248,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tea.KeyEnter:
 				return m.activateNav(m.sidebarCursor)
 			case tea.KeyLeft:
-				if m.sidebarCursor == 0 {
-					m.cycleProfile(-1)
-				}
+				m.cycleProfile(-1)
 				return m, nil
 			case tea.KeyRight:
-				if m.sidebarCursor == 0 {
-					m.cycleProfile(1)
-				}
+				m.cycleProfile(1)
 				return m, nil
 			}
 			// Digit shortcuts 1–8 (sidebar-only; content inputs keep digits).
@@ -340,17 +310,21 @@ func (m *Model) View() string {
 	case pageSessions:
 		content = m.sessions.view(m)
 	case pageSessionView:
-		content = m.view.view()
+		content = m.view.view(m)
 	case pageFiles:
-		content = m.files.view()
+		content = m.files.view(m)
 	case pageSync:
-		content = m.sync.view()
+		content = m.sync.view(m)
 	case pageVault:
-		content = m.vaultPage.view()
+		content = m.vaultPage.view(m)
 	case pageSettings:
 		content = m.settingsView()
 	default:
 		content = "unknown page"
+	}
+	// Inline error (never the status bar).
+	if m.pageErr != "" {
+		content += "\n\n" + errStyle.Render(m.pageErr)
 	}
 	return m.layout(content)
 }
@@ -377,7 +351,7 @@ func (m *Model) layout(content string) string {
 	return lipgloss.NewStyle().Width(w).Height(h).Render(body) + "\n" + m.statusBar()
 }
 
-// splitTail returns the last maxLines lines of text (for the PTY pane).
+// splitTail returns the last maxLines lines of text (REPL pane fitting).
 func splitTail(text string, maxLines int) string {
 	if maxLines <= 0 {
 		return text
@@ -403,23 +377,23 @@ func (m *Model) quitConfirmView() string {
 func (m *Model) goHome() {
 	m.page = pageHome
 	m.contentFocused = false
+	m.pageErr = ""
 }
 
 // activateNav runs the action for navItems[idx]. Called from the sidebar
 // (Enter or digit shortcut).
 func (m *Model) activateNav(idx int) (tea.Model, tea.Cmd) {
+	m.pageErr = ""
 	switch navItems[idx].label {
-	case "Home":
-		m.goHome()
 	case "New Shell":
 		if _, ok := m.selectedProfile(); !ok {
-			m.notice = "no profile — enroll one first"
+			m.pageErr = "no profile — enroll one first"
 			return m, nil
 		}
 		return m, m.beginSessionView(svShell)
 	case "New Run":
 		if _, ok := m.selectedProfile(); !ok {
-			m.notice = "no profile — enroll one first"
+			m.pageErr = "no profile — enroll one first"
 			return m, nil
 		}
 		return m, m.beginSessionView(svRun)
@@ -490,7 +464,7 @@ func (m *Model) statusBar() string {
 		name = p.Name
 	}
 	focus := "sidebar"
-	if m.contentFocused || m.shellOwnsKeys() {
+	if m.contentFocused {
 		focus = "content"
 	}
 	s := fmt.Sprintf("%s · %s · vault unlocked", name, focus)
@@ -519,11 +493,12 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// shellSize returns the content-pane dimensions for the remote PTY. The
-// sidebar takes 41 columns (40 + border); status bar takes 1 row.
-func (m *Model) shellSize() (cols, rows int) {
-	cols = m.width - 41
-	rows = m.height - 3 // status bar + top/bottom padding
+// paneSize returns the content pane's inner dimensions: sidebar (40+1),
+// content padding (2+2) and the status bar (1) subtracted. Used to fit
+// REPL output and to center dialogs.
+func (m *Model) paneSize() (cols, rows int) {
+	cols = m.width - 41 - 4
+	rows = m.height - 3
 	if cols < 20 {
 		cols = 20
 	}
@@ -531,6 +506,13 @@ func (m *Model) shellSize() (cols, rows int) {
 		rows = 5
 	}
 	return cols, rows
+}
+
+// dialog centers content in a bordered box in the middle of the content
+// pane (select dialogs, disconnect confirm).
+func (m *Model) dialog(content string) string {
+	cols, rows := m.paneSize()
+	return lipgloss.Place(cols, rows, lipgloss.Center, lipgloss.Center, modalStyle.Render(content))
 }
 
 // nowUTC is a tiny seam for timestamped records.

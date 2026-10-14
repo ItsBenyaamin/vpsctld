@@ -106,13 +106,16 @@ func (m *Model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.KeyEnter:
 		if m.sessions.cursor < len(recs) {
+			m.sessEpoch++
 			m.view = sessionViewState{
 				mode:   svReplay,
-				rec:    newTranscriptRecorder(),
+				epoch:  m.sessEpoch,
 				replay: recs[m.sessions.cursor].Transcript,
 				name:   recs[m.sessions.cursor].Name,
 			}
 			m.page = pageSessionView
+			m.contentFocused = true
+			m.pageErr = ""
 		}
 	}
 	return m, nil

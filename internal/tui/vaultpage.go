@@ -30,9 +30,9 @@ type vaultState struct {
 	err   string
 }
 
-func (s *vaultState) view() string {
+func (s *vaultState) view(m *Model) string {
 	if s.step == vaultOp {
-		return s.opSel.view()
+		return m.dialog(s.opSel.inner())
 	}
 	out := titleStyle.Render("vault") + "\n\n"
 	// Stacked completed steps under the operation choice.

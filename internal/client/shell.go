@@ -14,47 +14,6 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// shellOutput is where remote stdout lands — a var so tests (and the TUI
-// recording layer) can capture the stream. Stdout only, always OSC52-filtered
-// (M6): remote output can never touch our clipboard.
-var shellOutput io.Writer = os.Stdout
-
-// SetShellOutput redirects remote stdout (after OSC 52 filtering) to w and
-// returns a function that restores the previous writer. The TUI recording
-// layer uses this to tee the live shell into the vault transcript.
-func SetShellOutput(w io.Writer) func() {
-	prev := shellOutput
-	shellOutput = w
-	return func() { shellOutput = prev }
-}
-
-// shellStdin overrides where keystrokes are read from (the TUI embeds the
-// shell in a content pane and feeds bubbletea KeyMsg through a pipe). nil
-// = os.Stdin. When set, runShellPumps also skips term.MakeRaw — the host
-// program already owns the terminal.
-var shellStdin io.Reader
-
-// SetShellStdin redirects the shell's stdin source and returns a function
-// that restores the previous reader.
-func SetShellStdin(r io.Reader) func() {
-	prev := shellStdin
-	shellStdin = r
-	return func() { shellStdin = prev }
-}
-
-// shellSize overrides the PTY dimensions sent in Hello. 0x0 = use the
-// real terminal size (standalone mode).
-var shellCols, shellRows int
-
-// SetShellSize pins the PTY size for the next shell session (TUI embed —
-// the content pane dimensions, not the full terminal). Returns a function
-// that restores auto-sizing.
-func SetShellSize(cols, rows int) func() {
-	prevC, prevR := shellCols, shellRows
-	shellCols, shellRows = cols, rows
-	return func() { shellCols, shellRows = prevC, prevR }
-}
-
 // detachByte (Ctrl+]) closes the local end while the remote bash keeps
 // running — the detach primitive (spec §4.9).
 const detachByte = 0x1d
@@ -67,11 +26,6 @@ const detachByte = 0x1d
 // successful reconnect.
 func Shell(ctx context.Context, p vault.Profile, verifier []byte, pinned string, onReconnect func(attempt int)) (int, error) {
 	notice := func(msg string) { fmt.Fprintln(os.Stderr, msg) }
-	if shellStdin != nil {
-		// TUI embed: stderr writes would corrupt the alt-screen. Errors
-		// already reach the TUI via the waiting channel; notices are noise.
-		notice = func(string) {}
-	}
 	return shellLoop(ctx, p, verifier, ShellHooks{
 		Pinned:      pinned,
 		OnReconnect: onReconnect,
@@ -87,12 +41,8 @@ func startStdinPump(onLocal func()) <-chan []byte {
 	ch := make(chan []byte, 32)
 	go func() {
 		defer close(ch)
-		// captured once: tests may swap os.Stdin after we start. An
-		// injected reader (TUI embed) takes precedence.
+		// captured once: tests may swap os.Stdin after we start.
 		stdin := io.Reader(os.Stdin)
-		if shellStdin != nil {
-			stdin = shellStdin
-		}
 		buf := make([]byte, 4096)
 		for {
 			n, err := stdin.Read(buf)
@@ -120,14 +70,12 @@ func startStdinPump(onLocal func()) <-chan []byte {
 // fires on every local keystroke — shellLoop's idle-detach clock (spec §6.3).
 func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan struct{}, onLocal func()) (int, error) {
 	fw := protocol.NewFrameWriter(rw)
-	// Raw mode only when stdin really is a TTY and we own the terminal —
-	// piped stdin (e2e, tests) and an injected reader (TUI embed) skip it.
-	if shellStdin == nil {
-		if fd := os.Stdin.Fd(); term.IsTerminal(int(fd)) {
-			old, err := term.MakeRaw(int(fd))
-			if err == nil {
-				defer func() { _ = term.Restore(int(fd), old) }()
-			}
+	// Raw mode only when stdin really is a TTY — piped stdin (e2e, tests)
+	// skips it.
+	if fd := os.Stdin.Fd(); term.IsTerminal(int(fd)) {
+		old, err := term.MakeRaw(int(fd))
+		if err == nil {
+			defer func() { _ = term.Restore(int(fd), old) }()
 		}
 	}
 
@@ -166,13 +114,7 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 	// them. The residual risk (a hostile server reconfiguring terminal
 	// modes during an interactive session) is documented in osc52.go and
 	// audit.md M-2.
-	// Filter: TUI-embedded (injected stdin) strips all CSI except SGR color
-	// so the remote can't corrupt bubbletea's alt-screen; standalone passes
-	// DEC private modes through for full-screen programs.
 	filter := newPTYFilter()
-	if shellStdin != nil {
-		filter = newTUIFilter()
-	}
 	for {
 		typ, payload, err := protocol.ReadFrame(rw)
 		if err != nil {
@@ -180,7 +122,7 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 		}
 		switch typ {
 		case protocol.TypeStdout:
-			if _, err := shellOutput.Write(filter.filter(payload)); err != nil {
+			if _, err := os.Stdout.Write(filter.filter(payload)); err != nil {
 				return 0, err
 			}
 		case protocol.TypeExit:

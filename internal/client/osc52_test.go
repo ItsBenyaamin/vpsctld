@@ -66,7 +66,7 @@ func TestOSCFilterPassthroughHonest(t *testing.T) {
 // alt-screen. Cursor moves, alt-screen toggles, erase, and private modes
 // are all swallowed; colors pass through.
 func TestTUIFilterStripsControlKeepsSGR(t *testing.T) {
-	f := newTUIFilter().filter
+	f := NewTUIFilter()
 	cases := []struct {
 		in, want string
 	}{
@@ -99,14 +99,14 @@ func TestTUIFilterStripsControlKeepsSGR(t *testing.T) {
 	}
 
 	// Split across chunks: cursor-move sequence cut mid-way.
-	f2 := newTUIFilter().filter
+	f2 := NewTUIFilter()
 	got := string(f2([]byte("A\x1b[2;"))) + string(f2([]byte("5HB")))
 	if got != "AB" {
 		t.Errorf("cursor-move split across chunks = %q, want %q", got, "AB")
 	}
 
 	// Split SGR across chunks still emits intact.
-	f3 := newTUIFilter().filter
+	f3 := NewTUIFilter()
 	got = string(f3([]byte("x\x1b[3"))) + string(f3([]byte("1my")))
 	if got != "x\x1b[31my" {
 		t.Errorf("SGR split across chunks = %q, want %q", got, "x\x1b[31my")

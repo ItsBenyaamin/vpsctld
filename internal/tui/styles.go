@@ -19,6 +19,12 @@ var (
 			BorderStyle(lipgloss.NormalBorder()).
 			BorderForeground(lipgloss.Color("240")).
 			Padding(0, 1)
+	// modalStyle frames select dialogs (dial, Files/Vault/Sync ops,
+	// disconnect confirm) as a centered rounded box.
+	modalStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("212")).
+			Padding(0, 2)
 )
 
 // hint renders a key binding: the key in bold white, the description dim.

@@ -168,7 +168,7 @@ func (m *Model) applyProfileAdded(p vault.Profile) tea.Cmd {
 		d.Settings.DefaultProfile = p.Name
 	}
 	if err := m.store.Save(); err != nil {
-		m.notice = err.Error()
+		m.pageErr = err.Error()
 		return nil
 	}
 	m.notice = "enrolled " + p.Name

@@ -1,12 +1,16 @@
 package tui
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"vpscontroller/internal/auth"
@@ -25,22 +29,40 @@ const (
 // Dial-dialog phases (shared by shell and run; replay skips them).
 const (
 	dialNone  = iota // not in dial (replay, or after dial completes)
-	dialAddr         // address: IP / Domain
+	dialAddr         // address: auto / ip / domain
 	dialProto        // protocol: auto first, then transports
 )
 
-// sessionViewState: live shell (in-pane, fed via pipe), run (streamed via
-// waiting-channel msgs), or replay (stored transcript). stdin goes only to
-// the shell pipe / cmdInput — never the transcript recorder (spec §4.14).
+// Connection states for the local REPL.
+const (
+	connIdle = iota
+	connConnecting
+	connConnected
+	connDisconnected
+	connFailed
+)
+
+// cmdEntry: one `$ cmd` block — output below the command, the transport
+// error below that, `[exit N]` only when the command failed.
+type cmdEntry struct {
+	cmd  string
+	rec  *transcriptRecorder
+	err  string
+	code int
+	done bool
+}
+
+// sessionViewState: a local REPL, not a PTY — commands are typed into a
+// textinput and each runs through client.Run (bash -c; the server merges
+// stderr into stdout frames, so command errors appear in the output).
+// Connection state is probe-based: after dial we run a cheap `true` probe
+// (real connection logs), and a disconnected shell reconnects on the next
+// command. The input line is stdin and never reaches a transcript
+// recorder (spec §4.14).
 type sessionViewState struct {
-	mode     svMode
-	rec      *transcriptRecorder
-	cmdInput string
-	replay   []byte
-	name     string
-	exitCode int
-	done     bool
-	cmd      string
+	mode   svMode
+	replay []byte
+	name   string
 
 	// Per-invocation dial (address + protocol), filled by the dialog.
 	dialPhase int
@@ -49,227 +71,332 @@ type sessionViewState struct {
 	connect   string // "ip"/"domain"/""
 	pin       string // protocol pin; "" = auto (full failover)
 
-	// Embedded shell: buffered pipe into client.Shell's stdin.
-	stdinCh     chan []byte
-	shellActive bool
-	shellConn   bool // true once the goroutine has entered client.Shell
-	shellErr    string
+	// epoch is the session generation: async messages queued for a
+	// previous session (the waiting channel outlives pages) are ignored.
+	epoch      int
+	connState  int
+	connLogs   []string
+	connErr    string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	entries    []cmdEntry
+	input      textinput.Model
+	busy       bool
+	pendingCmd string // shell: command queued while reconnecting
+
+	// Disconnect confirm (ctrl+c inside a session).
+	disconnectModal bool
+	disconnectSel   selectState
 }
 
-func (s *sessionViewState) transcript() []byte {
-	if s.rec == nil {
-		return s.replay
+func (s *sessionViewState) modeLabel() string {
+	if s.mode == svShell {
+		return "shell"
 	}
-	return s.rec.Bytes()
+	return "run"
 }
 
-func (s *sessionViewState) view() string {
-	switch {
-	case s.mode == svShell && s.dialPhase == dialAddr:
-		return s.addrSel.view()
-	case s.mode == svShell && s.dialPhase == dialProto:
-		return titleStyle.Render("session — new shell") + "\n\n" +
-			dimStyle.Render("address: "+s.connect) + "\n\n" +
-			s.protoSel.view()
-	case s.mode == svRun && s.dialPhase == dialAddr:
-		return s.addrSel.view()
-	case s.mode == svRun && s.dialPhase == dialProto:
-		return titleStyle.Render("session — new run") + "\n\n" +
-			dimStyle.Render("address: "+s.connect) + "\n\n" +
-			s.protoSel.view()
-	case s.mode == svShell:
-		// Dial done. Show connecting state until the goroutine is live,
-		// then the transcript (or a cursor prompt when still empty).
-		if !s.shellConn {
-			out := titleStyle.Render("session — shell") + "\n\n"
-			out += dimStyle.Render("address: "+orDash(s.connect)+"  connecting…") + "\n"
-			return out
-		}
-		text := string(s.transcript())
-		if text == "" {
-			// No output yet — show a prompt cursor so the pane isn't blank.
-			return dimStyle.Render("connected. type a command…") + "\n" + cursorStyle.Render("█")
-		}
-		if s.shellErr != "" {
-			return text + "\n\n" + errStyle.Render(s.shellErr)
-		}
-		return text
-	case s.mode == svRun:
-		if s.cmd == "" {
-			out := titleStyle.Render("session — run") + "\n\n"
-			meta := "address: " + orDash(s.connect) + "  protocol: "
-			if s.pin == "" {
-				meta += "auto"
-			} else {
-				meta += s.pin
-			}
-			out += dimStyle.Render(meta) + "\n\n"
-			out += "command: " + s.cmdInput + "█\n"
-			out += "\n" + hintJoin(hint("Enter", "run"), hint("Esc", "back"))
-			return out
-		}
-		out := titleStyle.Render("session — run") + "\n\n"
-		out += dimStyle.Render("$ "+s.cmd) + "\n"
-		out += string(s.transcript())
-		if s.done {
-			out += fmt.Sprintf("\n[exit %d]", s.exitCode)
-		}
-		return out
-	default: // svReplay
-		out := titleStyle.Render("session — replay") + "\n\n"
-		out += dimStyle.Render(s.name) + "\n\n"
-		out += string(s.replay)
-		return out
-	}
+// header is the fixed top block: title + the Esc-back hint row (spec: hints
+// live at the top of run/shell screens, only Esc back).
+func (s *sessionViewState) header() string {
+	return titleStyle.Render("session — "+s.modeLabel()) + "\n" +
+		hintJoin(hint("Esc", "back")) + "\n\n"
 }
 
-// shellOutputMsg: remote stdout arrived — re-render the transcript.
-type shellOutputMsg struct{}
-type shellConnMsg struct{}
-
-// startShell launches the embedded shell: a pipe feeds keystrokes into
-// client.Shell; remote stdout (OSC52-filtered) lands in the transcript and
-// triggers a re-render via the waiting channel. No tea.Exec — the pane
-// stays under bubbletea.
-func (s *sessionViewState) startShell(m *Model) tea.Cmd {
-	if m.store == nil {
-		return nil
+func (s *sessionViewState) view(m *Model) string {
+	if s.disconnectModal {
+		return m.dialog(s.disconnectSel.inner())
 	}
-	p, ok := m.selectedProfile()
-	if !ok {
-		return nil
+	switch s.dialPhase {
+	case dialAddr:
+		return m.dialog(s.addrSel.inner())
+	case dialProto:
+		return m.dialog(titleStyle.Render("session — "+s.modeLabel()) + "\n\n" +
+			dimStyle.Render("address: "+orDash(s.connect)) + "\n\n" +
+			s.protoSel.inner())
 	}
-	p.Connect = s.connect
-	verifier := auth.KDF(m.pass, p.Salt)
-	rec := s.rec
-	pin := s.pin
-	ch := m.waiting
-	cols, rows := m.shellSize()
-
-	// Buffered channel instead of io.Pipe — keystrokes queue without
-	// blocking the UI, and order is preserved.
-	stdinCh := make(chan []byte, 64)
-	s.stdinCh = stdinCh
-	s.shellActive = true
-	s.shellConn = false
-	s.shellErr = ""
-
-	// Adapt the channel to io.Reader for client.SetShellStdin.
-	pr, pw := io.Pipe()
-	go func() {
-		defer pw.Close()
-		for b := range stdinCh {
-			if _, err := pw.Write(b); err != nil {
-				return
+	_, rows := m.paneSize()
+	if s.mode == svReplay {
+		return titleStyle.Render("session — replay") + "\n" +
+			hintJoin(hint("Esc", "back")) + "\n\n" +
+			dimStyle.Render(s.name) + "\n\n" +
+			splitTail(string(s.replay), rows-4)
+	}
+	// Body only — the header (title + hints) sits outside the tail-fit so
+	// it is never scrolled away.
+	var b strings.Builder
+	switch s.connState {
+	case connConnecting:
+		b.WriteString(dimStyle.Render("address: "+orDash(s.connect)+"  connecting…") + "\n")
+		for _, l := range s.connLogs {
+			b.WriteString(dimStyle.Render(l) + "\n")
+		}
+	case connConnected:
+		if len(s.entries) == 0 {
+			b.WriteString(dimStyle.Render("Connected, type a command") + "\n\n")
+		}
+	case connDisconnected:
+		b.WriteString(dimStyle.Render("disconnected.") + "\n")
+		if s.mode == svShell {
+			b.WriteString(dimStyle.Render("type a command to reconnect") + "\n\n")
+		}
+	case connFailed:
+		b.WriteString(errStyle.Render(s.connErr) + "\n\n")
+	}
+	for i := range s.entries {
+		e := &s.entries[i]
+		b.WriteString("$ " + e.cmd + "\n")
+		if out := e.rec.Bytes(); len(out) > 0 {
+			b.Write(out)
+			if out[len(out)-1] != '\n' {
+				b.WriteByte('\n')
 			}
 		}
-	}()
-
-	return func() tea.Msg {
-		restoreOut := client.SetShellOutput(writerFunc(func(b []byte) (int, error) {
-			n, err := rec.Write(b)
-			select {
-			case ch <- shellOutputMsg{}:
-			default:
-			}
-			return n, err
-		}))
-		defer restoreOut()
-		restoreIn := client.SetShellStdin(pr)
-		defer restoreIn()
-		client.SetShellSize(cols, rows)
-		defer client.SetShellSize(0, 0)
-		// Tell the TUI the goroutine is live and reading from the pipe.
-		select {
-		case ch <- shellConnMsg{}:
-		default:
+		if e.done && e.code != 0 {
+			fmt.Fprintf(&b, "[exit %d]\n", e.code)
 		}
-		_, err := client.Shell(context.Background(), p, verifier, pin, nil)
-		if err != nil {
-			select {
-			case ch <- errMsg{err}:
-			default:
-			}
-			return nil
+		if e.err != "" {
+			b.WriteString(errStyle.Render(e.err) + "\n")
 		}
-		select {
-		case ch <- shellDoneMsg{}:
-		default:
-		}
-		return nil
 	}
+	if s.connState != connConnecting {
+		b.WriteString(s.input.View())
+	}
+	// Tail-fit the body so the prompt stays visible in a small pane; the
+	// header (title + hints) is always rendered.
+	return s.header() + splitTail(b.String(), rows-3)
 }
 
-type shellDoneMsg struct{}
+// Async messages: everything funnels through m.waiting and carries the
+// session epoch so a previous session's stragglers are ignored.
+type connLogMsg struct {
+	epoch int
+	text  string
+}
+
+type connectDoneMsg struct {
+	epoch int
+	err   error
+}
+
+// runOutputMsg carries remote stdout bytes into an entry recorder.
+type runOutputMsg struct {
+	epoch int
+	idx   int
+	data  []byte
+}
+
+type entryDoneMsg struct {
+	epoch int
+	idx   int
+	code  int
+	err   error
+}
 
 func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case shellConnMsg:
-		m.view.shellConn = true
-		return m, nil
-	case shellOutputMsg:
+	case connLogMsg:
+		if msg.epoch != m.view.epoch {
+			return m, m.awaitMsg()
+		}
+		m.view.connLogs = append(m.view.connLogs, msg.text)
 		return m, m.awaitMsg()
+	case connectDoneMsg:
+		if msg.epoch != m.view.epoch {
+			return m, m.awaitMsg()
+		}
+		if msg.err != nil {
+			if m.view.pendingCmd != "" {
+				m.view.input.SetValue(m.view.pendingCmd)
+				m.view.pendingCmd = ""
+			}
+			if errors.Is(msg.err, context.Canceled) {
+				m.view.connState = connDisconnected
+				m.view.connLogs = nil
+			} else {
+				m.view.connState = connFailed
+				m.view.connErr = msg.err.Error()
+			}
+			return m, nil
+		}
+		m.view.connState = connConnected
+		m.view.connLogs = nil
+		m.view.connErr = ""
+		if m.view.pendingCmd != "" {
+			cmd := m.view.pendingCmd
+			m.view.pendingCmd = ""
+			idx := m.appendEntry(cmd)
+			return m, tea.Batch(m.runEntry(idx), m.awaitMsg())
+		}
+		return m, nil
 	case runOutputMsg:
-		if m.view.rec != nil {
-			_, _ = m.view.rec.Write(msg.data)
+		if msg.epoch != m.view.epoch {
+			return m, m.awaitMsg()
+		}
+		if msg.idx >= 0 && msg.idx < len(m.view.entries) {
+			_, _ = m.view.entries[msg.idx].rec.Write(msg.data)
 		}
 		return m, m.awaitMsg()
-	case runDoneMsg:
-		m.view.exitCode = msg.code
-		m.view.done = true
-		m.recordSession("run")
-		m.notice = fmt.Sprintf("run finished (exit %d)", msg.code)
-		return m, nil
-	case shellDoneMsg:
-		m.closeStdin()
-		m.view.shellActive = false
-		m.recordSession("shell")
-		m.notice = "shell closed"
-		m.goHome()
+	case entryDoneMsg:
+		if msg.epoch != m.view.epoch {
+			return m, m.awaitMsg()
+		}
+		if msg.idx < 0 || msg.idx >= len(m.view.entries) {
+			return m, nil
+		}
+		e := &m.view.entries[msg.idx]
+		e.done = true
+		e.code = msg.code
+		m.view.busy = false
+		if msg.err != nil {
+			if errors.Is(msg.err, context.Canceled) {
+				// Disconnect pressed mid-run — not a command exit.
+				e.code = 0
+				m.view.connState = connDisconnected
+				m.view.connLogs = nil
+			} else {
+				e.err = msg.err.Error()
+				m.view.connState = connDisconnected
+			}
+			return m, nil
+		}
+		// Success — connected (run reconnects implicitly per command).
+		m.view.connState = connConnected
+		m.view.connLogs = nil
 		return m, nil
 	case tea.KeyMsg:
-		// Dial dialog: address then protocol, then launch.
+		if m.view.disconnectModal {
+			return m.updateDisconnect(msg)
+		}
 		if m.view.dialPhase != dialNone {
 			return m.updateDial(msg)
 		}
-		// Live shell: forward keystrokes into the buffered pipe (Ctrl+C is
-		// handled by the global quit path before we get here).
-		if m.view.mode == svShell && m.view.shellActive {
-			if b := keyToBytes(msg); len(b) > 0 && m.view.stdinCh != nil {
-				select {
-				case m.view.stdinCh <- b:
-				default: // buffer full — drop rather than freeze
-				}
-			}
+		if m.view.mode == svReplay {
 			return m, nil
 		}
-		// Run-mode command entry: keystrokes accumulate in cmdInput only.
-		if m.view.mode == svRun && m.view.cmd == "" {
-			switch msg.Type {
-			case tea.KeyEnter:
-				m.view.cmd = m.view.cmdInput
-				m.view.cmdInput = ""
-				return m, tea.Batch(m.startRun(), m.awaitMsg())
-			case tea.KeyBackspace:
-				if n := len(m.view.cmdInput); n > 0 {
-					m.view.cmdInput = m.view.cmdInput[:n-1]
-				}
-				return m, nil
-			case tea.KeySpace:
-				m.view.cmdInput += " "
-				return m, nil
-			}
-			if msg.Type == tea.KeyRunes {
-				m.view.cmdInput += string(msg.Runes)
-			}
-			return m, nil
+		if msg.Type == tea.KeyEnter {
+			return m.submitREPL()
 		}
+		// Bubbletea reports a lone space as KeySpace with Runes set;
+		// normalize hand-built messages too.
+		if msg.Type == tea.KeySpace && len(msg.Runes) == 0 {
+			msg.Runes = []rune{' '}
+		}
+		var cmd tea.Cmd
+		m.view.input, cmd = m.view.input.Update(msg)
+		return m, cmd
 	}
 	return m, nil
 }
 
-// updateDial drives the address + protocol select dialogs, then launches
-// the shell or returns to run-command entry.
+// submitREPL runs the typed command. A disconnected shell probes first
+// (connect logs, then the command); run mode connects implicitly through
+// client.Run.
+func (m *Model) submitREPL() (tea.Model, tea.Cmd) {
+	if m.view.busy || m.view.connState == connConnecting {
+		return m, nil
+	}
+	cmd := strings.TrimSpace(m.view.input.Value())
+	if cmd == "" {
+		return m, nil
+	}
+	if _, ok := m.selectedProfile(); !ok {
+		m.pageErr = "no profile — enroll one first"
+		return m, nil
+	}
+	m.view.input.SetValue("")
+	if m.view.mode == svShell && m.view.connState != connConnected {
+		m.view.pendingCmd = cmd
+		return m, tea.Batch(m.startConnect(), m.awaitMsg())
+	}
+	idx := m.appendEntry(cmd)
+	return m, tea.Batch(m.runEntry(idx), m.awaitMsg())
+}
+
+// appendEntry adds a `$ cmd` block with a fresh recorder and marks the
+// REPL busy until entryDoneMsg lands.
+func (m *Model) appendEntry(cmd string) int {
+	m.view.entries = append(m.view.entries, cmdEntry{cmd: cmd, rec: newTranscriptRecorder()})
+	m.view.busy = true
+	return len(m.view.entries) - 1
+}
+
+// startConnect probes the connection: client.Run("true") with the real
+// failover notices streamed into connLogs (bash builtin — one dial, no
+// side effects). Success clears the logs and shows "Connected".
+func (m *Model) startConnect() tea.Cmd {
+	p, ok := m.selectedProfile()
+	if !ok {
+		return nil
+	}
+	p.Connect = m.view.connect
+	verifier := auth.KDF(m.pass, p.Salt)
+	pin := m.view.pin
+	if m.view.cancel != nil {
+		m.view.cancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.view.ctx, m.view.cancel = ctx, cancel
+	m.view.connState = connConnecting
+	m.view.connErr = ""
+	m.view.connLogs = []string{"dialing " + dialTarget(p, m.view.connect) + "…"}
+	epoch := m.view.epoch
+	ch := m.waiting
+	return func() tea.Msg {
+		notice := func(proto string, cause error, next string) {
+			select {
+			case ch <- connLogMsg{epoch: epoch, text: client.NoticeMessage(proto, cause, next)}:
+			default: // channel full — drop the notice, never block the dial
+			}
+		}
+		_, err := client.Run(ctx, p, verifier, "true", io.Discard, pin, notice)
+		ch <- connectDoneMsg{epoch: epoch, err: err}
+		return nil
+	}
+}
+
+// dialTarget is the host shown in the connecting log line.
+func dialTarget(p vault.Profile, connect string) string {
+	if connect == "domain" && p.Host != "" {
+		return p.Host
+	}
+	if p.IP != "" {
+		return p.IP
+	}
+	return p.Host
+}
+
+// runEntry executes the entry's command through client.Run; stdout lands
+// in the entry recorder via runOutputMsg (never directly — the tea loop
+// owns the recorder).
+func (m *Model) runEntry(idx int) tea.Cmd {
+	p, ok := m.selectedProfile()
+	if !ok {
+		return nil
+	}
+	p.Connect = m.view.connect
+	verifier := auth.KDF(m.pass, p.Salt)
+	cmd := m.view.entries[idx].cmd
+	pin := m.view.pin
+	epoch := m.view.epoch
+	ctx := m.view.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ch := m.waiting
+	return func() tea.Msg {
+		w := writerFunc(func(b []byte) (int, error) {
+			ch <- runOutputMsg{epoch: epoch, idx: idx, data: append([]byte(nil), b...)}
+			return len(b), nil
+		})
+		code, err := client.Run(ctx, p, verifier, cmd, w, pin, nil)
+		ch <- entryDoneMsg{epoch: epoch, idx: idx, code: code, err: err}
+		return nil
+	}
+}
+
+// updateDial drives the address + protocol select dialogs, then probes
+// the connection.
 func (m *Model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.view.dialPhase {
 	case dialAddr:
@@ -277,35 +404,67 @@ func (m *Model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Type == tea.KeyEnter {
-			choice := m.view.addrSel.chosen()
-			if choice == "ip" {
-				m.view.connect = "ip"
+			if choice := m.view.addrSel.chosen(); choice == "auto" {
+				// Randomly pick ip or domain and skip the protocol
+				// dialog — pin stays "" (full auto failover).
+				if rand.Intn(2) == 0 {
+					m.view.connect = "ip"
+				} else {
+					m.view.connect = "domain"
+				}
+				m.view.dialPhase = dialNone
+				return m, tea.Batch(m.startConnect(), m.awaitMsg())
 			} else {
-				m.view.connect = "domain"
+				m.view.connect = choice
 			}
 			m.view.dialPhase = dialProto
-			m.view.protoSel = newSelect("protocol", protoOptions(m.view.mode == svShell)...)
+			m.view.protoSel = newSelect("protocol", protoOptions()...)
 			return m, nil
 		}
-		// Esc handled globally via pageBack/sessionBack.
 	case dialProto:
 		if m.view.protoSel.move(msg) {
 			return m, nil
 		}
 		if msg.Type == tea.KeyEnter {
-			choice := m.view.protoSel.chosen()
-			if choice != "auto" {
+			if choice := m.view.protoSel.chosen(); choice != "auto" {
 				m.view.pin = choice
 			}
 			m.view.dialPhase = dialNone
-			if m.view.mode == svShell {
-				return m, m.view.startShell(m)
-			}
-			// Run: fall through to command entry.
-			return m, nil
+			return m, tea.Batch(m.startConnect(), m.awaitMsg())
 		}
 	}
 	return m, nil
+}
+
+// updateDisconnect: up/down/enter on the disconnect confirm (ctrl+c
+// toggles it off in the global handler; Esc closes it via sessionBack).
+func (m *Model) updateDisconnect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.view.disconnectSel.move(msg) {
+		return m, nil
+	}
+	if msg.Type == tea.KeyEnter {
+		m.view.disconnectModal = false
+		if m.view.disconnectSel.chosen() == "Disconnect" {
+			return m, m.disconnectSession()
+		}
+	}
+	return m, nil
+}
+
+// disconnectSession aborts the in-flight probe/run and marks the REPL
+// disconnected; entries stay on screen and the next command reconnects.
+// No-op before dial completes (nothing to abort — spec).
+func (m *Model) disconnectSession() tea.Cmd {
+	if m.view.cancel == nil {
+		return nil
+	}
+	m.view.cancel()
+	m.view.cancel = nil
+	m.view.ctx = nil
+	m.view.connState = connDisconnected
+	m.view.connLogs = nil
+	m.view.connErr = ""
+	return nil
 }
 
 // needsAddrChoice reports whether the profile has both a domain and a
@@ -321,14 +480,19 @@ func (m *Model) needsAddrChoice() bool {
 	return p.Host != "" && p.IP != "" && p.Host != p.IP
 }
 
-// beginSessionView opens a new shell or run and primes the dial dialog.
+// beginSessionView opens a new shell or run REPL and primes the dial
+// dialog.
 func (m *Model) beginSessionView(mode svMode) tea.Cmd {
-	m.view = sessionViewState{mode: mode, rec: newTranscriptRecorder()}
+	m.sessEpoch++
+	in := newInput("", false)
+	in.Prompt = "$ "
+	m.view = sessionViewState{mode: mode, epoch: m.sessEpoch, input: in}
 	m.page = pageSessionView
 	m.contentFocused = true
+	m.pageErr = ""
 	if m.needsAddrChoice() {
 		m.view.dialPhase = dialAddr
-		m.view.addrSel = newSelect("address", "ip", "domain")
+		m.view.addrSel = newSelect("address", "auto", "ip", "domain")
 	} else {
 		// Only one address: pre-fill connect and go straight to protocol.
 		if p, ok := m.selectedProfile(); ok {
@@ -341,29 +505,30 @@ func (m *Model) beginSessionView(mode svMode) tea.Cmd {
 			}
 		}
 		m.view.dialPhase = dialProto
-		m.view.protoSel = newSelect("protocol", protoOptions(mode == svShell)...)
+		m.view.protoSel = newSelect("protocol", protoOptions()...)
 	}
 	return nil
 }
 
-// endSessionView returns to Home with the sidebar focused on the origin item.
+// endSessionView records the session (if commands ran) and returns to
+// the Home dashboard.
 func (m *Model) endSessionView() {
-	m.closeStdin()
-	m.view.shellActive = false
+	if m.view.cancel != nil {
+		m.view.cancel()
+		m.view.cancel = nil
+	}
+	m.recordSession()
 	m.goHome()
 }
 
-// closeStdin closes the stdin channel so the pipe adapter goroutine exits.
-func (m *Model) closeStdin() {
-	if m.view.stdinCh != nil {
-		close(m.view.stdinCh)
-		m.view.stdinCh = nil
-	}
-}
-
-// sessionBack steps the session-view back one phase; false = nothing to
-// step back to (caller exits the page).
+// sessionBack steps the session view back one phase; always handled —
+// dialogs step back, the REPL/replay exits the page.
 func (m *Model) sessionBack() bool {
+	if m.view.disconnectModal {
+		m.view.disconnectModal = false
+		m.lastEsc = time.Time{} // closing a modal isn't a page step
+		return true
+	}
 	switch m.view.dialPhase {
 	case dialProto:
 		if m.needsAddrChoice() {
@@ -376,61 +541,49 @@ func (m *Model) sessionBack() bool {
 		m.endSessionView()
 		return true
 	}
-	// Dial done: run cmd-entry exits; live shell owns esc via shellOwnsKeys.
-	if m.view.mode == svRun && m.view.cmd == "" {
-		m.endSessionView()
-		return true
-	}
-	return false
+	// REPL / replay: esc closes the session (recorded on close).
+	m.endSessionView()
+	return true
 }
 
-type runDoneMsg struct{ code int }
-
-func (m *Model) startRun() tea.Cmd {
-	p, ok := m.selectedProfile()
-	if !ok {
-		return nil
-	}
-	p.Connect = m.view.connect
-	verifier := auth.KDF(m.pass, p.Salt)
-	cmd := m.view.cmd
-	pin := m.view.pin
-	ch := m.waiting
-	return func() tea.Msg {
-		w := writerFunc(func(b []byte) (int, error) {
-			ch <- runOutputMsg{data: append([]byte(nil), b...)}
-			return len(b), nil
-		})
-		code, err := client.Run(context.Background(), p, verifier, cmd, w, pin, nil)
-		if err != nil {
-			ch <- errMsg{err}
-			return nil
-		}
-		ch <- runDoneMsg{code: code}
-		return nil
-	}
-}
-
-// recordSession persists the transcript as a vault SessionRec (spec §4.14:
-// stdout only, already filtered on the way into rec).
-func (m *Model) recordSession(kind string) {
-	if m.store == nil || m.view.rec == nil {
+// recordSession persists the run/shell transcript as a vault SessionRec.
+// Spec §4.14: stdout only — command lines are stdin and never recorded.
+func (m *Model) recordSession() {
+	if m.store == nil || m.view.mode == svReplay || len(m.view.entries) == 0 {
 		return
 	}
-	p, _ := m.selectedProfile()
-	name := m.view.name
-	if name == "" {
-		name = strings.TrimSpace(m.view.cmd)
-		if name == "" {
-			name = kind
+	p, ok := m.selectedProfile()
+	if !ok {
+		return
+	}
+	kind := "run"
+	if m.view.mode == svShell {
+		kind = "shell"
+	}
+	var buf bytes.Buffer
+	var code int
+	for i := range m.view.entries {
+		e := &m.view.entries[i]
+		if out := e.rec.Bytes(); len(out) > 0 {
+			buf.Write(out)
+			if out[len(out)-1] != '\n' {
+				buf.WriteByte('\n')
+			}
 		}
+		if e.done {
+			code = e.code
+		}
+	}
+	name := strings.TrimSpace(m.view.entries[0].cmd)
+	if name == "" {
+		name = kind
 	}
 	rec := vault.SessionRec{
 		ID: fmt.Sprintf("%d", time.Now().UnixNano()), ProfileID: p.ID,
 		Kind: kind, Name: name,
 		CreatedAt: nowUTC(), UpdatedAt: nowUTC(),
-		Transcript: append([]byte(nil), m.view.rec.Bytes()...),
-		ExitCode:   m.view.exitCode,
+		Transcript: buf.Bytes(),
+		ExitCode:   code,
 	}
 	d := m.store.Data()
 	d.Sessions = append(d.Sessions, rec)

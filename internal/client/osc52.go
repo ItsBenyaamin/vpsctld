@@ -24,8 +24,9 @@ package client
 // stream ends are dropped rather than emitted.
 //
 // NewOSCFilter returns the strict filter (OSC + private-mode CSI stripped):
-// TUI transcript recording and the `run` frame loops. The live shell builds
-// the PTY variant via newPTYFilter.
+// the `run` frame loops and other non-PTY output. The live shell builds
+// the PTY variant via newPTYFilter; the TUI REPL renders through
+// NewTUIFilter.
 func NewOSCFilter() func([]byte) []byte {
 	f := &oscFilter{}
 	return f.filter
@@ -40,15 +41,17 @@ func newPTYFilter() *oscFilter {
 	return &oscFilter{allowPrivateMode: true}
 }
 
-// newTUIFilter returns the filter for the TUI-embedded shell: OSC is
-// stripped, and every CSI sequence except SGR color (ESC [ … m) is
-// swallowed. The embedded pane is a plain-text view inside bubbletea's
-// alt-screen — cursor moves, alt-screen toggles, and DEC private modes
-// from the remote would directly reconfigure the operator's terminal and
-// corrupt the TUI. Cost: full-screen programs (vim/htop/tmux) don't render
-// correctly in the pane; use standalone `vpsctl shell` for those.
-func newTUIFilter() *oscFilter {
-	return &oscFilter{sgrOnly: true}
+// NewTUIFilter returns the filter for output rendered inside the TUI REPL
+// (spec §4.14): OSC is stripped, every CSI except SGR color (ESC [ … m) is
+// swallowed, and carriage returns are dropped — the REPL pane is a
+// line-based view inside bubbletea's alt-screen, so cursor moves,
+// alt-screen toggles, and DEC private modes from the remote would corrupt
+// the TUI, and \r would overwrite the start of the current line. Cost:
+// full-screen programs (vim/htop/tmux) don't render correctly; use
+// standalone `vpsctl shell` for those.
+func NewTUIFilter() func([]byte) []byte {
+	f := &oscFilter{sgrOnly: true}
+	return f.filter
 }
 
 type oscFilter struct {

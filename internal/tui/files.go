@@ -34,10 +34,10 @@ type filesState struct {
 	progTotal int64
 }
 
-func (s *filesState) view() string {
+func (s *filesState) view(m *Model) string {
 	switch s.step {
 	case filesDir:
-		return s.dirSel.view()
+		return m.dialog(s.dirSel.inner())
 	case filesLocal:
 		out := titleStyle.Render("files — upload") + "\n\n"
 		out += "  " + dimStyle.Render("direction: Upload") + "\n\n"
@@ -91,7 +91,7 @@ func (m *Model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case transferDoneMsg:
 		m.files.step = filesDir
 		if msg.err != nil {
-			m.notice = msg.err.Error()
+			m.pageErr = msg.err.Error()
 		} else {
 			m.notice = "transfer complete"
 		}
@@ -168,7 +168,7 @@ func (m *Model) filesBack() bool {
 func (m *Model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
 	p, ok := m.selectedProfile()
 	if !ok {
-		m.notice = "no profile"
+		m.pageErr = "no profile"
 		return m, nil
 	}
 	verifier := auth.KDF(m.pass, p.Salt)
