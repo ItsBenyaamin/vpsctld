@@ -37,6 +37,23 @@ func (s *vaultState) view(m *Model) string {
 	out := titleStyle.Render("vault") + "\n\n"
 	// Stacked completed steps under the operation choice.
 	out += "  " + dimStyle.Render("operation: "+s.op) + "\n"
+	if s.op == "Change password" {
+		if s.step > vaultPass {
+			out += "  " + dimStyle.Render("new passphrase: ••••••••") + "\n"
+			out += "\n"
+			out += "confirm new passphrase:\n"
+			out += "  " + s.input.View() + "\n"
+		} else {
+			out += "\n"
+			out += "new passphrase:\n"
+			out += "  " + s.input.View() + "\n"
+		}
+		if s.err != "" {
+			out += "\n" + errStyle.Render(s.err) + "\n"
+		}
+		out += "\n" + hintJoin(hint("Enter", "next"), hint("Esc", "back"))
+		return out
+	}
 	if s.step > vaultPath {
 		out += "  " + dimStyle.Render("path: "+s.path) + "\n"
 	} else {
@@ -66,7 +83,7 @@ func (s *vaultState) view(m *Model) string {
 func (m *Model) beginVault() {
 	m.vaultPage = vaultState{
 		step:  vaultOp,
-		opSel: newSelect("operation", "Export", "Import"),
+		opSel: newSelect("operation", "Export", "Import", "Change password"),
 	}
 }
 
@@ -78,7 +95,11 @@ func (m *Model) updateVault(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.vaultPage.err = msg.err.Error()
 		} else {
-			m.notice = "vault io complete"
+			if m.vaultPage.op == "Change password" {
+				m.notice = "vault password changed"
+			} else {
+				m.notice = "vault io complete"
+			}
 			m.beginVault()
 		}
 		return m, nil
@@ -89,6 +110,12 @@ func (m *Model) updateVault(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if msg.Type == tea.KeyEnter {
 				m.vaultPage.op = m.vaultPage.opSel.chosen()
+				m.vaultPage.err = ""
+				if m.vaultPage.op == "Change password" {
+					m.vaultPage.step = vaultPass
+					m.vaultPage.input = newInput("new passphrase", true)
+					return m, nil
+				}
 				m.vaultPage.step = vaultPath
 				m.vaultPage.input = newInput("path", false)
 				return m, nil
@@ -113,6 +140,10 @@ func (m *Model) vaultBack() bool {
 		m.vaultPage.step = vaultOp
 		return true
 	case vaultPass:
+		if m.vaultPage.op == "Change password" {
+			m.vaultPage.step = vaultOp
+			return true
+		}
 		m.vaultPage.step = vaultPath
 		m.vaultPage.input = newInput("path", false)
 		m.vaultPage.input.SetValue(m.vaultPage.path)
@@ -142,13 +173,13 @@ func (m *Model) vaultEnter() (tea.Model, tea.Cmd) {
 		}
 		m.vaultPage.pass = val
 		m.vaultPage.input.SetValue("")
-		if m.vaultPage.op == "Export" {
-			m.vaultPage.step = vaultConfirm
-			m.vaultPage.input = newInput("confirm", true)
-			return m, nil
+		if m.vaultPage.op == "Import" {
+			return m.runVaultIO()
 		}
-		// Import: no confirm step — run it.
-		return m.runVaultIO()
+		// Export and Change password confirm the passphrase.
+		m.vaultPage.step = vaultConfirm
+		m.vaultPage.input = newInput("confirm", true)
+		return m, nil
 	case vaultConfirm:
 		if val != m.vaultPage.pass {
 			m.vaultPage.err = "passphrases do not match"
@@ -167,6 +198,11 @@ func (m *Model) runVaultIO() (tea.Model, tea.Cmd) {
 	path, pass, op := m.vaultPage.path, m.vaultPage.pass, m.vaultPage.op
 	if m.store == nil {
 		return m, nil
+	}
+	if op == "Change password" {
+		return m, func() tea.Msg {
+			return vaultIODoneMsg{m.store.ChangePassword(pass)}
+		}
 	}
 	if op == "Export" {
 		data := *m.store.Data()

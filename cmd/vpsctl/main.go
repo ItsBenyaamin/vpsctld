@@ -72,6 +72,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return cmdSync(args[1:], stdin, stdout)
 	case "purge":
 		return cmdPurge(args[1:], stdin, stdout)
+	case "passwd":
+		return cmdPasswd(args[1:], stdin, stdout)
 	case "version":
 		fmt.Fprintf(stdout, "vpsctl %s\n", version)
 		return 0, nil
@@ -613,6 +615,36 @@ func cmdSyncJoin(args []string, stdin io.Reader, stdout io.Writer) (int, error) 
 		return fail(err)
 	}
 	fmt.Fprintln(stdout, "vault synced")
+	return 0, nil
+}
+
+// cmdPasswd re-keys the local vault: unlock with the current password,
+// then set a new one (confirmed twice).
+func cmdPasswd(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
+	if len(args) != 0 {
+		return 1, errors.New("usage: vpsctl passwd")
+	}
+	p := client.NewPrompter(stdin, stdout)
+	s, err := client.OpenVault(p)
+	if err != nil {
+		return fail(err)
+	}
+	defer s.Close()
+	pw1, err := p.Secret("new vault password: ")
+	if err != nil {
+		return fail(err)
+	}
+	pw2, err := p.Secret("confirm new vault password: ")
+	if err != nil {
+		return fail(err)
+	}
+	if pw1 != pw2 {
+		return fail(errors.New("passphrases do not match"))
+	}
+	if err := s.ChangePassword(pw1); err != nil {
+		return fail(err)
+	}
+	fmt.Fprintln(stdout, "vault password changed")
 	return 0, nil
 }
 

@@ -94,6 +94,38 @@ func TestOpenWrongPasswordExact(t *testing.T) {
 	}
 }
 
+func TestChangePassword(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vault.vpv")
+	s, err := Create(path, "old")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	s.Data().Profiles = append(s.Data().Profiles, testProfile())
+	if err := s.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	want := marshalData(t, s.Data())
+	if err := s.ChangePassword("new"); err != nil {
+		t.Fatalf("ChangePassword: %v", err)
+	}
+	if err := s.ChangePassword(""); err == nil {
+		t.Fatal("empty password should be rejected")
+	}
+	s.Close()
+
+	if _, err := Open(path, "old"); err == nil {
+		t.Fatal("old password should no longer open the vault")
+	}
+	s2, err := Open(path, "new")
+	if err != nil {
+		t.Fatalf("Open with new password: %v", err)
+	}
+	defer s2.Close()
+	if got := marshalData(t, s2.Data()); !bytes.Equal(want, got) {
+		t.Fatalf("data mismatch after re-key:\nwant %s\ngot  %s", want, got)
+	}
+}
+
 func TestTamperedCiphertext(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "vault.vpv")
 	s, err := Create(path, "pw")

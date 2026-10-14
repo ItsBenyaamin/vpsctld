@@ -698,6 +698,54 @@ func TestContinueDialsOnFirstCommand(t *testing.T) {
 	}
 }
 
+// TestVaultChangePasswordWizard: the vault page's Change password op asks
+// for the new passphrase twice, re-keys the open store, and notices.
+func TestVaultChangePasswordWizard(t *testing.T) {
+	path := newTestVault(t, nil)
+	m := NewModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	m.page = pageVault
+	m.contentFocused = true
+	m.beginVault()
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.vaultPage.op != "Change password" || m.vaultPage.step != vaultPass {
+		t.Fatalf("op=%q step=%d, want Change password / vaultPass", m.vaultPage.op, m.vaultPage.step)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("np")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.vaultPage.step != vaultConfirm {
+		t.Fatalf("step=%d, want vaultConfirm", m.vaultPage.step)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("np")})
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected re-key command")
+	}
+	done, ok := cmd().(vaultIODoneMsg)
+	if !ok || done.err != nil {
+		t.Fatalf("ChangePassword: %+v", cmd())
+	}
+	m.Update(done)
+	if m.notice != "vault password changed" {
+		t.Fatalf("notice = %q", m.notice)
+	}
+	st.Close()
+	s2, err := vault.Open(path, "np")
+	if err != nil {
+		t.Fatalf("open with new password: %v", err)
+	}
+	s2.Close()
+	if _, err := vault.Open(path, testPass); err == nil {
+		t.Fatal("old password should no longer open the vault")
+	}
+}
+
 // TestSyncBackStopsServing: esc from the serving step stops the listener
 // and returns to the operation select.
 func TestSyncBackStopsServing(t *testing.T) {

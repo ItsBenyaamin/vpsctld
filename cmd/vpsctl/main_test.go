@@ -84,3 +84,47 @@ func TestPurgeVaultAbsent(t *testing.T) {
 		t.Errorf("missing nothing-to-purge note:\n%s", out.String())
 	}
 }
+
+// TestPasswdRekeysVault: old password unlocks, new password re-keys — the
+// old one no longer opens the vault afterwards.
+func TestPasswdRekeysVault(t *testing.T) {
+	path := useTempVaultRoot(t)
+	var out bytes.Buffer
+	in := strings.NewReader("vault pass\nnew pass\nnew pass\n")
+	code, err := run(context.Background(), []string{"passwd"}, in, &out, io.Discard)
+	if err != nil {
+		t.Fatalf("passwd: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("code = %d, want 0", code)
+	}
+	s, err := vault.Open(path, "new pass")
+	if err != nil {
+		t.Fatalf("open with new password: %v", err)
+	}
+	s.Close()
+	if _, err := vault.Open(path, "vault pass"); err == nil {
+		t.Fatal("old password should no longer open the vault")
+	}
+	if !strings.Contains(out.String(), "vault password changed") {
+		t.Errorf("missing confirmation:\n%s", out.String())
+	}
+}
+
+// TestPasswdMismatch: differing confirm leaves the vault untouched.
+func TestPasswdMismatch(t *testing.T) {
+	path := useTempVaultRoot(t)
+	in := strings.NewReader("vault pass\nx\ny\n")
+	code, err := run(context.Background(), []string{"passwd"}, in, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "do not match") {
+		t.Fatalf("want mismatch error, got %v", err)
+	}
+	if code == 0 {
+		t.Fatal("code should be non-zero")
+	}
+	s, oerr := vault.Open(path, "vault pass")
+	if oerr != nil {
+		t.Fatalf("vault must still open with the old password: %v", oerr)
+	}
+	s.Close()
+}

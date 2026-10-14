@@ -63,6 +63,8 @@ COMMANDS
 
   import      Restore a vault from a .vpx bundle.
 
+  passwd      Change the local vault's password (re-encrypts in place).
+
   sync        Sync two vaults over the LAN (serve on one side, join on
               the other). No server involved.
 

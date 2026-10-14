@@ -160,6 +160,41 @@ func Open(path, password string) (*Store, error) {
 // Data returns the live vault body; call Save to persist it.
 func (s *Store) Data() *Data { return &s.data }
 
+// ChangePassword re-keys the open vault: fresh salt, bcrypt hash and nonce
+// salt, then rewrites the file. The caller already unlocked the store with
+// the old password. An empty new password is rejected.
+func (s *Store) ChangePassword(newPass string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	if newPass == "" {
+		return errors.New("empty password")
+	}
+	salt := make([]byte, saltLen)
+	nonceSalt := make([]byte, 4)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	if _, err := rand.Read(nonceSalt); err != nil {
+		return err
+	}
+	bcHash, err := bcrypt.GenerateFromPassword(bcryptInput(newPass), bcryptCst)
+	if err != nil {
+		return err
+	}
+	key := auth.KDF(newPass, salt)
+	gcm, err := newGCM(key)
+	if err != nil {
+		zero(key)
+		return err
+	}
+	zero(s.key)
+	s.salt, s.bcHash, s.nonceSalt, s.key, s.gcm = salt, bcHash, nonceSalt, key, gcm
+	return s.writeLocked()
+}
+
 // Save atomically rewrites the vault (temp file + rename, no .tmp left
 // behind). The GCM nonce is per-file random salt ‖ ever-incrementing counter
 // (spec §4.9) — never reused, no birthday risk on unbounded saves.
