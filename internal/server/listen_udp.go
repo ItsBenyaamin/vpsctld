@@ -206,7 +206,8 @@ func (c *Core) serveUDPSession(ctx context.Context, addr net.Addr, tbl *udpTable
 		if r.err != nil || r.typ != protocol.TypeResponse || !auth.Verify(c.verifier, hash, r.payload) {
 			fw := newFrameWriter(e.sess)
 			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
-			log.Printf("authentication failed from %s", hostOf(addr.String()))
+			log.Printf("authentication failed from %s: udp first frame: %s",
+				hostOf(addr.String()), challengeWhy(c.verifier, hash, r.typ, r.payload, r.err))
 			c.authFail(hostOf(addr.String())) // H1: bare-IP key + global budget (was keyed ip:port, which matched no Allow check)
 			return
 		}

@@ -48,6 +48,23 @@ func hostOf(addr string) string {
 	return h
 }
 
+// challengeWhy explains a failed challenge response for the auth log
+// (spec §8.7 — the reason never reaches the peer): a read error, a wrong
+// frame type, or the HMAC mismatch itself with nonce + expected + received
+// values hexed, so the operator can see exactly which side derived a
+// different verifier (client debug: VPSCTL_DEBUG=1 logs the same triple).
+func challengeWhy(verifier, nonce []byte, typ protocol.Type, resp []byte, err error) string {
+	if err != nil {
+		return "read error: " + err.Error()
+	}
+	if typ != protocol.TypeResponse {
+		return fmt.Sprintf("frame type=%#x, want response", byte(typ))
+	}
+	want := auth.Response(verifier, nonce)
+	return fmt.Sprintf("hmac mismatch nonce=%x want=%x got=%x (len %d vs %d)",
+		nonce, want, resp, len(want), len(resp))
+}
+
 var (
 	errAuthFailed    = errors.New("authentication failed")
 	errNotAuthorized = errors.New("device not authorized")
@@ -180,7 +197,7 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 		fw.touch()
 		if err != nil || typ != protocol.TypeResponse || !auth.Verify(c.verifier, nonce, resp) {
 			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
-			log.Printf("authentication failed from %s", meta.ClientIP)
+			log.Printf("authentication failed from %s: %s", meta.ClientIP, challengeWhy(c.verifier, nonce, typ, resp, err))
 			c.authFail(meta.ClientIP) // H1: a failed challenge burns throttle + budget
 			return errAuthFailed
 		}
@@ -190,7 +207,8 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 		c.authSucceed(meta.ClientIP)
 	} else if !meta.PassphraseOK {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
-		log.Printf("authentication failed from %s", meta.ClientIP)
+		log.Printf("authentication failed from %s: transport proved no passphrase (http=%v noise=%v serial=%q)",
+			meta.ClientIP, meta.HTTPCaller, meta.HasNoisePeer, meta.PeerSerial)
 		c.authFail(meta.ClientIP)
 		return errAuthFailed
 	}
@@ -276,6 +294,7 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 	entry, isNew := c.ops.lookupOrReserve(h.OpID)
 	if len(msg1) > 0 && !entry.setMsg1(sha256.Sum256(msg1)) {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
+		log.Printf("authentication failed from %s: msg1 replay rejected (session=%s op=%s)", meta.ClientIP, h.Session, h.OpID)
 		c.authFail(meta.ClientIP)
 		return errAuthFailed
 	}

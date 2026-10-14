@@ -23,7 +23,9 @@ func doChallenge(rw io.Reader, w *protocol.FrameWriter, verifier []byte) error {
 	// UDP has no server challenge: the IK handshake hash is the binding —
 	// first frame = HMAC(verifier, handshakeHash) (spec §5.8).
 	if b, ok := rw.(interface{ HandshakeHash() []byte }); ok {
-		return w.Write(protocol.TypeResponse, auth.Response(verifier, b.HandshakeHash()))
+		resp := auth.Response(verifier, b.HandshakeHash())
+		debugf("handshake hmac input=%x response=%x", b.HandshakeHash(), resp)
+		return w.Write(protocol.TypeResponse, resp)
 	}
 	typ, nonce, err := protocol.ReadFrame(rw)
 	if err != nil {
@@ -40,7 +42,11 @@ func doChallenge(rw io.Reader, w *protocol.FrameWriter, verifier []byte) error {
 	if typ != protocol.TypeChallenge || len(nonce) != 32 {
 		return errors.New("authentication rejected by server")
 	}
-	if err := w.Write(protocol.TypeResponse, auth.Response(verifier, nonce)); err != nil {
+	resp := auth.Response(verifier, nonce)
+	// Logged so a server-side "hmac mismatch want=… got=…" can be compared
+	// value-for-value against what this client actually sent.
+	debugf("challenge nonce=%x response=%x", nonce, resp)
+	if err := w.Write(protocol.TypeResponse, resp); err != nil {
 		return err
 	}
 	debugf("challenge response written (%dB)", 32)

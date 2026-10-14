@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/exp/teatest"
 
+	"vpscontroller/internal/auth"
 	"vpscontroller/internal/pki"
 	"vpscontroller/internal/vault"
 )
@@ -390,6 +391,69 @@ func TestQuitConfirmTransition(t *testing.T) {
 	m = nm.(*Model)
 	if m.quitConfirm {
 		t.Fatal("n should clear quitConfirm")
+	}
+}
+
+// TestQuitConfirmModal: the Quit-menu confirmation is a centered select
+// modal — Enter on Cancel (default) cancels, y or Enter on Quit quits,
+// Esc cancels.
+func TestQuitConfirmModal(t *testing.T) {
+	m := NewModel("unused.vps")
+	m.page = pageHome
+	m.sidebarCursor = 7 // Quit
+	nm, cmd := m.activateNav(7)
+	m = nm.(*Model)
+	if !m.quitConfirm {
+		t.Fatal("activateNav(Quit) should open the quit modal")
+	}
+	if cmd != nil {
+		t.Fatal("opening the modal must not quit")
+	}
+	// Enter on the default Cancel cancels.
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = nm.(*Model)
+	if m.quitConfirm {
+		t.Fatal("Enter on Cancel should close the modal")
+	}
+	// Reopen: down moves to Quit, Enter quits.
+	m.openQuitConfirm()
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("Enter on Quit should return a quit command")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("Enter on Quit must produce tea.QuitMsg")
+	}
+	// y quits directly, Esc cancels.
+	m.openQuitConfirm()
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if cmd == nil {
+		t.Fatal("y should return a quit command")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("y must produce tea.QuitMsg")
+	}
+	m.openQuitConfirm()
+	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = nm.(*Model)
+	if m.quitConfirm {
+		t.Fatal("Esc should cancel the quit modal")
+	}
+}
+
+// TestVerifierUsesProfilePassphrase: the TUI derives the auth verifier from
+// the profile's CONNECTION passphrase + salt (same inputs as the CLI) —
+// never the vault unlock password. Getting this wrong made every
+// shell/run/files authentication fail server-side.
+func TestVerifierUsesProfilePassphrase(t *testing.T) {
+	p := vault.Profile{Passphrase: []byte("conn-passphrase"), Salt: []byte("salt")}
+	got := verifierFor(p)
+	if !bytes.Equal(got, auth.KDF("conn-passphrase", []byte("salt"))) {
+		t.Fatal("verifier must be KDF(connection passphrase, profile salt)")
+	}
+	if bytes.Equal(got, auth.KDF("vault-password", []byte("salt"))) {
+		t.Fatal("verifier must not depend on the vault password")
 	}
 }
 

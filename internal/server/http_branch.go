@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -109,7 +110,7 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 	so, peer, err := c.acceptOneShot(msg1)
 	if err != nil {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
-		log.Printf("authentication failed from %s", hostOf(r.RemoteAddr))
+		log.Printf("authentication failed from %s: bad ik msg1: %v", hostOf(r.RemoteAddr), err)
 		c.authFail(hostOf(r.RemoteAddr)) // H1: bad IK msg1 = one burned attempt
 		return
 	}
@@ -122,7 +123,7 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 	h, err := parseHTTPPayload(so.Transcript(), plaintext, c.verifier)
 	if err != nil {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
-		log.Printf("authentication failed from %s", hostOf(r.RemoteAddr))
+		log.Printf("authentication failed from %s: %v", hostOf(r.RemoteAddr), err)
 		c.authFail(hostOf(r.RemoteAddr)) // H1: transcript HMAC failure
 		return
 	}
@@ -187,12 +188,20 @@ func parseHTTPPayload(transcript, plaintext, verifier []byte) (protocol.Hello, e
 	var zero protocol.Hello
 	r := bytes.NewReader(plaintext)
 	typ, mac, err := protocol.ReadFrame(r)
-	if err != nil || typ != protocol.TypeResponse || !auth.Verify(verifier, transcript, mac) {
-		return zero, errAuthFailed
+	if err != nil {
+		return zero, fmt.Errorf("%w: response frame read: %v", errAuthFailed, err)
+	}
+	if typ != protocol.TypeResponse {
+		return zero, fmt.Errorf("%w: frame type=%#x, want response", errAuthFailed, byte(typ))
+	}
+	if !auth.Verify(verifier, transcript, mac) {
+		want := auth.Response(verifier, transcript)
+		return zero, fmt.Errorf("%w: hmac mismatch transcript=%x want=%x got=%x (len %d vs %d)",
+			errAuthFailed, transcript, want, mac, len(want), len(mac))
 	}
 	typ, helloJSON, err := protocol.ReadFrame(r)
 	if err != nil || typ != protocol.TypeHello {
-		return zero, errAuthFailed
+		return zero, fmt.Errorf("%w: hello frame: type=%#x err=%v", errAuthFailed, byte(typ), err)
 	}
 	// Round-trip through ReadJSON so the strict Hello validation (op_id,
 	// ts) is one code path for every transport.

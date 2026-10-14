@@ -8,7 +8,6 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"vpscontroller/internal/auth"
 	"vpscontroller/internal/client"
 )
 
@@ -171,7 +170,7 @@ func (m *Model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
 		m.pageErr = "no profile"
 		return m, nil
 	}
-	verifier := auth.KDF(m.pass, p.Salt)
+	verifier := verifierFor(p)
 	m.files.step = filesBusy
 	m.files.progDone, m.files.progTotal = 0, 0
 	ch := m.waiting

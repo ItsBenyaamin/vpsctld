@@ -13,7 +13,6 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"vpscontroller/internal/auth"
 	"vpscontroller/internal/client"
 	"vpscontroller/internal/vault"
 )
@@ -330,7 +329,7 @@ func (m *Model) startConnect() tea.Cmd {
 		return nil
 	}
 	p.Connect = m.view.connect
-	verifier := auth.KDF(m.pass, p.Salt)
+	verifier := verifierFor(p)
 	pin := m.view.pin
 	if m.view.cancel != nil {
 		m.view.cancel()
@@ -375,7 +374,7 @@ func (m *Model) runEntry(idx int) tea.Cmd {
 		return nil
 	}
 	p.Connect = m.view.connect
-	verifier := auth.KDF(m.pass, p.Salt)
+	verifier := verifierFor(p)
 	cmd := m.view.entries[idx].cmd
 	pin := m.view.pin
 	epoch := m.view.epoch

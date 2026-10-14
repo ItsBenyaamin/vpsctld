@@ -42,7 +42,6 @@ func (m *Model) updateBoot(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.store = st
-			m.pass = pw
 			m.boot.err = ""
 			m.boot.input.SetValue("")
 			m.page = pageHome

@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"vpscontroller/internal/auth"
 	"vpscontroller/internal/vault"
 )
 
@@ -47,7 +48,6 @@ var navItems = []navItem{
 type Model struct {
 	vaultPath string
 	store     *vault.Store
-	pass      string // vault password — kept to derive verifiers on demand
 
 	page        page
 	boot        bootState
@@ -60,7 +60,8 @@ type Model struct {
 	settings    settingsState
 	notice      string // info only ("settings saved", …)
 	pageErr     string // error rendered inline in the content pane
-	quitConfirm bool   // Quit-menu confirmation dialog
+	quitConfirm bool   // quit-confirmation modal
+	quitSel     selectState
 
 	width  int
 	height int
@@ -112,6 +113,21 @@ func (m *Model) selectedProfile() (vault.Profile, bool) {
 		}
 	}
 	return vault.Profile{}, false
+}
+
+// verifierFor derives the connection verifier from the profile's OWN
+// connection passphrase and salt — the same inputs `vpsctl` uses
+// (cmd/vpsctl authKDF). Never the vault unlock password: that only opens
+// this machine's vault and is unrelated to the server's verifier.
+func verifierFor(p vault.Profile) []byte {
+	return auth.KDF(string(p.Passphrase), p.Salt)
+}
+
+// openQuitConfirm raises the quit-confirmation modal (sidebar Quit, digit
+// 8, or ctrl+c outside a session).
+func (m *Model) openQuitConfirm() {
+	m.quitConfirm = true
+	m.quitSel = newSelect("quit vpsctl?", "Cancel", "Quit")
 }
 
 func (m *Model) closeStore() {
@@ -172,9 +188,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyProfileAdded(msg.p)
 		return m, nil
 	case tea.KeyMsg:
-		// Quit-menu confirmation: y quits, n/Esc cancels.
+		// Quit-confirmation modal: Enter/y quits, Esc/n cancels, and a
+		// second ctrl+c confirms (the fastest exit path).
 		if m.quitConfirm {
 			switch msg.Type {
+			case tea.KeyCtrlC:
+				m.closeStore()
+				return m, tea.Quit
+			case tea.KeyEsc:
+				m.quitConfirm = false
+				return m, nil
 			case tea.KeyRunes:
 				if len(msg.Runes) == 1 && msg.Runes[0] == 'y' {
 					m.closeStore()
@@ -184,14 +207,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.quitConfirm = false
 					return m, nil
 				}
-			case tea.KeyEsc, tea.KeyEnter:
+			}
+			if m.quitSel.move(msg) {
+				return m, nil
+			}
+			if msg.Type == tea.KeyEnter {
+				if m.quitSel.chosen() == "Quit" {
+					m.closeStore()
+					return m, tea.Quit
+				}
 				m.quitConfirm = false
 				return m, nil
 			}
 			return m, nil
 		}
 		// ctrl+c: inside a session open the disconnect confirm (second
-		// ctrl+c dismisses it), else quit the app.
+		// ctrl+c dismisses it), else quit the app (standard terminal key —
+		// the *menu* Quit entry is the one that asks first, as a modal).
 		if msg.Type == tea.KeyCtrlC {
 			if m.page == pageSessionView {
 				if m.view.disconnectModal {
@@ -299,7 +331,7 @@ func (m *Model) View() string {
 		return m.boot.view(m.width, m.height)
 	}
 	if m.quitConfirm {
-		return m.layout(m.quitConfirmView())
+		return m.layout(m.dialog(m.quitSel.inner()))
 	}
 	var content string
 	switch m.page {
@@ -363,14 +395,6 @@ func splitTail(text string, maxLines int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (m *Model) quitConfirmView() string {
-	out := titleStyle.Render("quit vpsctl?") + "\n\n"
-	out += "  " + selStyle.Render("> y  quit") + "\n"
-	out += "  n  cancel\n"
-	out += "\n" + hintJoin(hint("y", "quit"), hint("n/Esc", "cancel"))
-	return out
-}
-
 // goHome returns to the Home dashboard with the sidebar focused. The
 // sidebar cursor is intentionally NOT reset — esc keeps the item you
 // entered from selected.
@@ -426,7 +450,7 @@ func (m *Model) activateNav(idx int) (tea.Model, tea.Cmd) {
 		m.page = pageSettings
 		m.contentFocused = true
 	case "Quit":
-		m.quitConfirm = true
+		m.openQuitConfirm()
 	}
 	return m, nil
 }
