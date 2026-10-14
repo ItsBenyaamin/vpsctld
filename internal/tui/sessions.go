@@ -106,13 +106,23 @@ func (m *Model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.KeyEnter:
 		if m.sessions.cursor < len(recs) {
-			m.sessEpoch++
-			m.view = sessionViewState{
-				mode:   svReplay,
-				epoch:  m.sessEpoch,
-				replay: recs[m.sessions.cursor].Transcript,
-				name:   recs[m.sessions.cursor].Name,
+			rec := recs[m.sessions.cursor]
+			mode := svRun
+			if rec.Kind == "shell" {
+				mode = svShell
 			}
+			m.sessEpoch++
+			in := newInput("", false)
+			in.Prompt = "$ "
+			m.view = sessionViewState{
+				mode:               mode,
+				epoch:              m.sessEpoch,
+				seed:               rec.Transcript,
+				name:               rec.Name,
+				openedFromSessions: true,
+				input:              in,
+			}
+			m.selectProfile(rec.ProfileID)
 			m.page = pageSessionView
 			m.contentFocused = true
 			m.pageErr = ""

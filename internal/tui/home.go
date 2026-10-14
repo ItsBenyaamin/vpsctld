@@ -38,3 +38,22 @@ func (m *Model) cycleProfile(dir int) {
 	d.Settings.UpdatedAt = nowUTC()
 	_ = m.store.Save()
 }
+
+// selectProfile switches the selected profile by ID or name — a continued
+// session reconnects against its own profile.
+func (m *Model) selectProfile(id string) {
+	if m.store == nil || id == "" {
+		return
+	}
+	d := m.store.Data()
+	for _, p := range d.Profiles {
+		if p.ID == id || p.Name == id {
+			if d.Settings.DefaultProfile != p.Name {
+				d.Settings.DefaultProfile = p.Name
+				d.Settings.UpdatedAt = nowUTC()
+				_ = m.store.Save()
+			}
+			return
+		}
+	}
+}

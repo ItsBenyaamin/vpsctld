@@ -621,6 +621,83 @@ func TestSessionsEscClosesFilter(t *testing.T) {
 	}
 }
 
+// TestSessionContinueEscBackToList: Enter on a session opens the continued
+// REPL (transcript + input); esc steps back to the sessions list, not Home.
+func TestSessionContinueEscBackToList(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Sessions = append(d.Sessions, vault.SessionRec{
+			ID: "s1", Kind: "run", Name: "echo hi",
+			CreatedAt: nowUTC(), UpdatedAt: nowUTC(), Transcript: []byte("hi\n"),
+		})
+	})
+	m := NewModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	m.page = pageSessions
+	m.contentFocused = true
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.page != pageSessionView {
+		t.Fatalf("enter: page=%d, want pageSessionView", m.page)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if !strings.Contains(m.View(), "hi") {
+		t.Fatal("continued session should render the prior transcript")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.page != pageSessions {
+		t.Fatalf("esc from continue: page=%d, want pageSessions", m.page)
+	}
+}
+
+// TestContinueDialsOnFirstCommand: a continued session opens with the input
+// ready and NO dialog; the first Enter raises the protocol dialog and the
+// session switches to its own profile.
+func TestContinueDialsOnFirstCommand(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = append(d.Profiles,
+			vault.Profile{ID: "p0", Name: "p0", Host: "other.example", Port: 1},
+			vault.Profile{ID: "p1", Name: "p1", Host: "h.example", Port: 19996},
+		)
+		d.Settings.DefaultProfile = "p0"
+		d.Sessions = append(d.Sessions, vault.SessionRec{
+			ID: "s1", ProfileID: "p1", Kind: "shell", Name: "uptime",
+			CreatedAt: nowUTC(), UpdatedAt: nowUTC(), Transcript: []byte("up 3 days\n"),
+		})
+	})
+	m := NewModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	m.page = pageSessions
+	m.contentFocused = true
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.page != pageSessionView {
+		t.Fatalf("enter: page=%d, want pageSessionView", m.page)
+	}
+	if m.view.mode != svShell {
+		t.Fatalf("mode=%d, want svShell (kind=shell)", m.view.mode)
+	}
+	if m.view.dialPhase != dialNone {
+		t.Fatal("continue should open with no dialog")
+	}
+	if got := st.Data().Settings.DefaultProfile; got != "p1" {
+		t.Fatalf("DefaultProfile=%q, want session's profile p1", got)
+	}
+	m.view.input.SetValue("whoami")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.view.dialPhase != dialProto {
+		t.Fatalf("first command: dialPhase=%d, want dialProto", m.view.dialPhase)
+	}
+	if m.view.pendingCmd != "whoami" {
+		t.Fatalf("pendingCmd=%q, want whoami", m.view.pendingCmd)
+	}
+}
+
 // TestSyncBackStopsServing: esc from the serving step stops the listener
 // and returns to the operation select.
 func TestSyncBackStopsServing(t *testing.T) {

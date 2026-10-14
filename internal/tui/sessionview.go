@@ -22,7 +22,6 @@ type svMode int
 const (
 	svShell svMode = iota
 	svRun
-	svReplay
 )
 
 // Dial-dialog phases (shared by shell and run; replay skips them).
@@ -59,9 +58,12 @@ type cmdEntry struct {
 // command. The input line is stdin and never reaches a transcript
 // recorder (spec §4.14).
 type sessionViewState struct {
-	mode   svMode
-	replay []byte
-	name   string
+	mode svMode
+	seed []byte // prior transcript (continue from the sessions list)
+	name string
+
+	// openedFromSessions: esc returns to the sessions list, not Home.
+	openedFromSessions bool
 
 	// Per-invocation dial (address + protocol), filled by the dialog.
 	dialPhase int
@@ -115,15 +117,15 @@ func (s *sessionViewState) view(m *Model) string {
 			s.protoSel.inner())
 	}
 	_, rows := m.paneSize()
-	if s.mode == svReplay {
-		return titleStyle.Render("session — replay") + "\n" +
-			hintJoin(hint("Esc", "back")) + "\n\n" +
-			dimStyle.Render(s.name) + "\n\n" +
-			splitTail(string(s.replay), rows-4)
-	}
 	// Body only — the header (title + hints) sits outside the tail-fit so
-	// it is never scrolled away.
+	// it is never scrolled away. Prior transcript (continue) renders first.
 	var b strings.Builder
+	if len(s.seed) > 0 {
+		b.Write(s.seed)
+		if s.seed[len(s.seed)-1] != '\n' {
+			b.WriteByte('\n')
+		}
+	}
 	switch s.connState {
 	case connConnecting:
 		b.WriteString(dimStyle.Render("address: "+orDash(s.connect)+"  connecting…") + "\n")
@@ -270,9 +272,6 @@ func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.view.dialPhase != dialNone {
 			return m.updateDial(msg)
 		}
-		if m.view.mode == svReplay {
-			return m, nil
-		}
 		if msg.Type == tea.KeyEnter {
 			return m.submitREPL()
 		}
@@ -304,6 +303,13 @@ func (m *Model) submitREPL() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.view.input.SetValue("")
+	// Continue (opened from the sessions list) primes no dial dialogs —
+	// the first command opens them, then connects and runs.
+	if m.view.connect == "" && m.view.connState == connIdle {
+		m.view.pendingCmd = cmd
+		m.primeDial()
+		return m, nil
+	}
 	if m.view.mode == svShell && m.view.connState != connConnected {
 		m.view.pendingCmd = cmd
 		return m, tea.Batch(m.startConnect(), m.awaitMsg())
@@ -479,6 +485,30 @@ func (m *Model) needsAddrChoice() bool {
 	return p.Host != "" && p.IP != "" && p.Host != p.IP
 }
 
+// primeDial opens the address (if the profile has both) or protocol
+// dialog for a fresh connection. Continue defers this until the first
+// command; New Shell/Run raise it immediately.
+func (m *Model) primeDial() {
+	if m.needsAddrChoice() {
+		m.view.dialPhase = dialAddr
+		m.view.addrSel = newSelect("address", "auto", "ip", "domain")
+		return
+	}
+	// Only one address: pre-fill connect and go straight to protocol.
+	if p, ok := m.selectedProfile(); ok {
+		switch {
+		case p.IP != "" && p.Host == p.IP:
+			m.view.connect = "ip"
+		case p.Host != "":
+			m.view.connect = "domain"
+		case p.IP != "":
+			m.view.connect = "ip"
+		}
+	}
+	m.view.dialPhase = dialProto
+	m.view.protoSel = newSelect("protocol", protoOptions()...)
+}
+
 // beginSessionView opens a new shell or run REPL and primes the dial
 // dialog.
 func (m *Model) beginSessionView(mode svMode) tea.Cmd {
@@ -489,23 +519,7 @@ func (m *Model) beginSessionView(mode svMode) tea.Cmd {
 	m.page = pageSessionView
 	m.contentFocused = true
 	m.pageErr = ""
-	if m.needsAddrChoice() {
-		m.view.dialPhase = dialAddr
-		m.view.addrSel = newSelect("address", "auto", "ip", "domain")
-	} else {
-		// Only one address: pre-fill connect and go straight to protocol.
-		if p, ok := m.selectedProfile(); ok {
-			if p.IP != "" && p.Host == p.IP {
-				m.view.connect = "ip"
-			} else if p.Host != "" {
-				m.view.connect = "domain"
-			} else if p.IP != "" {
-				m.view.connect = "ip"
-			}
-		}
-		m.view.dialPhase = dialProto
-		m.view.protoSel = newSelect("protocol", protoOptions()...)
-	}
+	m.primeDial()
 	return nil
 }
 
@@ -540,15 +554,20 @@ func (m *Model) sessionBack() bool {
 		m.endSessionView()
 		return true
 	}
-	// REPL / replay: esc closes the session (recorded on close).
+	// REPL: esc closes the session (recorded on close). A continued session
+	// was opened from the sessions list — step back to it, not Home.
 	m.endSessionView()
+	if m.view.openedFromSessions {
+		m.page = pageSessions
+		m.contentFocused = true
+	}
 	return true
 }
 
 // recordSession persists the run/shell transcript as a vault SessionRec.
 // Spec §4.14: stdout only — command lines are stdin and never recorded.
 func (m *Model) recordSession() {
-	if m.store == nil || m.view.mode == svReplay || len(m.view.entries) == 0 {
+	if m.store == nil || len(m.view.entries) == 0 {
 		return
 	}
 	p, ok := m.selectedProfile()
