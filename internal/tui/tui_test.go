@@ -516,8 +516,9 @@ func TestDialAutoSkipsProtocol(t *testing.T) {
 	if m.view.dialPhase != dialAddr {
 		t.Fatalf("dialPhase = %d, want dialAddr (both addresses)", m.view.dialPhase)
 	}
-	// Cursor starts on "auto" — Enter accepts it. startConnect's cmd is
-	// returned but not executed (no server), so no goroutine is started.
+	// Cursor starts on "auto" — Enter accepts it. For shell mode the dial
+	// completion hands straight over to the shell handover (no probe); in
+	// a unit test there is no program, so it refuses cleanly with pageErr.
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.view.dialPhase != dialNone {
 		t.Fatalf("dialPhase = %d, want dialNone (auto skips protocol)", m.view.dialPhase)
@@ -528,11 +529,8 @@ func TestDialAutoSkipsProtocol(t *testing.T) {
 	if m.view.pin != "" {
 		t.Fatalf("pin = %q, want empty (auto failover)", m.view.pin)
 	}
-	if m.view.connState != connConnecting {
-		t.Fatalf("connState = %d, want connConnecting", m.view.connState)
-	}
-	if !strings.Contains(m.view.view(m), "connecting") {
-		t.Fatal("view should show the connecting state")
+	if m.pageErr == "" {
+		t.Fatal("handover without a program should set pageErr")
 	}
 }
 
@@ -652,9 +650,9 @@ func TestSessionContinueEscBackToList(t *testing.T) {
 	}
 }
 
-// TestContinueDialsOnFirstCommand: a continued session opens with the input
-// ready and NO dialog; the first Enter raises the protocol dialog and the
-// session switches to its own profile.
+// TestContinueDialsOnFirstCommand: a continued shell session opens with
+// no dialog; the first Enter raises the protocol dialog (shell has no
+// REPL — every Enter opens a shell handover once a target is chosen).
 func TestContinueDialsOnFirstCommand(t *testing.T) {
 	path := newTestVault(t, func(d *vault.Data) {
 		d.Profiles = append(d.Profiles,
@@ -688,13 +686,39 @@ func TestContinueDialsOnFirstCommand(t *testing.T) {
 	if got := st.Data().Settings.DefaultProfile; got != "p1" {
 		t.Fatalf("DefaultProfile=%q, want session's profile p1", got)
 	}
-	m.view.input.SetValue("whoami")
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.view.dialPhase != dialProto {
-		t.Fatalf("first command: dialPhase=%d, want dialProto", m.view.dialPhase)
+		t.Fatalf("first Enter: dialPhase=%d, want dialProto", m.view.dialPhase)
 	}
-	if m.view.pendingCmd != "whoami" {
-		t.Fatalf("pendingCmd=%q, want whoami", m.view.pendingCmd)
+}
+
+// Shell mode has no REPL: typed runes never reach a textinput, and the
+// handover result files the transcript into its entry and resets state
+// (prog == nil in tests — Restore is skipped, never panics).
+func TestShellHandoverState(t *testing.T) {
+	m := NewModel("unused.vps")
+	m.page = pageSessionView
+	m.view = sessionViewState{mode: svShell, dialPhase: dialNone, epoch: 7, input: newInput("", false)}
+	for _, r := range "whoami" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if got := m.view.input.Value(); got != "" {
+		t.Fatalf("shell input = %q, want empty (no REPL)", got)
+	}
+	idx := m.appendEntry("(shell)")
+	m.Update(handoverDoneMsg{epoch: 7, idx: idx, code: 3, transcript: []byte("up 3 days\n")})
+	e := m.view.entries[idx]
+	if !e.done || e.code != 3 {
+		t.Fatalf("entry = done:%v code:%d, want done/3", e.done, e.code)
+	}
+	if got := string(e.rec.Bytes()); got != "up 3 days\n" {
+		t.Fatalf("transcript = %q", got)
+	}
+	if m.view.busy {
+		t.Fatal("busy should clear after handover")
+	}
+	if m.view.connState != connDisconnected {
+		t.Fatalf("connState = %d, want connDisconnected", m.view.connState)
 	}
 }
 

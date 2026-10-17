@@ -201,13 +201,16 @@ func retryRun(ctx context.Context, p vault.Profile, verifier []byte, cmd string,
 }
 
 // ShellHooks are shellLoop's extension points: pinned transport, the
-// keystroke clock that gates reconnects, the TUI's reconnect notice, and
-// an optional renderer for retry notices (spec §6.3).
+// keystroke clock that gates reconnects, the TUI's reconnect notice, an
+// optional renderer for retry notices (spec §6.3), and an optional tee
+// that receives the same filtered stream written to stdout (the TUI's
+// transcript recorder).
 type ShellHooks struct {
 	Pinned      string
 	LastInput   func() time.Time
 	OnReconnect func(attempt int)
 	Notice      func(msg string)
+	Tee         io.Writer
 }
 
 // isFatal stops shellLoop without retrying: identity failures and the
@@ -226,6 +229,12 @@ func notHTTP(proto string) bool { return proto != "http" }
 // cancelled context aborts the reconnect loop.
 func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks ShellHooks) (int, error) {
 	pairs := dialPairs(p, hooks.Pinned, "", notHTTP)
+	// Where remote output lands: stdout, teed to the caller's recorder
+	// when set (TUI handover keeps session history).
+	var out io.Writer = os.Stdout
+	if hooks.Tee != nil {
+		out = io.MultiWriter(os.Stdout, hooks.Tee)
+	}
 	// Keystroke clock: updated by the pumps; tests inject hooks.LastInput.
 	var lastLocal atomic.Int64
 	lastLocal.Store(time.Now().UnixNano())
@@ -246,10 +255,15 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 			// done stops this connection's stdin consumer before a
 			// reconnect's new pump starts — no two consumers racing.
 			done := make(chan struct{})
-			code, perr := runShellPumps(conn, stdinCh, done, onLocal)
+			code, perr := runShellPumps(conn, stdinCh, done, onLocal, out)
 			close(done)
 			if perr == nil {
 				return code, nil
+			}
+			if errors.Is(perr, errDetach) {
+				// Ctrl+] — the connection is closed on purpose; the
+				// server SIGHUPs the remote shell. Never reconnect.
+				return 0, nil
 			}
 			err = perr // transport loss from a live shell → reconnect path
 		}

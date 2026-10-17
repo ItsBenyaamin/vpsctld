@@ -83,7 +83,7 @@ type sessionViewState struct {
 	entries    []cmdEntry
 	input      textinput.Model
 	busy       bool
-	pendingCmd string // shell: command queued while reconnecting
+	pendingCmd string // run: command queued until the dial dialog finishes
 
 	// Disconnect confirm (ctrl+c inside a session).
 	disconnectModal bool
@@ -127,6 +127,10 @@ func (s *sessionViewState) view(m *Model) string {
 		}
 	}
 	switch s.connState {
+	case connIdle:
+		if s.mode == svShell {
+			b.WriteString(dimStyle.Render("Enter: open a shell") + "\n\n")
+		}
 	case connConnecting:
 		b.WriteString(dimStyle.Render("address: "+orDash(s.connect)+"  connecting…") + "\n")
 		for _, l := range s.connLogs {
@@ -139,10 +143,13 @@ func (s *sessionViewState) view(m *Model) string {
 	case connDisconnected:
 		b.WriteString(dimStyle.Render("disconnected.") + "\n")
 		if s.mode == svShell {
-			b.WriteString(dimStyle.Render("type a command to reconnect") + "\n\n")
+			b.WriteString(dimStyle.Render("Enter: new shell") + "\n\n")
 		}
 	case connFailed:
 		b.WriteString(errStyle.Render(s.connErr) + "\n\n")
+		if s.mode == svShell {
+			b.WriteString(dimStyle.Render("Enter: retry") + "\n\n")
+		}
 	}
 	for i := range s.entries {
 		e := &s.entries[i]
@@ -160,7 +167,9 @@ func (s *sessionViewState) view(m *Model) string {
 			b.WriteString(errStyle.Render(e.err) + "\n")
 		}
 	}
-	if s.connState != connConnecting {
+	// Run mode has a REPL input line; shell mode never shows one — the
+	// real terminal is the input (handover), not a textinput.
+	if s.mode != svShell && s.connState != connConnecting {
 		b.WriteString(s.input.View())
 	}
 	// Tail-fit the body so the prompt stays visible in a small pane; the
@@ -192,6 +201,17 @@ type entryDoneMsg struct {
 	idx   int
 	code  int
 	err   error
+}
+
+// handoverDoneMsg: client.Shell returned after a terminal handover. The
+// transcript arrives as a plain byte slice — buf was local to the shell
+// goroutine, so the tea loop can append it to the recorder race-free.
+type handoverDoneMsg struct {
+	epoch      int
+	idx        int
+	code       int
+	err        error
+	transcript []byte
 }
 
 func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -265,12 +285,49 @@ func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.view.connState = connConnected
 		m.view.connLogs = nil
 		return m, nil
+	case handoverDoneMsg:
+		if msg.epoch != m.view.epoch {
+			return m, m.awaitMsg()
+		}
+		if m.prog != nil {
+			_ = m.prog.RestoreTerminal()
+		}
+		if msg.idx >= 0 && msg.idx < len(m.view.entries) {
+			e := &m.view.entries[msg.idx]
+			if len(msg.transcript) > 0 {
+				_, _ = e.rec.Write(msg.transcript)
+			}
+			e.done = true
+			e.code = msg.code
+			if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
+				e.err = msg.err.Error()
+			}
+		}
+		m.view.busy = false
+		m.view.connState = connDisconnected
+		m.view.connLogs = nil
+		m.view.connErr = ""
+		return m, nil
 	case tea.KeyMsg:
 		if m.view.disconnectModal {
 			return m.updateDisconnect(msg)
 		}
 		if m.view.dialPhase != dialNone {
 			return m.updateDial(msg)
+		}
+		// Shell mode has no REPL: every Enter opens a new SSH-parity
+		// handover (raw terminal on the real stdin/stdout); all other keys
+		// are ignored here — during handover the tea loop isn't even
+		// running, so ctrl+c is pure passthrough (spec §4.7).
+		if m.view.mode == svShell {
+			if msg.Type == tea.KeyEnter && !m.view.busy {
+				if m.view.connect == "" {
+					m.primeDial()
+					return m, nil
+				}
+				return m.beginHandover()
+			}
+			return m, nil
 		}
 		if msg.Type == tea.KeyEnter {
 			return m.submitREPL()
@@ -309,10 +366,6 @@ func (m *Model) submitREPL() (tea.Model, tea.Cmd) {
 		m.view.pendingCmd = cmd
 		m.primeDial()
 		return m, nil
-	}
-	if m.view.mode == svShell && m.view.connState != connConnected {
-		m.view.pendingCmd = cmd
-		return m, tea.Batch(m.startConnect(), m.awaitMsg())
 	}
 	idx := m.appendEntry(cmd)
 	return m, tea.Batch(m.runEntry(idx), m.awaitMsg())
@@ -400,8 +453,67 @@ func (m *Model) runEntry(idx int) tea.Cmd {
 	}
 }
 
+// beginHandover hands the terminal to the SSH-parity shell loop
+// (design: 2026-10-18 shell handover): ReleaseTerminal restores the real
+// terminal (cooked, no alt-screen), client.Shell runs raw-mode on the
+// actual stdin/stdout with reconnect-inside, and handoverDoneMsg restores
+// the TUI and files the transcript into the "(shell)" entry. The shell
+// goroutine only touches its local buf — the tea loop owns the recorder.
+// Notice/OnReconnect stay silent: ssh prints nothing either, and notices
+// would land on the user's real terminal mid-session.
+func (m *Model) beginHandover() (tea.Model, tea.Cmd) {
+	if m.prog == nil {
+		m.pageErr = "handover unavailable (no program)"
+		return m, nil
+	}
+	p, ok := m.selectedProfile()
+	if !ok {
+		m.pageErr = "no profile — enroll one first"
+		return m, nil
+	}
+	p.Connect = m.view.connect
+	verifier := verifierFor(p)
+	pin := m.view.pin
+	epoch := m.view.epoch
+	if m.view.cancel != nil {
+		m.view.cancel()
+		m.view.cancel = nil
+		m.view.ctx = nil
+	}
+	ctx := m.view.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	idx := m.appendEntry("(shell)")
+	m.view.connState = connConnecting
+	m.view.connLogs = nil
+	m.view.connErr = ""
+	if err := m.prog.ReleaseTerminal(); err != nil {
+		e := &m.view.entries[idx]
+		e.done = true
+		e.err = err.Error()
+		m.view.busy = false
+		m.view.connState = connFailed
+		return m, nil
+	}
+	ch := m.waiting
+	return m, tea.Batch(func() tea.Msg {
+		var buf bytes.Buffer
+		code, err := client.Shell(ctx, p, verifier, client.ShellHooks{
+			Pinned: pin,
+			Notice: func(string) {},
+			Tee: writerFunc(func(b []byte) (int, error) {
+				buf.Write(b)
+				return len(b), nil
+			}),
+		})
+		ch <- handoverDoneMsg{epoch: epoch, idx: idx, code: code, err: err, transcript: buf.Bytes()}
+		return nil
+	}, m.awaitMsg())
+}
+
 // updateDial drives the address + protocol select dialogs, then probes
-// the connection.
+// the connection (run) or starts the shell handover.
 func (m *Model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.view.dialPhase {
 	case dialAddr:
@@ -418,6 +530,9 @@ func (m *Model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.view.connect = "domain"
 				}
 				m.view.dialPhase = dialNone
+				if m.view.mode == svShell {
+					return m.beginHandover()
+				}
 				return m, tea.Batch(m.startConnect(), m.awaitMsg())
 			} else {
 				m.view.connect = choice
@@ -435,6 +550,9 @@ func (m *Model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.view.pin = choice
 			}
 			m.view.dialPhase = dialNone
+			if m.view.mode == svShell {
+				return m.beginHandover()
+			}
 			return m, tea.Batch(m.startConnect(), m.awaitMsg())
 		}
 	}

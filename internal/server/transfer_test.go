@@ -365,7 +365,7 @@ func TestTransferRunShellRegression(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = w.Close()
-	if code, err := client.Shell(testCtx(t), p, f.verifier, "", nil); err != nil || code != 0 {
+	if code, err := client.Shell(testCtx(t), p, f.verifier, client.ShellHooks{}); err != nil || code != 0 {
 		t.Fatalf("shell: code=%d err=%v", code, err)
 	}
 }

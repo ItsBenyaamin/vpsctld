@@ -74,6 +74,10 @@ type Model struct {
 	// waiting funnels async results back into the tea loop; awaitMsg re-arms
 	// itself until a terminal msg (done/err) arrives.
 	waiting chan tea.Msg
+
+	// prog is the live program — the shell handover releases/restores the
+	// terminal through it (nil in unit tests → handover refused).
+	prog *tea.Program
 }
 
 // NewModel returns the initial (locked Boot-page) model for the vault at
@@ -93,7 +97,9 @@ func NewModel(vaultPath string) *Model {
 // the user's vault. Deviation from the plan's (store, password) signature —
 // Boot must prompt, so the path alone suffices.
 func RunApp(vaultPath string) error {
-	p := tea.NewProgram(NewModel(vaultPath), tea.WithAltScreen())
+	model := NewModel(vaultPath)
+	p := tea.NewProgram(model, tea.WithAltScreen())
+	model.prog = p
 	_, err := p.Run()
 	return err
 }

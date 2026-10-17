@@ -237,8 +237,11 @@ func cmdShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return fail(err)
 	}
 	defer s.Close()
-	code, err := client.Shell(ctx, prof, verifier, *pin, func(attempt int) {
-		fmt.Fprintln(stderr, "— reconnected, new shell —")
+	code, err := client.Shell(ctx, prof, verifier, client.ShellHooks{
+		Pinned: *pin,
+		OnReconnect: func(attempt int) {
+			fmt.Fprintln(stderr, "— reconnected, new shell —")
+		},
 	})
 	if err != nil {
 		return fail(err)
