@@ -51,15 +51,16 @@ func DialWSNEnroll(ctx context.Context, e *pki.EnrollFile, noisePriv []byte) (io
 	})
 }
 
-// cleartextPorts returns the ports to try for one dial address: the
-// app port first, then 80 once when the address is a domain (terminating
-// fronts accept cleartext only on 80 — wsn design §3).
+// cleartextPorts returns the ports to try for one dial address: for a
+// domain, port 80 first — an HTTP(S) front owns it (redirect or direct
+// upgrade) while the raw app port behind a CF-style front accepts only
+// TLS and blackholes cleartext — then the app port as fallback. A bare
+// IP has no front: the app port only.
 func cleartextPorts(appPort int, isDomain bool) []int {
-	ports := []int{appPort}
 	if isDomain && appPort != 80 {
-		ports = append(ports, 80)
+		return []int{80, appPort}
 	}
-	return ports
+	return []int{appPort}
 }
 
 func dialWSNClear(ctx context.Context, addr string, ports []int, static *noise.DHKey, serverPub [32]byte) (io.ReadWriteCloser, error) {
@@ -79,7 +80,10 @@ func dialWSNClear(ctx context.Context, addr string, ports []int, static *noise.D
 
 func dialWSNOnce(ctx context.Context, addr string, port int, static *noise.DHKey, serverPub [32]byte) (io.ReadWriteCloser, error) {
 	target := net.JoinHostPort(addr, strconv.Itoa(port))
-	wc, _, err := websocket.Dial(ctx, "ws://"+target+"/ws", nil)
+	// Bounded dial; NetConn keeps the CALLER's ctx (lifetime rides on it).
+	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	wc, _, err := websocket.Dial(dctx, "ws://"+target+"/ws", nil)
+	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("wsn dial %s: %w", target, err)
 	}

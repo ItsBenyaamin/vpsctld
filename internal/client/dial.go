@@ -124,6 +124,29 @@ func dialPort(p vault.Profile, addr string) int {
 	return p.Port
 }
 
+// isDomainDial reports whether we are dialing the enrolled DOMAIN rather
+// than the bare IP. The domain may sit behind a TLS-terminating proxy
+// (Cloudflare edge serving a publicly-trusted cert), so its leg verifies
+// against the system roots PLUS the pinned CA; the IP leg stays pinned-only.
+func isDomainDial(p vault.Profile, addr string) bool {
+	return p.Host != "" && p.Host != p.IP && addr == p.Host
+}
+
+// v4Addr rewrites a hostname to its first A record so a broken v6 route
+// (e.g. a local tunnel hijacking ::/0 and RST-ing) cannot blackhole the
+// dial; IP literals and names without an A record pass through. TLS
+// identity is unaffected: ServerName already carries the cert identity.
+func v4Addr(host string) string {
+	if net.ParseIP(host) != nil {
+		return host
+	}
+	ips, err := net.DefaultResolver.LookupIP(context.Background(), "ip4", host)
+	if err != nil || len(ips) == 0 {
+		return host
+	}
+	return ips[0].String()
+}
+
 // Dial opens a mTLS connection to the profile and writes the branch magic.
 // Identity failures wrap ErrServerIdentity. It tries the preferred address
 // first, then the other (see dialTargets).
@@ -139,7 +162,7 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
 	return dialAddrs(ctx, p, connect, func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
-		return dialTLS(ctx, addr, p.IdentityHost(), dialPort(p, addr), p.ServerVerifyCA, &cert)
+		return dialTLS(ctx, addr, p.IdentityHost(), dialPort(p, addr), p.ServerVerifyCA, &cert, isDomainDial(p, addr))
 	})
 }
 
@@ -226,7 +249,7 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 	for _, addr := range targets {
 		port := dialPort(eph, addr)
 		debugf("enroll dial %s:%d identity=%s", addr, port, identity)
-		c, err := dialTLS(ctx, addr, identity, port, e.ServerVerifyCA, nil)
+		c, err := dialTLS(ctx, addr, identity, port, e.ServerVerifyCA, nil, isDomainDial(eph, addr))
 		if err == nil {
 			debugf("enroll dial %s:%d ok", addr, port)
 			return c, nil
@@ -287,14 +310,19 @@ func wrapDialIdentity(p vault.Profile, err error) error {
 // dialTLS connects to address (the dialed host) while verifying the cert
 // against serverName (the identity host — the domain when present). Splitting
 // the two is what lets a client reach the server by IP while the cert keeps
-// its domain SAN (design review 2026-10-11).
-func dialTLS(ctx context.Context, address, serverName string, port int, verifyCA []byte, cert *tls.Certificate) (io.ReadWriteCloser, error) {
-	cfg, err := clientTLSConfig(serverName, verifyCA, cert)
+// its domain SAN (design review 2026-10-11). Hostnames dial IPv4 first
+// (v4Addr). trustSystem widens the pool to system roots + pin (domain leg).
+func dialTLS(ctx context.Context, address, serverName string, port int, verifyCA []byte, cert *tls.Certificate, trustSystem bool) (io.ReadWriteCloser, error) {
+	cfg, err := clientTLSConfig(serverName, verifyCA, cert, trustSystem)
 	if err != nil {
 		return nil, err
 	}
 	d := &tls.Dialer{Config: cfg}
-	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(address, strconv.Itoa(port)))
+	// One dial (connect + handshake) is bounded so a blackholed path fails
+	// over instead of hanging the walk; the connection outlives this ctx.
+	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	c, err := d.DialContext(dctx, "tcp", net.JoinHostPort(v4Addr(address), strconv.Itoa(port)))
 	if err != nil {
 		if isIdentityError(err) {
 			return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
@@ -309,8 +337,19 @@ func dialTLS(ctx context.Context, address, serverName string, port int, verifyCA
 	return c, nil
 }
 
-func clientTLSConfig(serverName string, verifyCA []byte, cert *tls.Certificate) (*tls.Config, error) {
-	pool := x509.NewCertPool()
+func clientTLSConfig(serverName string, verifyCA []byte, cert *tls.Certificate, trustSystem bool) (*tls.Config, error) {
+	var pool *x509.CertPool
+	if trustSystem {
+		// Domain leg: the front may be a TLS-terminating proxy (Cloudflare)
+		// whose publicly-trusted cert must pass, while the pinned CA keeps
+		// accepting a directly-served server cert.
+		pool, _ = x509.SystemCertPool()
+		if pool == nil {
+			pool = x509.NewCertPool()
+		}
+	} else {
+		pool = x509.NewCertPool()
+	}
 	if len(verifyCA) > 0 && !pool.AppendCertsFromPEM(verifyCA) {
 		return nil, errors.New("invalid server verify CA")
 	}

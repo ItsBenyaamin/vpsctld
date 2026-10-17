@@ -118,6 +118,10 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 	defer rw.Close()
 	stop := connCloser(ctx, rw)
 	defer stop()
+	// Bound the challenge too — a silent server must fail, not hang.
+	if conn, ok := rw.(net.Conn); ok {
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	}
 	fw := protocol.NewFrameWriter(rw)
 	if err := doChallenge(rw, fw, verifier); err != nil {
 		return err
@@ -218,6 +222,10 @@ func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, loca
 	defer rw.Close()
 	stop := connCloser(ctx, rw)
 	defer stop()
+	// Bound the challenge too — a silent server must fail, not hang.
+	if conn, ok := rw.(net.Conn); ok {
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	}
 	fw := protocol.NewFrameWriter(rw)
 	if err := doChallenge(rw, fw, verifier); err != nil {
 		return err

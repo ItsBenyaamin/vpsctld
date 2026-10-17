@@ -88,7 +88,7 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 	// pair's single address (the other address is a later walk group).
 	var last error
 	for _, addr := range dialTargets(p, "") {
-		u := url.URL{Scheme: "http", Host: net.JoinHostPort(addr, strconv.Itoa(p.Port)), Path: "/"}
+		u := url.URL{Scheme: "http", Host: net.JoinHostPort(v4Addr(addr), strconv.Itoa(p.Port)), Path: "/"}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 		if err != nil {
 			return 0, false, err

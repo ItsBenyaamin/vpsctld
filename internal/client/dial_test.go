@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -277,5 +278,197 @@ func TestDialEnrollIdentityAtIPFirstTerminal(t *testing.T) {
 	}
 	if errors.Is(err, ErrServerIdentityDomain) {
 		t.Fatalf("err = %v, must not be the Domain flavour on ip pin", err)
+	}
+}
+
+// v4Addr: literals and names without an A record pass through; a name with
+// one collapses to its first A record so a broken v6 route cannot blackhole
+// the dial (TLS ServerName still carries the identity).
+func TestV4Addr(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"ipv4 literal", "192.0.2.1", "192.0.2.1"},
+		{"ipv6 literal", "2001:db8::1", "2001:db8::1"},
+		{"localhost resolves v4", "localhost", "127.0.0.1"},
+		{"no a record passes through", "no-such-host.invalid", "no-such-host.invalid"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := v4Addr(c.in); got != c.want {
+				t.Fatalf("v4Addr(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// signedTLSListener serves TLS with a leaf for "localhost" signed by a
+// throwaway CA and returns that CA's PEM plus an unrelated second CA — the
+// pair needed to probe trust modes.
+func signedTLSListener(t *testing.T) (port int, goodCA, wrongCA []byte) {
+	t.Helper()
+	mintCA := func() (*x509.Certificate, *ecdsa.PrivateKey, []byte) {
+		priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber:          big.NewInt(1),
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			IsCA:                  true,
+			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+			BasicConstraintsValid: true,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert, priv, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	}
+	ca, caKey, caPEM := mintCA()
+	wrong, _, wrongPEM := mintCA()
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"localhost"},
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, ca, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKeyDER, err := x509.MarshalECPrivateKey(leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := tls.X509KeyPair(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: leafKeyDER}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{leaf}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(io.Discard, c); _ = c.Close() }()
+		}
+	}()
+	_ = wrong // used via wrongPEM
+	return ln.Addr().(*net.TCPAddr).Port, caPEM, wrongPEM
+}
+
+// Trust matrix: the pin is authoritative in both modes (pinned CA accepted,
+// foreign CA rejected — the system pool must not weaken identity), and
+// trustSystem additionally merges the OS roots so a proxy's publicly-
+// trusted cert can pass on the domain leg.
+func TestClientTLSConfigTrustSystem(t *testing.T) {
+	port, goodCA, wrongCA := signedTLSListener(t)
+
+	handshake := func(t *testing.T, pin []byte, trustSystem bool) error {
+		t.Helper()
+		cfg, err := clientTLSConfig("localhost", pin, nil, trustSystem)
+		if err != nil {
+			return err
+		}
+		c, err := tls.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), cfg)
+		if err != nil {
+			return err
+		}
+		return c.Close()
+	}
+	for _, c := range []struct {
+		name        string
+		pin         []byte
+		trustSystem bool
+		wantOK      bool
+	}{
+		{"pin accepted, pin-only", goodCA, false, true},
+		{"pin accepted, system mode", goodCA, true, true},
+		{"foreign CA rejected, pin-only", wrongCA, false, false},
+		{"foreign CA rejected, system mode", wrongCA, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := handshake(t, c.pin, c.trustSystem)
+			if c.wantOK && err != nil {
+				t.Fatalf("handshake: %v, want ok", err)
+			}
+			if !c.wantOK {
+				var ua x509.UnknownAuthorityError
+				if !errors.As(err, &ua) {
+					t.Fatalf("err = %v, want UnknownAuthorityError", err)
+				}
+			}
+		})
+	}
+
+	// The system-mode pool must carry more roots than the pin-only pool —
+	// proof the OS roots were merged (skipped if the env has no system pool).
+	if sys, err := x509.SystemCertPool(); err == nil && sys != nil && len(sys.Subjects()) > 0 {
+		pinOnly, _ := clientTLSConfig("localhost", goodCA, nil, false)
+		systemy, _ := clientTLSConfig("localhost", goodCA, nil, true)
+		if n, m := len(systemy.RootCAs.Subjects()), len(pinOnly.RootCAs.Subjects()); n <= m {
+			t.Fatalf("system-mode pool has %d roots, pin-only %d — OS roots not merged", n, m)
+		}
+	}
+}
+
+// A dial (connect + TLS handshake) is bounded by attemptTimeout: a server
+// that accepts and then goes silent fails fast, so the failover walk moves
+// on instead of hanging (the blackholed-path case). The returned conn is
+// not ctx-bound, so a successful dial is unaffected.
+func TestDialTLSAttemptTimeout(t *testing.T) {
+	old := attemptTimeout
+	attemptTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { attemptTimeout = old })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		var held []net.Conn
+		defer func() {
+			for _, c := range held {
+				_ = c.Close()
+			}
+		}()
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			held = append(held, c) // accept, then say nothing
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	start := time.Now()
+	_, err = dialTLS(context.Background(), "127.0.0.1", "localhost", port, nil, nil, false)
+	if err == nil {
+		t.Fatal("silent server must time out")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) && !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("err = %v, want a timeout", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("dial took %s — attemptTimeout not applied", elapsed)
 	}
 }

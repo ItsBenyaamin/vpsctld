@@ -7,10 +7,11 @@ import (
 )
 
 func TestCleartextPorts(t *testing.T) {
-	// Domain, advertised 443 → 443 then 80 fallback.
-	// ponytail: single fallback port — CDNs only accept cleartext on 80.
-	if got := cleartextPorts(443, true); len(got) != 2 || got[0] != 443 || got[1] != 80 {
-		t.Fatalf("cleartextPorts(443, true) = %v, want [443 80]", got)
+	// Domain, advertised 443 → 80 first (the HTTP front owns it —
+	// redirect or direct upgrade), then the app port as fallback.
+	// ponytail: a silent 80 costs one OS TCP timeout before the app port.
+	if got := cleartextPorts(443, true); len(got) != 2 || got[0] != 80 || got[1] != 443 {
+		t.Fatalf("cleartextPorts(443, true) = %v, want [80 443]", got)
 	}
 	// Domain already on 80 → no duplicate.
 	if got := cleartextPorts(80, true); len(got) != 1 || got[0] != 80 {

@@ -276,3 +276,72 @@ func TestExitCode(t *testing.T) {
 		}
 	}
 }
+
+// (g) a remembered successful pair is attempted first on the next walk
+// (per-profile stickiness), and profiles without an ID never store.
+func TestWithFailoverSticksToLastGood(t *testing.T) {
+	p := vault.Profile{ID: t.Name()}
+	lastGood.Delete(p.ID)
+	t.Cleanup(func() { lastGood.Delete(p.ID) })
+	pairs := []dialPair{{Addr: "h", Proto: "tcp"}, {Addr: "h", Proto: "ws"}}
+
+	run := func() (string, []string, error) {
+		var order []string
+		proto, err := withFailover(context.Background(), p, pairs, nil,
+			func(_ context.Context, _ vault.Profile, pr string) error {
+				order = append(order, pr)
+				if pr == "tcp" {
+					return errors.New("dead")
+				}
+				return nil
+			})
+		return proto, order, err
+	}
+	if proto, order, err := run(); err != nil || proto != "ws" {
+		t.Fatalf("run1: proto=%q err=%v, want ws/nil", proto, err)
+	} else if len(order) != 2 || order[0] != "tcp" {
+		t.Fatalf("run1 order = %v, want [tcp ws] (no memory yet)", order)
+	}
+	if _, order, err := run(); err != nil {
+		t.Fatalf("run2: %v", err)
+	} else if len(order) != 1 || order[0] != "ws" {
+		t.Fatalf("run2 order = %v, want [ws] alone (sticky — no wasted tcp attempt)", order)
+	}
+	// Empty ID: no promotion, canonical order untouched.
+	if out := promoteLastGood(vault.Profile{}, pairs); out[0].Proto != "tcp" {
+		t.Fatalf("empty ID promoted to %v", out)
+	}
+}
+
+// Reverse-proxy profiles skip tcp on the domain group — an HTTP(S) front
+// cannot carry raw tcp — while pinned tcp and the IP group keep it.
+func TestDialPairsReverseProxySkipsDomainTCP(t *testing.T) {
+	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1", ReverseProxy: true}
+	got := dialPairs(p, "", "", nil)
+	if len(got) != 11 { // 12 − domain tcp
+		t.Fatalf("len = %d, want 11", len(got))
+	}
+	if got[0].Addr != "h.example.com" || got[0].Proto != "ws" {
+		t.Fatalf("pairs[0] = %+v, want {h.example.com ws}", got[0])
+	}
+	for _, pr := range got {
+		if pr.Addr == "h.example.com" && pr.Proto == "tcp" {
+			t.Fatal("domain tcp leaked into the walk")
+		}
+	}
+	// Pinned tcp still walks both addresses — the user asked for it.
+	if pinned := dialPairs(p, "tcp", "", nil); len(pinned) != 2 {
+		t.Fatalf("pinned pairs = %v, want 2 tcp pairs", pinned)
+	}
+	// Domain-only reverse proxy: tcp is the only tcp path — keep it.
+	solo := dialPairs(vault.Profile{Host: "h.example.com", ReverseProxy: true}, "", "", nil)
+	var kept bool
+	for _, pr := range solo {
+		if pr.Proto == "tcp" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatal("domain-only reverse proxy lost tcp entirely")
+	}
+}

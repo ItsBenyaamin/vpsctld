@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"vpscontroller/internal/vault"
 )
@@ -56,6 +58,12 @@ type dialPair struct {
 // connect reorders the address groups (chosen first) but keeps both —
 // the other address is the next GROUP, not an in-dial fallback.
 // filter (nil = none) drops protocols from both groups (shell: no http).
+// A reverse-proxy front terminates HTTP(S) only (wss→ws, grpc, wsn on
+// 80/443): raw tcp on the public name cannot traverse it, so the domain
+// group skips tcp whenever the IP group exists to carry it — paying a
+// full CF timeout on every command for a leg that can never win.
+// ponytail: a front that DOES proxy raw tcp (nginx stream on 443) loses
+// the domain-tcp leg here; add a per-profile knob if that ever appears.
 func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto string) bool) []dialPair {
 	protos := failoverOrder(pinnedProto)
 	if filter != nil {
@@ -70,7 +78,13 @@ func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto s
 	addrs := dialTargets(p, connect)
 	pairs := make([]dialPair, 0, len(addrs)*len(protos))
 	for _, addr := range addrs {
+		skipTCP := p.ReverseProxy && pinnedProto != "tcp" &&
+			addr == p.Host && p.Host != "" && p.Host != p.IP &&
+			p.IP != "" && p.IP != p.Host
 		for _, proto := range protos {
+			if skipTCP && proto == "tcp" {
+				continue
+			}
 			pairs = append(pairs, dialPair{Addr: addr, Proto: proto})
 		}
 	}
@@ -98,14 +112,59 @@ func isDefinitive(err error) bool {
 	return errors.As(err, &ri)
 }
 
+// attemptTimeout bounds one TCP/TLS/ws dial (connect + handshake) so a
+// blackholed path fails over instead of hanging the whole walk — grpc in
+// particular waits on its own state machine with no other deadline. Run
+// streams are NOT bounded by this (commands may run for hours).
+// Test-overridable. ponytail: 10s covers slow links; lower it if false
+// "unreachable" reports appear on slow first attempts.
+var attemptTimeout = 10 * time.Second
+
+// lastGood remembers the successful pair per profile so the next walk tries
+// it first instead of re-paying every failed leg (the TUI re-dials per
+// command). ponytail: process-lifetime only — a stale pair costs one
+// attemptTimeout at worst before the canonical order resumes.
+var lastGood sync.Map // profile ID → dialPair
+
+// promoteLastGood returns pairs with the profile's remembered successful
+// pair moved to the front (no-op when there is none or it is not in the
+// walk — e.g. after a profile edit or a protocol filter).
+func promoteLastGood(p vault.Profile, pairs []dialPair) []dialPair {
+	if p.ID == "" {
+		return pairs
+	}
+	v, ok := lastGood.Load(p.ID)
+	if !ok {
+		return pairs
+	}
+	good, ok := v.(dialPair)
+	if !ok || len(pairs) == 0 || pairs[0] == good {
+		return pairs
+	}
+	for i, pr := range pairs {
+		if pr == good {
+			out := make([]dialPair, 0, len(pairs))
+			out = append(out, good)
+			out = append(out, pairs[:i]...)
+			out = append(out, pairs[i+1:]...)
+			return out
+		}
+	}
+	return pairs
+}
+
 // withFailover walks pairs through fn until one (address, protocol) pair
 // succeeds. Transport-class failures trigger onNotice and the walk
 // continues; definitive errors return immediately; an exhausted walk
 // returns the last transport cause (spec §6.3). fn receives a copy of the
-// profile with Connect pinned to the pair's address.
+// profile with Connect pinned to the pair's address. Dial attempts bound
+// themselves with attemptTimeout (dial helpers) — a run fn may stream
+// for hours, so the walk itself adds no deadline. A remembered success
+// (lastGood) is tried first.
 func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 	onNotice func(proto string, cause error, next string),
 	fn func(ctx context.Context, p vault.Profile, proto string) error) (string, error) {
+	pairs = promoteLastGood(p, pairs)
 	var last error
 	for i, pair := range pairs {
 		if err := ctx.Err(); err != nil {
@@ -119,6 +178,9 @@ func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 		}
 		err := fn(ctx, p2, pair.Proto)
 		if err == nil {
+			if p.ID != "" {
+				lastGood.Store(p.ID, pair)
+			}
 			return pair.Proto, nil
 		}
 		if isDefinitive(err) {

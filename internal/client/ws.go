@@ -22,15 +22,19 @@ func DialWS(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
-	cfg, err := clientTLSConfig(p.IdentityHost(), p.ServerVerifyCA, &cert)
+	cfg, err := clientTLSConfig(p.IdentityHost(), p.ServerVerifyCA, &cert, isDomainDial(p, p.DialHost()))
 	if err != nil {
 		return nil, err
 	}
 	// Custom TLSClientConfig: automatic HTTP/2 stays off, so the mux sees a
 	// plain HTTP/1.1 upgrade, never an h2 preface.
 	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}}
-	u := "wss://" + net.JoinHostPort(p.DialHost(), strconv.Itoa(dialPort(p, p.DialHost()))) + "/ws"
-	wc, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: hc})
+	u := "wss://" + net.JoinHostPort(v4Addr(p.DialHost()), strconv.Itoa(dialPort(p, p.DialHost()))) + "/ws"
+	// Bounded dial; NetConn must keep the CALLER's ctx (connection lifetime
+	// rides on it — canceling a dial-scoped ctx would kill a live conn).
+	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	wc, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPClient: hc})
+	cancel()
 	if err != nil {
 		if isIdentityError(err) {
 			return nil, wrapDialIdentity(p, err)

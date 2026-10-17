@@ -29,14 +29,18 @@ func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
-	cfg, err := clientTLSConfig(p.IdentityHost(), p.ServerVerifyCA, &cert)
+	cfg, err := clientTLSConfig(p.IdentityHost(), p.ServerVerifyCA, &cert, isDomainDial(p, p.DialHost()))
 	if err != nil {
 		return nil, err
 	}
-	addr := net.JoinHostPort(p.DialHost(), strconv.Itoa(dialPort(p, p.DialHost())))
+	addr := net.JoinHostPort(v4Addr(p.DialHost()), strconv.Itoa(dialPort(p, p.DialHost())))
 
 	d := tls.Dialer{Config: cfg}
-	tc, err := d.DialContext(ctx, "tcp", addr)
+	// One bounded window (probe dial + READY wait) so a dead path fails over;
+	// the tunnel STREAM below rides the caller's ctx — it may run for hours.
+	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	tc, err := d.DialContext(dctx, "tcp", addr)
 	if err != nil {
 		if isIdentityError(err) {
 			return nil, wrapDialIdentity(p, err)
@@ -59,9 +63,9 @@ func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 			_ = cc.Close()
 			return nil, errors.New("grpc connection shut down")
 		}
-		if !cc.WaitForStateChange(ctx, st) {
+		if !cc.WaitForStateChange(dctx, st) {
 			_ = cc.Close()
-			return nil, ctx.Err()
+			return nil, dctx.Err()
 		}
 	}
 	stream, err := tunnel.NewTunnelClient(cc).Session(ctx)

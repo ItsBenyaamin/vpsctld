@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"sync/atomic"
 	"time"
@@ -97,6 +98,10 @@ func streamRunner(dial dialFn) runFn {
 			return 0, false, err
 		}
 		defer func() { _ = conn.Close() }()
+		// Bound challenge+ack; cleared before the long-lived stdout stream.
+		if nc, ok := conn.(net.Conn); ok {
+			_ = nc.SetDeadline(time.Now().Add(10 * time.Second))
+		}
 		fw := protocol.NewFrameWriter(conn)
 		if err := doChallenge(conn, fw, verifier); err != nil {
 			return 0, false, err
@@ -108,6 +113,9 @@ func streamRunner(dial dialFn) runFn {
 		}
 		if err := awaitAck(conn); err != nil {
 			return 0, false, err
+		}
+		if nc, ok := conn.(net.Conn); ok {
+			_ = nc.SetDeadline(time.Time{})
 		}
 		code, err := consumeRunFrames(conn, stdout)
 		return code, true, err
@@ -288,6 +296,10 @@ func openShell(ctx context.Context, p vault.Profile, verifier []byte, pairs []di
 			return err
 		}
 		fw := protocol.NewFrameWriter(c)
+		// Bound challenge+ack; cleared before the interactive shell.
+		if nc, ok := c.(net.Conn); ok {
+			_ = nc.SetDeadline(time.Now().Add(10 * time.Second))
+		}
 		if err := doChallenge(c, fw, verifier); err != nil {
 			_ = c.Close()
 			return err
@@ -310,6 +322,9 @@ func openShell(ctx context.Context, p vault.Profile, verifier []byte, pairs []di
 		if err := awaitAck(c); err != nil {
 			_ = c.Close()
 			return err
+		}
+		if nc, ok := c.(net.Conn); ok {
+			_ = nc.SetDeadline(time.Time{})
 		}
 		conn = c
 		return nil

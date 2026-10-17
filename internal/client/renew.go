@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"time"
 
 	"vpscontroller/internal/protocol"
@@ -20,6 +21,10 @@ func RenewCert(ctx context.Context, p vault.Profile, verifier []byte) ([]byte, e
 		return nil, err
 	}
 	defer rw.Close()
+	// Bound the whole short exchange — challenge through cert response.
+	if conn, ok := rw.(net.Conn); ok {
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	}
 	w := protocol.NewFrameWriter(rw)
 	if err := doChallenge(rw, w, verifier); err != nil {
 		return nil, err

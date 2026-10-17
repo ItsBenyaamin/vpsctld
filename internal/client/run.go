@@ -24,6 +24,12 @@ func RunOnce(ctx context.Context, p vault.Profile, verifier []byte, cmd string, 
 		return 0, err
 	}
 	defer rw.Close()
+	// Bound the challenge round-trip too: a silent server on an established
+	// connection must fail the attempt, not hang the command (the ACK
+	// deadline below only started after the challenge before).
+	if conn, ok := rw.(net.Conn); ok {
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	}
 	fw := protocol.NewFrameWriter(rw)
 	if err := doChallenge(rw, fw, verifier); err != nil {
 		return 0, err
