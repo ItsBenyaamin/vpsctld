@@ -323,10 +323,16 @@ func (s *Stream) Write(p []byte) (int, error) {
 // Close zeroes (drops) the cipher states and closes the underlying
 // connection when we own one. Idempotent. flynn/noise keeps key material in
 // unexported fields, so releasing the references is the strongest zeroing
-// available at this layer.
+// available at this layer. The transport closes FIRST: a concurrent Read or
+// Write may be parked in IO while holding rmu/wmu, and taking those locks
+// before unblocking it deadlocks (the detach hang).
 func (s *Stream) Close() error {
 	if s.closed.Swap(true) {
 		return nil
+	}
+	var err error
+	if s.closer != nil {
+		err = s.closer.Close()
 	}
 	s.wmu.Lock()
 	s.send = nil
@@ -335,10 +341,7 @@ func (s *Stream) Close() error {
 	s.recv = nil
 	s.rbuf = nil
 	s.rmu.Unlock()
-	if s.closer != nil {
-		return s.closer.Close()
-	}
-	return nil
+	return err
 }
 
 func (s *Stream) writeChunk(chunk []byte) error {

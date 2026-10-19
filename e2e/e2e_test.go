@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+
 	"strings"
 	"sync"
 	"testing"
@@ -139,6 +140,63 @@ func TestE2EMatrix(t *testing.T) {
 				_, _ = cmd.Process.Wait()
 			}
 		})
+	}
+}
+
+// TestE2EShellDetach: Ctrl+] detaches the live shell promptly (exit 0) and
+// frees the server-side session slot for the next session. Regressions here
+// strand the single slot until an idle timeout or a daemon restart.
+func TestE2EShellDetach(t *testing.T) {
+	srv := startServer(t)
+	cfgDir := filepath.Join(t.TempDir(), "client")
+	setupClient(t, srv, cfgDir, "detachdev", srv.caFP)
+
+	bin := buildBinaries(t)
+	stdinR, stdinW := io.Pipe()
+	cmd := exec.Command(bin.vpsctl, "shell", "--profile", "detachdev", "--protocol", "wsn")
+	cmd.Env = clientEnv(cfgDir)
+	cmd.Stdin = stdinR
+	outBuf := newSyncOutput()
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdinW.Close()
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	}()
+	if _, err := io.WriteString(stdinW, vaultPass+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Second)
+	if _, err := io.WriteString(stdinW, "echo detach-ready\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitForOutput(t, outBuf, "detach-ready", 15*time.Second)
+
+	if _, err := io.WriteString(stdinW, "\x1d"); err != nil {
+		t.Fatal(err)
+	}
+	// Close the pipe: exec's stdin copier blocks on an open parent pipe, so
+	// Wait never returns even though the client has exited cleanly.
+	_ = stdinW.Close()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("detach exit: %v; output:\n%s", err, outBuf.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("still running 5s after Ctrl+]; output:\n%s", outBuf.String())
+	}
+
+	// The slot must be free: a new session connects immediately.
+	out, code := runClient(t, cfgDir, "run", "--profile", "detachdev", "--protocol", "wsn", "--", "true")
+	if code != 0 || strings.Contains(out, "server busy") {
+		t.Fatalf("session after detach: exit %d, output:\n%s", code, out)
 	}
 }
 

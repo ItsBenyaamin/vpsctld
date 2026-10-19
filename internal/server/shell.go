@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 
@@ -15,7 +17,9 @@ import (
 
 // shell runs an interactive bash in a PTY (spec §5.7): winsize from Hello,
 // Stdin ↔ PTY, PTY → Stdout streaming, exactly one TypeExit. Kill-on-
-// disconnect: closing the PTY (on conn loss or idle) SIGHUPs the child.
+// disconnect: a lost client signals the process tree down (closing the PTY
+// alone never wakes a blocking read on the non-pollable master fd — that
+// leaked the session slot). Kill-on-idle and the idle arm are unchanged.
 func (c *Core) shell(ctx context.Context, fw *frameWriter, rw io.Reader, entry *opEntry, h protocol.Hello) error {
 	rows, cols := uint16(h.Rows), uint16(h.Cols)
 	if rows == 0 {
@@ -56,24 +60,27 @@ func (c *Core) shell(ctx context.Context, fw *frameWriter, rw io.Reader, entry *
 				entry.record(b)
 			}
 			if rerr != nil {
-				return // bash exited (EIO) or the PTY was closed
+				return // bash exited (EIO) — every slave holder is gone
 			}
 		}
 	}()
 
-	// client frames → PTY; a read error closes the PTY, which tears the
-	// process tree down (kill-on-disconnect).
+	// client frames → PTY; a lost client (or a broken PTY write) wakes the
+	// main goroutine to signal the tree down.
+	clientLost := make(chan struct{})
 	go func() {
 		for {
 			typ, payload, err := protocol.ReadFrame(rw)
 			fw.touch()
 			if err != nil {
+				close(clientLost)
 				_ = ptmx.Close()
 				return
 			}
 			switch typ {
 			case protocol.TypeStdin:
 				if _, err := ptmx.Write(payload); err != nil {
+					close(clientLost)
 					_ = ptmx.Close()
 					return
 				}
@@ -88,11 +95,30 @@ func (c *Core) shell(ctx context.Context, fw *frameWriter, rw io.Reader, entry *
 		}
 	}()
 
+	// shutdown signals the whole process group (pty.Start makes bash the
+	// group leader) and waits for the pump: the PTY read only returns EIO
+	// once every slave holder is gone. SIGHUP first (bash resends it to
+	// its jobs); SIGKILL if the pump is still stuck. Only this goroutine
+	// signals — never after cmd.Wait freed the pid for reuse.
+	shutdown := func() {
+		if cmd.Process == nil {
+			return
+		}
+		pid := cmd.Process.Pid
+		_ = syscall.Kill(-pid, syscall.SIGHUP)
+		select {
+		case <-pumpDone:
+		case <-time.After(2 * time.Second):
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			<-pumpDone
+		}
+	}
 	select {
 	case <-pumpDone: // bash exited
+	case <-clientLost:
+		shutdown()
 	case <-ctx.Done(): // connection torn down
-		_ = ptmx.Close()
-		<-pumpDone
+		shutdown()
 	}
 	_ = ptmx.Close()
 	code := 0

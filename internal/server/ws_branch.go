@@ -146,7 +146,16 @@ func (w *wsConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (w *wsConn) Close() error { return w.ws.Close(websocket.StatusNormalClosure, "") }
+// CloseNow: a graceful close waits for the peer's close frame, which a dead
+// client never sends — the handler would wedge and leak the connection (the
+// orphaned-session-slot bug).
+func (w *wsConn) Close() error {
+	err := w.ws.CloseNow()
+	if w.raw != nil {
+		_ = w.raw.Close()
+	}
+	return err
+}
 
 func (w *wsConn) SetDeadline(t time.Time) error      { return w.raw.SetDeadline(t) }
 func (w *wsConn) SetReadDeadline(t time.Time) error  { return w.raw.SetReadDeadline(t) }
