@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 
 	"vpscontroller/internal/protocol"
@@ -17,6 +18,10 @@ const maxStdoutChunk = 32 << 10
 // is written — even when the command cannot start (spec §5.7).
 func (c *Core) run(ctx context.Context, fw *frameWriter, entry *opEntry, h protocol.Hello) error {
 	cmd := exec.CommandContext(ctx, "/bin/bash", "-c", h.Cmd)
+	// ssh parity: remote commands inherit the client's TERM (colors).
+	if h.Term != "" {
+		cmd.Env = append(os.Environ(), "TERM="+h.Term)
+	}
 	sink := &frameSink{fw: fw, entry: entry}
 	cmd.Stdout = sink
 	cmd.Stderr = sink // identical writer → os/exec serializes both streams

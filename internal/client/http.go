@@ -79,7 +79,7 @@ func RunHTTP(ctx context.Context, p vault.Profile, verifier []byte, cmd string, 
 // sealed response carried an Ack.
 func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd string, w io.Writer) (code int, acked bool, err error) {
 	body, finish, err := BuildHTTPBody(p, verifier, protocol.Hello{
-		Session: "run", OpID: op, Ts: time.Now().Unix(), Cmd: cmd,
+		Session: "run", OpID: op, Ts: time.Now().Unix(), Cmd: cmd, Term: termEnv(),
 	})
 	if err != nil {
 		return 0, false, err

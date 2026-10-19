@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 
 	"github.com/creack/pty"
@@ -24,6 +25,11 @@ func (c *Core) shell(ctx context.Context, fw *frameWriter, rw io.Reader, entry *
 		cols = 80
 	}
 	cmd := exec.Command("/bin/bash")
+	// ssh parity: the client's TERM reaches the remote environment —
+	// without it `clear` fails and every program drops colors.
+	if h.Term != "" {
+		cmd.Env = append(os.Environ(), "TERM="+h.Term)
+	}
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: rows, Cols: cols})
 	if err != nil {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "cannot start shell"})

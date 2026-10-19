@@ -67,6 +67,7 @@ type Hello struct {
 	CSR        []byte `json:"csr,omitempty"`         // enroll: PEM CSR
 	NoisePub   []byte `json:"noise_pub,omitempty"`   // enroll: client Noise static pub
 	DeviceName string `json:"device_name,omitempty"` // enroll: device name
+	Term       string `json:"term,omitempty"`        // shell/run: client TERM (clear, colors)
 	OfferID    string `json:"offer_id,omitempty"`    // http multi-batch put binding (M9)
 }
 

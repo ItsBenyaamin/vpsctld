@@ -107,7 +107,7 @@ func streamRunner(dial dialFn) runFn {
 			return 0, false, err
 		}
 		if err := fw.JSON(protocol.TypeHello, protocol.Hello{
-			Session: "run", OpID: opID, Ts: time.Now().Unix(), Cmd: cmd,
+			Session: "run", OpID: opID, Ts: time.Now().Unix(), Cmd: cmd, Term: termEnv(),
 		}); err != nil {
 			return 0, false, err
 		}
@@ -244,8 +244,11 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 	}
 	onLocal := func() { lastLocal.Store(time.Now().UnixNano()) }
 	// One stdin producer for the whole session — survives reconnects so a
-	// new pump never races the old one for os.Stdin bytes.
-	stdinCh := startStdinPump(onLocal)
+	// new pump never races the old one for os.Stdin bytes. stopStdin runs
+	// when the loop ends: the TUI re-reads stdin after a handover, and a
+	// leftover pump would steal its keys.
+	stdinCh, stopStdin := startStdinPump(onLocal)
+	defer stopStdin()
 	for attempt := 0; ; attempt++ {
 		conn, err := openShell(ctx, p, verifier, pairs, hooks.Notice)
 		if err == nil {
@@ -257,6 +260,9 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 			done := make(chan struct{})
 			code, perr := runShellPumps(conn, stdinCh, done, onLocal, out)
 			close(done)
+			// Close our end now: a leaked-open conn keeps the server's
+			// session slot busy until GC, blocking the next shell.
+			_ = conn.Close()
 			if perr == nil {
 				return code, nil
 			}
@@ -329,6 +335,7 @@ func openShell(ctx context.Context, p vault.Profile, verifier []byte, pairs []di
 		}
 		if err := fw.JSON(protocol.TypeHello, protocol.Hello{
 			Session: "shell", OpID: op, Ts: time.Now().Unix(), Cols: cols, Rows: rows,
+			Term: termEnv(),
 		}); err != nil {
 			_ = c.Close()
 			return err

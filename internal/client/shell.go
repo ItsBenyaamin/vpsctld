@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
 
 	"vpscontroller/internal/protocol"
@@ -39,33 +40,63 @@ func Shell(ctx context.Context, p vault.Profile, verifier []byte, hooks ShellHoo
 	return shellLoop(ctx, p, verifier, hooks)
 }
 
+// termEnv is the TERM the remote session runs with — ssh parity: the
+// local terminal type (clear, colors, cursor addressing) reaches the
+// remote environment.
+func termEnv() string {
+	if t := os.Getenv("TERM"); t != "" {
+		return t
+	}
+	return "xterm-256color"
+}
+
 // startStdinPump reads os.Stdin once for the whole shell session (survives
 // reconnects) and pushes chunks to the returned channel. The consumer side
 // swaps per connection; the producer never restarts, so a reconnect's new
 // pump never races the old one for bytes. onLocal fires per keystroke.
-func startStdinPump(onLocal func()) <-chan []byte {
+// The returned stop cancels a blocked read and any pending send: after the
+// session ends the pump must let go of os.Stdin, or it races the TUI's
+// input reader for the same fd and steals keys forever (the frozen-TUI
+// bug).
+func startStdinPump(onLocal func()) (<-chan []byte, func()) {
 	ch := make(chan []byte, 32)
+	stopCh := make(chan struct{})
+	// captured once: tests may swap os.Stdin after we start.
+	var r io.Reader = os.Stdin
+	var cancelRead func()
+	if cr, err := cancelreader.NewReader(os.Stdin); err == nil {
+		r = cr
+		cancelRead = func() { _ = cr.Cancel() }
+	}
 	go func() {
 		defer close(ch)
-		// captured once: tests may swap os.Stdin after we start.
-		stdin := io.Reader(os.Stdin)
 		buf := make([]byte, 4096)
 		for {
-			n, err := stdin.Read(buf)
+			n, err := r.Read(buf)
 			if n > 0 {
 				if onLocal != nil {
 					onLocal()
 				}
 				data := make([]byte, n)
 				copy(data, buf[:n])
-				ch <- data
+				select {
+				case ch <- data:
+				case <-stopCh:
+					return
+				}
 			}
 			if err != nil {
 				return
 			}
 		}
 	}()
-	return ch
+	stop := func() {
+		close(stopCh)
+		if cancelRead != nil {
+			cancelRead()
+		}
+	}
+	return ch, stop
 }
 
 // winchC returns the SIGWINCH source. Tests swap it for a fake channel.

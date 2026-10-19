@@ -69,6 +69,32 @@ func TestWatchResizeEmitsFrame(t *testing.T) {
 	}
 }
 
+// stop() must release os.Stdin: after it, late bytes never surface on the
+// channel (the TUI's input reader owns the fd again — the frozen-TUI bug
+// was a leftover pump racing it forever).
+func TestStdinPumpStopReleasesReader(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdin
+	os.Stdin = pr
+	t.Cleanup(func() { os.Stdin = old; _ = pr.Close(); _ = pw.Close() })
+	ch, stop := startStdinPump(nil)
+	stop()
+	if _, err := pw.Write([]byte("late")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case d, ok := <-ch:
+		if ok && len(d) > 0 {
+			t.Fatalf("pump delivered %q after stop", d)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pump did not shut down")
+	}
+}
+
 // Remote output lands on the out writer (stdout for the CLI, tee'd for
 // the TUI) after the PTY filter.
 func TestRunShellPumpsWritesOut(t *testing.T) {

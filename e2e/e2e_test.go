@@ -121,10 +121,14 @@ func TestE2EMatrix(t *testing.T) {
 			// bcrypt under -race can take >1s; give the shell time to
 			// connect and start reading stdin.
 			time.Sleep(2 * time.Second)
-			if _, err := io.WriteString(stdinW, "echo shell-marker\nexit\n"); err != nil {
+			wantTerm := os.Getenv("TERM")
+			if wantTerm == "" {
+				wantTerm = "xterm-256color"
+			}
+			if _, err := io.WriteString(stdinW, "echo \"shell-marker:$TERM\"\nexit\n"); err != nil {
 				t.Fatal(err)
 			}
-			waitForOutput(t, outBuf, "shell-marker", 15*time.Second)
+			waitForOutput(t, outBuf, "shell-marker:"+wantTerm, 15*time.Second)
 			// Wait for clean exit so the server releases the slot.
 			done := make(chan error, 1)
 			go func() { done <- cmd.Wait() }()

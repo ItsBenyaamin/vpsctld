@@ -42,7 +42,7 @@ func RunOnce(ctx context.Context, p vault.Profile, verifier []byte, cmd string, 
 		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	}
 	if err := fw.JSON(protocol.TypeHello, protocol.Hello{
-		Session: "run", OpID: op, Ts: time.Now().Unix(), Cmd: cmd,
+		Session: "run", OpID: op, Ts: time.Now().Unix(), Cmd: cmd, Term: termEnv(),
 	}); err != nil {
 		return 0, err
 	}
