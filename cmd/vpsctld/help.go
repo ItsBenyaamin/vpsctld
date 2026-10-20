@@ -27,12 +27,17 @@ USAGE
 SETUP (run as root on the server)
   init          Create the data directory, CA, server certificate, Noise
                 key, verifier, config, and the public client.enroll file.
-                Refuses to overwrite without --force.
+                Refuses to overwrite without --force. --ws-path sets the
+                WebSocket upgrade path (default /ws).
 
   install       Write the systemd unit and enable --now the daemon.
 
   server        Run the daemon in the foreground (systemd does this for
                 you after ` + "`install`" + `).
+
+  config        Edit config.json in place (currently --ws-path), regenerate
+                client.enroll, and remind you to restart. The daemon reads
+                the config at startup; clients and any proxy must match.
 
   enroll-file   Re-emit client.enroll from the stored config and keys.
                 Run this after renew or an address change.

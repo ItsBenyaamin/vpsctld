@@ -128,3 +128,45 @@ func TestPasswdMismatch(t *testing.T) {
 	}
 	s.Close()
 }
+
+// TestSetProfileRoundTrip: set edits only the dial-side fields and persists
+// them in the vault; --host is refused.
+func TestSetProfileRoundTrip(t *testing.T) {
+	path := useTempVaultRoot(t)
+	s, err := vault.Open(path, "vault pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Data().Profiles = []vault.Profile{{ID: "p1", Name: "laptop", Host: "example.com", Port: 19996, UDPPort: 19996}}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	var out bytes.Buffer
+	code, err := run(context.Background(),
+		[]string{"set", "--profile", "laptop", "--ws-path", "/edge", "--port", "8443", "--dial-host", "10.0.0.9"},
+		strings.NewReader("vault pass\n"), &out, io.Discard)
+	if err != nil || code != 0 {
+		t.Fatalf("set: code=%d err=%v\n%s", code, err, out.String())
+	}
+
+	s, err = vault.Open(path, "vault pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := s.Data().Profiles[0]
+	if p.WSPath != "/edge" || p.Port != 8443 || p.DialHostOverride != "10.0.0.9" {
+		t.Fatalf("profile = %+v, want ws=/edge port=8443 dial=10.0.0.9", p)
+	}
+	if p.Host != "example.com" {
+		t.Fatalf("host changed to %q — must stay the cert identity", p.Host)
+	}
+
+	if code, err := run(context.Background(),
+		[]string{"set", "--profile", "laptop", "--host", "evil.example"},
+		strings.NewReader("vault pass\n"), io.Discard, io.Discard); err == nil || code == 0 {
+		t.Fatal("--host must be refused")
+	}
+}

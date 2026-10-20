@@ -135,6 +135,7 @@ type initSettings struct {
 	port         int
 	bind         string
 	udpPort      int
+	wsPath       string
 	protocol     string
 	genPass      bool
 	out          string
@@ -174,6 +175,9 @@ func wizardInit(stdin io.Reader, out io.Writer, s initSettings) (initSettings, e
 		return s, err
 	}
 	if s.udpPort, err = askPort(br, out, "udp port (0 = same as the app port)", s.udpPort, 0); err != nil {
+		return s, err
+	}
+	if s.wsPath, err = askLine(br, out, "websocket upgrade path", s.wsPath); err != nil {
 		return s, err
 	}
 	if s.protocol, err = askLine(br, out, "starting protocol (tcp/ws/grpc/wsn/http/udp)", s.protocol); err != nil {

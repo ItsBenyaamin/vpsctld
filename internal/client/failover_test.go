@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"vpscontroller/internal/vault"
 )
 
@@ -95,10 +98,12 @@ func TestDialPairs(t *testing.T) {
 	if len(shell) != 10 {
 		t.Fatalf("shell pairs = %d, want 10", len(shell))
 	}
-	// Pinned protocol: one proto per address only.
+	// Pinned protocol: one proto per address, plus the proxy-denied wsn
+	// fallback on the domain address.
 	pinned := dialPairs(p, "ws", "", nil)
-	if len(pinned) != 2 || pinned[0].Proto != "ws" || pinned[1].Proto != "ws" {
-		t.Fatalf("pinned pairs = %v, want [ws ws]", pinned)
+	if len(pinned) != 3 || pinned[0].Proto != "ws" || pinned[1].Proto != "ws" ||
+		pinned[2].Proto != "wsn" || !pinned[2].onlyAfterProxyDenied || pinned[2].Addr != p.Host {
+		t.Fatalf("pinned pairs = %v, want ws/ws + domain wsn fallback", pinned)
 	}
 	// Address pin reorders the groups but keeps both (chosen × protos,
 	// then other × protos) — the other address is the next group.
@@ -343,5 +348,21 @@ func TestDialPairsReverseProxySkipsDomainTCP(t *testing.T) {
 	}
 	if !kept {
 		t.Fatal("domain-only reverse proxy lost tcp entirely")
+	}
+}
+
+func TestIsProxyDenied(t *testing.T) {
+	if !isProxyDenied(status.Error(codes.PermissionDenied, "nope")) {
+		t.Error("gRPC PermissionDenied should count as a proxy denial")
+	}
+	for _, s := range []string{"websocket: bad handshake: got 403", "unexpected status code 403", "403 Forbidden"} {
+		if !isProxyDenied(errors.New(s)) {
+			t.Errorf("%q should count as a proxy denial", s)
+		}
+	}
+	for _, s := range []string{"", "connection refused", "unexpected status 500"} {
+		if isProxyDenied(errors.New(s)) {
+			t.Errorf("%q should not count as a proxy denial", s)
+		}
 	}
 }

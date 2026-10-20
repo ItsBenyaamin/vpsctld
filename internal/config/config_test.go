@@ -227,3 +227,16 @@ func TestModifyReadModifyWrite(t *testing.T) {
 		t.Fatalf("lost update: %d devices, want 3", len(s.Authorized))
 	}
 }
+
+func TestValidateWSPath(t *testing.T) {
+	for _, ok := range []string{"/ws", "/", "/edge/ws", "/a-b_c.1"} {
+		if err := ValidateWSPath(ok); err != nil {
+			t.Errorf("ValidateWSPath(%q) = %v, want nil", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "ws", "/a b", "/a?b", "/a#b", "/" + strings.Repeat("x", 128)} {
+		if err := ValidateWSPath(bad); err == nil {
+			t.Errorf("ValidateWSPath(%q) = nil, want error", bad)
+		}
+	}
+}

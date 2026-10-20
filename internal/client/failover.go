@@ -8,6 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"vpscontroller/internal/vault"
 )
 
@@ -51,6 +54,10 @@ func failoverOrder(pinned string) []string {
 type dialPair struct {
 	Addr  string
 	Proto string
+	// onlyAfterProxyDenied marks the wsn carriage appended after a pinned
+	// ws/grpc domain attempt: it runs only when that attempt was refused
+	// with a proxy 403 (Cloudflare's edge), never otherwise.
+	onlyAfterProxyDenied bool
 }
 
 // dialPairs builds the ordered attempt list: every protocol on the
@@ -86,6 +93,14 @@ func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto s
 				continue
 			}
 			pairs = append(pairs, dialPair{Addr: addr, Proto: proto})
+			// Pinned ws/grpc on a proxied domain: a CF edge 403 means the
+			// upgrade never reaches the server. Retry the same address as
+			// wsn (Noise rides inside the frames, so the edge is just a
+			// pipe) — the "pinned" promise is the stream, not one carriage.
+			if (pinnedProto == "ws" || pinnedProto == "grpc") &&
+				addr == p.Host && p.Host != "" && p.Host != p.IP {
+				pairs = append(pairs, dialPair{Addr: addr, Proto: "wsn", onlyAfterProxyDenied: true})
+			}
 		}
 	}
 	return pairs
@@ -110,6 +125,20 @@ func isDefinitive(err error) bool {
 	}
 	var ri *RunInterruptedError
 	return errors.As(err, &ri)
+}
+
+// isProxyDenied reports whether a transport failed because an HTTP(S) front
+// refused it (Cloudflare's 403 on non-browser upgrades) rather than because
+// the server is down — the only case where the wsn fallback is worthwhile.
+func isProxyDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	if status.Code(err) == codes.PermissionDenied {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "got 403") || strings.Contains(s, "status code 403") || strings.Contains(s, "403 forbidden")
 }
 
 // attemptTimeout bounds one TCP/TLS/ws dial (connect + handshake) so a
@@ -165,10 +194,30 @@ func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 	onNotice func(proto string, cause error, next string),
 	fn func(ctx context.Context, p vault.Profile, proto string) error) (string, error) {
 	pairs = promoteLastGood(p, pairs)
+	// A pinned walk carries exactly one non-fallback protocol; the derived
+	// flag keeps the raw-cause contract without threading the pin through.
+	pinned := true
+	seenProto := ""
+	for _, pr := range pairs {
+		if pr.onlyAfterProxyDenied {
+			continue
+		}
+		if seenProto == "" {
+			seenProto = pr.Proto
+		} else if seenProto != pr.Proto {
+			pinned = false
+			break
+		}
+	}
 	var last error
 	for i, pair := range pairs {
 		if err := ctx.Err(); err != nil {
 			return pair.Proto, err
+		}
+		// The wsn fallback rides only on a proxy 403 from the pinned
+		// attempt immediately before it.
+		if pair.onlyAfterProxyDenied && !isProxyDenied(last) {
+			continue
 		}
 		p2 := p
 		if pair.Addr == p.IP && p.IP != p.Host {
@@ -179,22 +228,39 @@ func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 		err := fn(ctx, p2, pair.Proto)
 		if err == nil {
 			if p.ID != "" {
-				lastGood.Store(p.ID, pair)
+				lg := pair
+				lg.onlyAfterProxyDenied = false
+				lastGood.Store(p.ID, lg)
 			}
 			return pair.Proto, nil
 		}
 		if isDefinitive(err) {
 			return pair.Proto, err
 		}
-		// Pinned to a single attempt: surface the raw transport cause
-		// (not ErrUnreachable) so callers can match sentinels like
-		// ErrUDPHandshake and fail fast without re-walking.
-		if len(pairs) == 1 {
-			return pair.Proto, err
+		// Pinned to one protocol: surface the raw transport cause (not
+		// ErrUnreachable) so callers can match sentinels like
+		// ErrUDPHandshake and fail fast. The wsn fallback, when appended,
+		// is still attempted first.
+		if pinned {
+			more := false
+			for j := i + 1; j < len(pairs); j++ {
+				if pairs[j].onlyAfterProxyDenied && !isProxyDenied(err) {
+					continue
+				}
+				more = true
+				break
+			}
+			if !more {
+				return pair.Proto, err
+			}
 		}
 		next := ""
-		if i+1 < len(pairs) {
-			next = pairs[i+1].Proto
+		for j := i + 1; j < len(pairs); j++ {
+			if pairs[j].onlyAfterProxyDenied && !isProxyDenied(err) {
+				continue
+			}
+			next = pairs[j].Proto
+			break
 		}
 		if onNotice != nil {
 			onNotice(pair.Proto, err, next)

@@ -1,25 +1,30 @@
 package client
 
 import (
+	"reflect"
 	"testing"
 
 	"vpscontroller/internal/vault"
 )
 
-func TestCleartextPorts(t *testing.T) {
-	// Domain, advertised 443 → 80 first (the HTTP front owns it —
-	// redirect or direct upgrade), then the app port as fallback.
-	// ponytail: a silent 80 costs one OS TCP timeout before the app port.
-	if got := cleartextPorts(443, true); len(got) != 2 || got[0] != 80 || got[1] != 443 {
-		t.Fatalf("cleartextPorts(443, true) = %v, want [80 443]", got)
+func TestWSNAttempts(t *testing.T) {
+	// Domain: the HTTP front owns 80, then TLS on 443 (a front that
+	// terminates TLS), then the app port directly. A bare IP has no front.
+	tests := []struct {
+		name   string
+		port   int
+		domain bool
+		want   []wsnAttempt
+	}{
+		{"proxied 443", 443, true, []wsnAttempt{{"ws", 80}, {"wss", 443}}},
+		{"proxied 80", 80, true, []wsnAttempt{{"wss", 443}, {"ws", 80}}},
+		{"proxied app port", 8080, true, []wsnAttempt{{"ws", 80}, {"wss", 443}, {"ws", 8080}}},
+		{"ip", 443, false, []wsnAttempt{{"ws", 443}}},
 	}
-	// Domain already on 80 → no duplicate.
-	if got := cleartextPorts(80, true); len(got) != 1 || got[0] != 80 {
-		t.Fatalf("cleartextPorts(80, true) = %v, want [80]", got)
-	}
-	// IP address: never port 80 — no Host header games to an IP.
-	if got := cleartextPorts(443, false); len(got) != 1 || got[0] != 443 {
-		t.Fatalf("cleartextPorts(443, false) = %v, want [443]", got)
+	for _, tt := range tests {
+		if got := wsnAttempts(tt.port, tt.domain); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: wsnAttempts = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }
 

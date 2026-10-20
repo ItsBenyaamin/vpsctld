@@ -58,6 +58,10 @@ COMMANDS
   renew       Re-sign this device's certificate, keeping the same serial
               and public key (H5). Run it before the 1-year expiry.
 
+  set         Edit a stored profile: --ws-path, --ip, --port, --udp-port,
+              --reverse-proxy, --dial-host. The WebSocket path must match
+              the server; --host is the cert identity and is not editable.
+
   export      Write the vault to an encrypted .vpx bundle for backup or
               transfer to another machine.
 

@@ -21,12 +21,22 @@ type EnrollFile struct {
 	Host           string `json:"host"`
 	IP             string `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
 	ReverseProxy   bool   `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
+	WSPath         string `json:"ws_path,omitempty"`       // WebSocket upgrade path (default /ws)
 	Port           int    `json:"port"`
 	UDPPort        int    `json:"udp_port"`
 	Protocol       string `json:"protocol"`
 	ServerNoisePub []byte `json:"server_noise_pub"`
 	ServerVerifyCA []byte `json:"server_verify_ca_pem"`
 	Salt           []byte `json:"salt"`
+}
+
+// EffectiveWSPath is the upgrade path to dial for this server; older
+// enrollment files predate the field and mean the historical /ws.
+func (e *EnrollFile) EffectiveWSPath() string {
+	if e.WSPath == "" {
+		return "/ws"
+	}
+	return e.WSPath
 }
 
 // WriteEnrollFile writes the public JSON enrollment file (0644).

@@ -129,6 +129,15 @@ func NewCore(cfg *config.Server, verifier []byte, dataDir string) *Core {
 	}
 }
 
+// wsPath is the one upgrade path every WebSocket branch accepts. Older
+// configs predate the field and mean the historical /ws.
+func (c *Core) wsPath() string {
+	if c.cfg != nil && c.cfg.WSPath != "" {
+		return c.cfg.WSPath
+	}
+	return "/ws"
+}
+
 // authFail records one failed authentication attempt against the per-IP
 // throttle and the global auth budget (spec §5.10). Every reject path in
 // transports that reach the challenge must call this — grep 'authFail' to

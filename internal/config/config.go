@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -26,8 +27,9 @@ type Server struct {
 	ReverseProxy     bool     `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
 	Bind             string   `json:"bind"`
 	DefaultProtocol  string   `json:"default_protocol"`
-	Port             int      `json:"port"`     // app port: TCP mux bind + the port clients dial
-	UDPPort          int      `json:"udp_port"` // UDP bind+advertise (0 → Port)
+	WSPath           string   `json:"ws_path,omitempty"` // WebSocket upgrade path (default /ws)
+	Port             int      `json:"port"`              // app port: TCP mux bind + the port clients dial
+	UDPPort          int      `json:"udp_port"`          // UDP bind+advertise (0 → Port)
 	Salt             []byte   `json:"salt"`
 	HandshakeSec     int      `json:"handshake_sec"`
 	IdleSec          int      `json:"idle_sec"`
@@ -78,6 +80,9 @@ func (s *Server) applyDefaults() {
 	if s.DefaultProtocol == "" {
 		s.DefaultProtocol = "tcp"
 	}
+	if s.WSPath == "" {
+		s.WSPath = "/ws"
+	}
 	if s.Port == 0 {
 		s.Port = 443
 	}
@@ -99,6 +104,21 @@ func (s *Server) applyDefaults() {
 	if s.MaxTransferBytes == 0 {
 		s.MaxTransferBytes = 10 << 30
 	}
+}
+
+// ValidateWSPath enforces the one shape the server branches, the cleartext
+// classifier and every client must agree on.
+func ValidateWSPath(p string) error {
+	if p == "" || !strings.HasPrefix(p, "/") {
+		return errors.New(`ws path must start with "/"`)
+	}
+	if len(p) > 128 {
+		return errors.New("ws path too long (max 128 characters)")
+	}
+	if strings.ContainsAny(p, " \t\r\n?#") {
+		return errors.New("ws path must not contain spaces, ?, or #")
+	}
+	return nil
 }
 
 // Save writes config.json atomically (temp + rename), mode 0600.

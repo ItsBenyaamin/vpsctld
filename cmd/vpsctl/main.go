@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"vpscontroller/internal/auth"
 	"vpscontroller/internal/client"
+	"vpscontroller/internal/config"
 	"vpscontroller/internal/tui"
 	"vpscontroller/internal/vault"
 )
@@ -64,6 +66,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return cmdPutGet(ctx, args[1:], stdin, stdout, stderr, false)
 	case "renew":
 		return cmdRenew(ctx, args[1:], stdin, stdout)
+	case "set":
+		return cmdSet(args[1:], stdin, stdout)
 	case "export":
 		return cmdExport(args[1:], stdin, stdout)
 	case "import":
@@ -208,6 +212,102 @@ func cmdSetup(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 		return fail(err)
 	}
 	fmt.Fprintln(stdout, "device enrolled")
+	return 0, nil
+}
+
+// cmdSet edits one stored profile. Host is deliberately absent: it is the
+// certificate identity (ServerName/SAN), so changing it needs a server-side
+// cert re-mint and a fresh enrollment — not a client edit. Dial host is the
+// opposite: it only changes where we dial; the cert identity stays Host.
+func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
+	fs := flag.NewFlagSet("set", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	profile := fs.String("profile", "", "profile name")
+	wsPath := fs.String("ws-path", "", "WebSocket upgrade path (must match the server)")
+	hostFlag := fs.String("host", "", "cert identity — not editable here")
+	ip := fs.String("ip", "", "public IP")
+	port := fs.Int("port", 0, "app port")
+	udpPort := fs.Int("udp-port", 0, "UDP port")
+	reverseProxy := fs.String("reverse-proxy", "", "true/false: the domain sits behind a reverse proxy")
+	dialHost := fs.String("dial-host", "", "dial this address instead of host/ip (cert identity unchanged)")
+	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if *profile == "" {
+		return 1, errors.New("usage: vpsctl set --profile <p> [--ws-path /x] [--ip ...] [--port N] [--udp-port N] [--reverse-proxy bool] [--dial-host addr]")
+	}
+	if *hostFlag != "" {
+		return 1, errors.New("--host is the certificate identity — change it with `vpsctld init --force`/`renew` and re-enroll, not here")
+	}
+	if *wsPath != "" {
+		if err := config.ValidateWSPath(*wsPath); err != nil {
+			return 1, err
+		}
+	}
+	if *ip != "" && net.ParseIP(*ip) == nil {
+		return 1, fmt.Errorf("--ip %q is not a valid IP address", *ip)
+	}
+	for name, v := range map[string]int{"--port": *port, "--udp-port": *udpPort} {
+		if v != 0 && (v < 1 || v > 65535) {
+			return 1, fmt.Errorf("%s must be between 1 and 65535", name)
+		}
+	}
+	var rp bool
+	if *reverseProxy != "" {
+		var err error
+		if rp, err = strconv.ParseBool(*reverseProxy); err != nil {
+			return 1, errors.New("--reverse-proxy must be true or false")
+		}
+	}
+	given := *wsPath != "" || *ip != "" || *port != 0 || *udpPort != 0 || *reverseProxy != "" || *dialHost != ""
+	if !given {
+		return 1, errors.New("no settings given")
+	}
+
+	p := client.NewPrompter(stdin, stdout)
+	s, err := client.OpenVault(p)
+	if err != nil {
+		return fail(err)
+	}
+	defer s.Close()
+	d := s.Data()
+	idx := -1
+	for i := range d.Profiles {
+		if d.Profiles[i].Name == *profile || d.Profiles[i].ID == *profile {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return fail(fmt.Errorf("profile not found: %s", *profile))
+	}
+	pr := &d.Profiles[idx]
+	if *wsPath != "" {
+		pr.WSPath = *wsPath
+	}
+	if *ip != "" {
+		pr.IP = *ip
+	}
+	if *port != 0 {
+		pr.Port = *port
+	}
+	if *udpPort != 0 {
+		pr.UDPPort = *udpPort
+	}
+	if *reverseProxy != "" {
+		pr.ReverseProxy = rp
+	}
+	if *dialHost != "" {
+		pr.DialHostOverride = *dialHost
+	}
+	pr.UpdatedAt = time.Now().UTC()
+	if err := s.Save(); err != nil {
+		return fail(err)
+	}
+	fmt.Fprintf(stdout, "updated profile %q\n", pr.Name)
+	if *ip != "" && pr.Host == "" {
+		fmt.Fprintln(stdout, "warning: no domain is set, so the IP is the certificate identity — re-enroll after changing it")
+	}
 	return 0, nil
 }
 

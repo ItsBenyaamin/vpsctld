@@ -26,6 +26,7 @@ type InitOptions struct {
 	ReverseProxy    bool   // domain is reachable through nginx/etc
 	Bind            string
 	DefaultProtocol string
+	WSPath          string
 	Port            int
 	UDPPort         int
 	Passphrase      string
@@ -91,6 +92,12 @@ func Init(o InitOptions) error {
 	case "tcp", "ws", "grpc", "wsn", "http", "udp":
 	default:
 		return fmt.Errorf("--protocol %q is not a known protocol (tcp, ws, grpc, wsn, http, udp)", o.DefaultProtocol)
+	}
+	if o.WSPath == "" {
+		o.WSPath = "/ws"
+	}
+	if err := config.ValidateWSPath(o.WSPath); err != nil {
+		return fmt.Errorf("--ws-path: %w", err)
 	}
 	if o.Port == 0 {
 		o.Port = 443
@@ -191,6 +198,7 @@ func Init(o InitOptions) error {
 			ReverseProxy:    o.ReverseProxy,
 			Bind:            o.Bind,
 			DefaultProtocol: o.DefaultProtocol,
+			WSPath:          o.WSPath,
 			Port:            o.Port,
 			UDPPort:         o.UDPPort,
 			Salt:            salt,
@@ -206,6 +214,7 @@ func Init(o InitOptions) error {
 			Host:           o.Host,
 			IP:             o.IP,
 			ReverseProxy:   o.ReverseProxy,
+			WSPath:         o.WSPath,
 			Port:           o.Port,
 			UDPPort:        o.UDPPort,
 			Protocol:       o.DefaultProtocol,

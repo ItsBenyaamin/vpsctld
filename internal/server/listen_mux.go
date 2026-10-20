@@ -196,11 +196,12 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 		c.classifyTLS(ctx, tlsConn)
 	case isHTTPMethod(first[0]):
 		release()
-		// Cleartext WebSocket upgrade (wsn design §1): GET /ws on the
+		// Cleartext WebSocket upgrade (wsn design §1): GET <ws-path> on the
 		// cleartext path is the Noise-WebSocket branch; everything else
-		// stays the http one-shot. 8 bytes = "GET /ws " (trailing space
-		// keeps /wss and /wsx out).
-		if first[0] == 'G' && bytes.HasPrefix(peekOr(br, 8), []byte("GET /ws ")) {
+		// stays the http one-shot. The trailing space keeps a longer path
+		// with the same prefix out.
+		wsPrefix := "GET " + c.wsPath() + " "
+		if first[0] == 'G' && bytes.HasPrefix(peekOr(br, len(wsPrefix)), []byte(wsPrefix)) {
 			if h := getBranchWSN(); h != nil {
 				_ = h(c, ctx, bc, br)
 			}

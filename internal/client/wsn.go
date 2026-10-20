@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -16,10 +17,9 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// DialWSN opens the cleartext Noise-WebSocket transport (wsn design §1):
-// ws:// on the app port (port 80 fallback for domains), then a
-// Noise IK stream inside the frames. Identity is the handshake static —
-// there is no TLS and no certificate on this path.
+// DialWSN opens the Noise-WebSocket transport (wsn design §1): a WebSocket
+// carriage with a Noise IK stream inside the frames. Identity is the
+// handshake static — TLS, when present, is only a wrapper the front sees.
 func DialWSN(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 	static, err := clientNoiseStatic(p.NoiseClientPriv)
 	if err != nil {
@@ -29,7 +29,8 @@ func DialWSN(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 	copy(serverPub[:], p.NoiseServerPub)
 	return dialAddrs(ctx, p, "", func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
 		isDomain := addr == p.Host && p.Host != "" && p.Host != p.IP
-		return dialWSNClear(ctx, addr, cleartextPorts(p.Port, isDomain), static, serverPub)
+		return dialWSNClear(ctx, addr, wsnAttempts(p.Port, isDomain), p.WSPathOrDefault(),
+			p.IdentityHost(), p.ServerVerifyCA, isDomain, static, serverPub)
 	})
 }
 
@@ -45,28 +46,49 @@ func DialWSNEnroll(ctx context.Context, e *pki.EnrollFile, noisePriv []byte) (io
 	var serverPub [32]byte
 	copy(serverPub[:], e.ServerNoisePub)
 	p := vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy}
+	identity := e.Host
+	if identity == "" {
+		identity = e.IP
+	}
 	return dialAddrs(ctx, p, "", func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
 		isDomain := addr == e.Host && e.Host != "" && e.Host != e.IP
-		return dialWSNClear(ctx, addr, cleartextPorts(e.Port, isDomain), static, serverPub)
+		return dialWSNClear(ctx, addr, wsnAttempts(e.Port, isDomain), e.EffectiveWSPath(),
+			identity, e.ServerVerifyCA, isDomain, static, serverPub)
 	})
 }
 
-// cleartextPorts returns the ports to try for one dial address: for a
-// domain, port 80 first — an HTTP(S) front owns it (redirect or direct
-// upgrade) while the raw app port behind a CF-style front accepts only
-// TLS and blackholes cleartext — then the app port as fallback. A bare
-// IP has no front: the app port only.
-func cleartextPorts(appPort int, isDomain bool) []int {
-	if isDomain && appPort != 80 {
-		return []int{80, appPort}
-	}
-	return []int{appPort}
+// wsnAttempt is one (scheme, port) carriage for the Noise stream.
+type wsnAttempt struct {
+	scheme string
+	port   int
 }
 
-func dialWSNClear(ctx context.Context, addr string, ports []int, static *noise.DHKey, serverPub [32]byte) (io.ReadWriteCloser, error) {
+// wsnAttempts returns the carriages to try for one dial address. For a
+// domain, port 80 first — an HTTP front owns it — then wss on 443 for a
+// front that terminates TLS, then the app port directly. A bare IP has no
+// front: the app port only.
+func wsnAttempts(appPort int, isDomain bool) []wsnAttempt {
+	if !isDomain {
+		return []wsnAttempt{{"ws", appPort}}
+	}
+	out := make([]wsnAttempt, 0, 3)
+	if appPort != 80 {
+		out = append(out, wsnAttempt{"ws", 80})
+	}
+	// Always try the TLS front, even when the app itself is on 443: the
+	// direct daemon also speaks TLS, so this one attempt covers both.
+	out = append(out, wsnAttempt{"wss", 443})
+	if appPort != 443 {
+		out = append(out, wsnAttempt{"ws", appPort})
+	}
+	return out
+}
+
+func dialWSNClear(ctx context.Context, addr string, attempts []wsnAttempt, path, identity string,
+	verifyCA []byte, trustSystem bool, static *noise.DHKey, serverPub [32]byte) (io.ReadWriteCloser, error) {
 	var last error
-	for _, port := range ports {
-		c, err := dialWSNOnce(ctx, addr, port, static, serverPub)
+	for _, a := range attempts {
+		c, err := dialWSNOnce(ctx, addr, a, path, identity, verifyCA, trustSystem, static, serverPub)
 		if err == nil {
 			return c, nil
 		}
@@ -78,14 +100,30 @@ func dialWSNClear(ctx context.Context, addr string, ports []int, static *noise.D
 	return nil, last
 }
 
-func dialWSNOnce(ctx context.Context, addr string, port int, static *noise.DHKey, serverPub [32]byte) (io.ReadWriteCloser, error) {
-	target := net.JoinHostPort(addr, strconv.Itoa(port))
+func dialWSNOnce(ctx context.Context, addr string, a wsnAttempt, path, identity string,
+	verifyCA []byte, trustSystem bool, static *noise.DHKey, serverPub [32]byte) (io.ReadWriteCloser, error) {
+	target := net.JoinHostPort(addr, strconv.Itoa(a.port))
+	var opts *websocket.DialOptions
+	if a.scheme == "wss" {
+		cfg, err := clientTLSConfig(identity, verifyCA, nil, trustSystem)
+		if err != nil {
+			return nil, err
+		}
+		opts = &websocket.DialOptions{
+			HTTPClient: &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}},
+			// Tells the server's ws branch to run the Noise responder: the
+			// proxy only sees an ordinary wss upgrade carrying sealed bytes
+			// (a TLS-stream front still lands here; a cleartext front does
+			// not need the header at all).
+			HTTPHeader: http.Header{"Vps-Noise": {"1"}},
+		}
+	}
 	// Bounded dial; NetConn keeps the CALLER's ctx (lifetime rides on it).
 	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
-	wc, _, err := websocket.Dial(dctx, "ws://"+target+"/ws", nil)
+	wc, _, err := websocket.Dial(dctx, a.scheme+"://"+target+path, opts)
 	cancel()
 	if err != nil {
-		return nil, fmt.Errorf("wsn dial %s: %w", target, err)
+		return nil, fmt.Errorf("wsn dial %s://%s: %w", a.scheme, target, err)
 	}
 	raw := websocket.NetConn(ctx, wc, websocket.MessageBinary)
 	// Bound the IK handshake (the server arms its own window too).
@@ -93,7 +131,7 @@ func dialWSNOnce(ctx context.Context, addr string, port int, static *noise.DHKey
 	stream, _, err := noiseconn.ClientStream(raw, static, serverPub)
 	if err != nil {
 		_ = raw.Close()
-		return nil, fmt.Errorf("wsn handshake %s: %w", target, err)
+		return nil, fmt.Errorf("wsn handshake %s://%s: %w", a.scheme, target, err)
 	}
 	_ = raw.SetDeadline(time.Time{})
 	return &wsnStream{Stream: stream, raw: raw}, nil

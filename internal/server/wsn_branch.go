@@ -52,7 +52,7 @@ func (c *Core) handleWSNClear(ctx context.Context, conn net.Conn, br *bufio.Read
 // serveWSNClear upgrades, runs the Noise IK responder, then hands the
 // encrypted stream to the shared session pipeline with a noise identity.
 func (c *Core) serveWSNClear(ctx context.Context, w http.ResponseWriter, r *http.Request, conn net.Conn) bool {
-	if r.Method != http.MethodGet || r.URL.Path != "/ws" {
+	if r.Method != http.MethodGet || r.URL.Path != c.wsPath() {
 		http.NotFound(w, r)
 		return false
 	}

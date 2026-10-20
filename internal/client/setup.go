@@ -269,6 +269,7 @@ func EnrollProfile(e *pki.EnrollFile, connPass, deviceName, connect string) (vau
 		Host:             e.Host,
 		IP:               e.IP,
 		ReverseProxy:     e.ReverseProxy,
+		WSPath:           e.EffectiveWSPath(),
 		Connect:          connect,
 		Port:             e.Port,
 		UDPPort:          e.UDPPort,

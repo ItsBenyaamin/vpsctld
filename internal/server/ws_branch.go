@@ -88,13 +88,19 @@ func (c *Core) handleWS(ctx context.Context, conn net.Conn, br *bufio.Reader) er
 // stream (plan T11; M5 — the real client never sends Origin). Returns true
 // when the connection was hijacked (session ran inside the handler).
 func (c *Core) serveWS(ctx context.Context, w http.ResponseWriter, r *http.Request, conn net.Conn) bool {
-	if r.URL.Path != "/ws" {
+	if r.URL.Path != c.wsPath() {
 		http.NotFound(w, r)
 		return false
 	}
 	if r.Header.Get("Origin") != "" {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return false
+	}
+	// wss-carried Noise: the front only saw an ordinary TLS WebSocket
+	// upgrade, while the frames carry an end-to-end Noise stream. Reuse the
+	// wsn responder so both carriages share one identity path.
+	if r.Header.Get("VPS-Noise") == "1" {
+		return c.serveWSNClear(ctx, w, r, conn)
 	}
 	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {

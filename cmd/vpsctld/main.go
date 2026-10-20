@@ -59,6 +59,8 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		return cmdInit(args[1:], stdin, stdout)
 	case "enroll-file":
 		return cmdEnrollFile(args[1:], stdout)
+	case "config":
+		return cmdConfig(args[1:], stdout)
 	case "install":
 		return cmdInstall(args[1:], stdout)
 	case "server":
@@ -96,6 +98,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	bind := fs.String("bind", "0.0.0.0", "TCP mux bind address")
 	udpPort := fs.Int("udp-port", 0, "UDP bind+advertise port (0 = same as --port)")
 	proto := fs.String("protocol", "tcp", "enrollment file's starting client preference (all six listen regardless)")
+	wsPath := fs.String("ws-path", "/ws", "WebSocket upgrade path (clients and any proxy must match)")
 	gen := fs.Bool("gen-passphrase", false, "generate a 24-char passphrase and print it once")
 	out := fs.String("out", "", "enrollment file path (default <data-dir>/client.enroll)")
 	force := fs.Bool("force", false, "overwrite an existing install")
@@ -105,7 +108,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	if *interactive || *iShort {
 		s, err := wizardInit(stdin, stdout, initSettings{
 			dataDir: *dataDir, host: *host, ip: *ip, reverseProxy: *reverseProxy,
-			port: *port, bind: *bind, udpPort: *udpPort,
+			port: *port, bind: *bind, udpPort: *udpPort, wsPath: *wsPath,
 			protocol: *proto, genPass: *gen, out: *out, force: *force,
 		})
 		if err != nil {
@@ -113,7 +116,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		}
 		dataDir, host, ip, reverseProxy = &s.dataDir, &s.host, &s.ip, &s.reverseProxy
 		port, bind, udpPort = &s.port, &s.bind, &s.udpPort
-		proto, gen, out, force = &s.protocol, &s.genPass, &s.out, &s.force
+		proto, wsPath, gen, out, force = &s.protocol, &s.wsPath, &s.genPass, &s.out, &s.force
 	}
 	if *host == "" && *ip == "" {
 		return errors.New("init requires a domain (--host) or a public IP (--ip)")
@@ -149,6 +152,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		ReverseProxy:    *reverseProxy,
 		Bind:            *bind,
 		DefaultProtocol: *proto,
+		WSPath:          *wsPath,
 		Port:            *port,
 		UDPPort:         *udpPort,
 		Passphrase:      passphrase,
@@ -167,31 +171,77 @@ func cmdEnrollFile(args []string, stdout io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	dest, err := writeEnrollFile(*dataDir, *out)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "wrote %s (public — verify its fingerprints during vpsctl setup, H3)\n", dest)
+	return nil
+}
+
+// cmdConfig edits the server config in place. The daemon reads it at
+// startup, so the caller must restart it. The public enrollment file is
+// derived state: regenerate it so the next client setup carries the change.
+func cmdConfig(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("config", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	dataDir := fs.String("data-dir", "/etc/vpsctld", "data directory")
+	wsPath := fs.String("ws-path", "", "WebSocket upgrade path (default /ws)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *wsPath == "" {
+		return errors.New("config requires at least one setting (--ws-path)")
+	}
+	if err := config.ValidateWSPath(*wsPath); err != nil {
+		return fmt.Errorf("--ws-path: %w", err)
+	}
 	cfg, err := config.Load(*dataDir)
 	if err != nil {
 		return err
 	}
-	noisePriv, err := os.ReadFile(filepath.Join(*dataDir, "keys", "noise.key"))
+	cfg.WSPath = *wsPath
+	if err := cfg.Save(*dataDir); err != nil {
+		return err
+	}
+	dest, err := writeEnrollFile(*dataDir, "")
 	if err != nil {
 		return err
+	}
+	fmt.Fprintf(stdout, "ws path set to %s\n", *wsPath)
+	fmt.Fprintf(stdout, "restart vpsctld to apply it, then redistribute %s (clients and any proxy must match)\n", dest)
+	return nil
+}
+
+// writeEnrollFile regenerates the public enrollment file from config and the
+// local keys and returns its path.
+func writeEnrollFile(dataDir, out string) (string, error) {
+	cfg, err := config.Load(dataDir)
+	if err != nil {
+		return "", err
+	}
+	noisePriv, err := os.ReadFile(filepath.Join(dataDir, "keys", "noise.key"))
+	if err != nil {
+		return "", err
 	}
 	key, err := ecdh.X25519().NewPrivateKey(noisePriv)
 	if err != nil {
-		return errors.New("noise key corrupt — re-run vpsctld init --force")
+		return "", errors.New("noise key corrupt — re-run vpsctld init --force")
 	}
-	caPEM, err := os.ReadFile(filepath.Join(*dataDir, "keys", "ca.crt"))
+	caPEM, err := os.ReadFile(filepath.Join(dataDir, "keys", "ca.crt"))
 	if err != nil {
-		return err
+		return "", err
 	}
-	dest := *out
+	dest := out
 	if dest == "" {
-		dest = filepath.Join(*dataDir, "client.enroll")
+		dest = filepath.Join(dataDir, "client.enroll")
 	}
 	if err := pki.WriteEnrollFile(dest, pki.EnrollFile{
 		Version:        1,
 		Host:           cfg.Host,
 		IP:             cfg.IP,
 		ReverseProxy:   cfg.ReverseProxy,
+		WSPath:         cfg.WSPath,
 		Port:           cfg.Port,
 		UDPPort:        cfg.UDPPort,
 		Protocol:       cfg.DefaultProtocol,
@@ -199,10 +249,9 @@ func cmdEnrollFile(args []string, stdout io.Writer) error {
 		ServerVerifyCA: caPEM,
 		Salt:           cfg.Salt,
 	}); err != nil {
-		return err
+		return "", err
 	}
-	fmt.Fprintf(stdout, "wrote %s (public — verify its fingerprints during vpsctl setup, H3)\n", dest)
-	return nil
+	return dest, nil
 }
 
 func cmdInstall(args []string, stdout io.Writer) error {

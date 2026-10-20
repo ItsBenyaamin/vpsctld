@@ -437,3 +437,36 @@ func TestUninstallRemovesBinary(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigWSPath: config edits the stored path and regenerates the public
+// enrollment file; invalid paths are refused.
+func TestConfigWSPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	initRun(t, dir)
+	if err := run([]string{"config", "--data-dir", dir, "--ws-path", "/edge"},
+		&bytes.Buffer{}, io.Discard); err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.WSPath != "/edge" {
+		t.Fatalf("config ws path = %q, want /edge", cfg.WSPath)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "client.enroll"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e pki.EnrollFile
+	if err := json.Unmarshal(b, &e); err != nil {
+		t.Fatal(err)
+	}
+	if e.EffectiveWSPath() != "/edge" {
+		t.Fatalf("enroll ws path = %q, want /edge", e.EffectiveWSPath())
+	}
+	if err := run([]string{"config", "--data-dir", dir, "--ws-path", "nope"},
+		&bytes.Buffer{}, io.Discard); err == nil {
+		t.Fatal("invalid ws path must be refused")
+	}
+}

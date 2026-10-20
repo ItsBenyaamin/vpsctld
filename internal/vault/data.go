@@ -9,6 +9,7 @@ type Profile struct {
 	Host             string    `json:"host"`
 	IP               string    `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
 	ReverseProxy     bool      `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
+	WSPath           string    `json:"ws_path,omitempty"`       // WebSocket upgrade path (default /ws)
 	DialHostOverride string    `json:"dial_host,omitempty"`     // operator pin: dial this address, keep Host as cert identity
 	Port             int       `json:"port"`
 	UDPPort          int       `json:"udp_port"`
@@ -65,6 +66,15 @@ func (p Profile) IdentityHost() string {
 		return p.Host
 	}
 	return p.IP
+}
+
+// WSPathOrDefault is the WebSocket upgrade path to use for this server;
+// profiles enrolled before the field existed mean the historical /ws.
+func (p Profile) WSPathOrDefault() string {
+	if p.WSPath == "" {
+		return "/ws"
+	}
+	return p.WSPath
 }
 
 // SessionRec is a recorded session. Transcript holds stdout only — stdin is
