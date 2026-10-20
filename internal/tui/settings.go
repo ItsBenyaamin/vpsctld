@@ -1,50 +1,314 @@
 package tui
 
 import (
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+
+	"vpscontroller/internal/config"
+	"vpscontroller/internal/vault"
 )
 
-// settingsState: download_dir is the one editable setting (protocol and
-// theme are gone — protocol is chosen per invocation at shell/run time).
+const (
+	settingsMenu = iota
+	settingsProfile
+	settingsField
+	settingsDownload
+)
+
+// settingsState is a small modal router: menu → profile fields / download
+// directory. Profile editing only touches dial-side fields; Host is the
+// certificate identity and stays read-only.
 type settingsState struct {
-	input textinput.Model
+	step    int
+	menu    selectState
+	profile selectState
+	field   int
+	input   textinput.Model
+	err     string
+}
+
+type profileField struct {
+	label  string
+	toggle bool
+}
+
+// profileFields is the editable set in display order. Keys match the
+// vault.Profile fields handled by editValue/saveField.
+var profileFields = []profileField{
+	{label: "IP"},
+	{label: "Port"},
+	{label: "UDP port"},
+	{label: "Reverse proxy", toggle: true},
+	{label: "WS path"},
+	{label: "Dial host"},
+}
+
+func (m *Model) beginSettings() {
+	m.settings = settingsState{
+		step: settingsMenu,
+		menu: newSelect("settings", "Profile", "Download directory", "Vault", "Close"),
+	}
+}
+
+// settingsBack is the esc step-back inside Settings; false exits to Home.
+func (m *Model) settingsBack() bool {
+	s := &m.settings
+	s.err = ""
+	switch s.step {
+	case settingsMenu:
+		return false
+	case settingsField:
+		s.step = settingsProfile
+	default:
+		s.step = settingsMenu
+	}
+	return true
 }
 
 func (m *Model) settingsView() string {
-	p, has := m.selectedProfile()
-	out := titleStyle.Render("settings") + "\n\n"
-	if has {
-		out += "profile: " + p.Name + "\n"
-		out += "host: " + p.Host + "\n"
-		out += "ip: " + orDash(p.IP) + "\n"
-		out += "port: " + itoa(p.Port) + "\n"
-		out += "udp_port: " + itoa(p.UDPPort) + "\n\n"
-	} else {
-		out += dimStyle.Render("(no profile — enroll one first)") + "\n\n"
+	switch m.settings.step {
+	case settingsMenu:
+		return m.dialog(m.settings.menu.inner())
+	case settingsField:
+		return m.dialog(m.inputInner("edit " + profileFields[m.settings.field].label))
+	case settingsDownload:
+		return m.dialog(m.inputInner("download directory"))
+	default:
+		return m.dialog(m.profileInner())
 	}
-	out += "download_dir: " + m.settings.input.View() + "\n"
-	out += "\n" + hintJoin(hint("Enter", "save"), hint("Esc", "back"))
+}
+
+func (m *Model) inputInner(title string) string {
+	out := titleStyle.Render(title) + "\n\n"
+	out += m.settings.input.View() + "\n"
+	if m.settings.err != "" {
+		out += "\n" + errStyle.Render(m.settings.err) + "\n"
+	}
+	out += "\n" + hintJoin(hint("Enter", "save"), hint("Esc", "cancel"))
 	return out
+}
+
+func (m *Model) profileInner() string {
+	p, ok := m.selectedProfile()
+	out := titleStyle.Render("profile") + "\n\n"
+	if !ok {
+		out += dimStyle.Render("(no profile — enroll one first)") + "\n"
+		out += "\n" + hintJoin(hint("Esc", "back"))
+		return out
+	}
+	row := func(label, value string) string {
+		return labelStyle.Render(fmt.Sprintf("%-14s", label)) + valueStyle.Render(value) + "\n"
+	}
+	out += row("Name", p.Name)
+	out += row("Host", orDash(p.Host)+"  "+dimStyle.Render("(cert identity)"))
+	out += row("Serial", orDash(p.AuthorizedSerial))
+	out += "\n"
+	for i, e := range profileFields {
+		line := fmt.Sprintf("%-14s%s", e.label, editValue(p, i))
+		if i == m.settings.profile.cursor {
+			out += selStyle.Render("> "+line) + "\n"
+		} else {
+			out += "  " + labelStyle.Render(fmt.Sprintf("%-14s", e.label)) + valueStyle.Render(editValue(p, i)) + "\n"
+		}
+	}
+	if m.settings.err != "" {
+		out += "\n" + errStyle.Render(m.settings.err) + "\n"
+	}
+	out += "\n" + hintJoin(hint("↑/↓", "move"), hint("Enter", "edit"), hint("Esc", "back"))
+	return out
+}
+
+// editValue renders field i of p (index-aligned with profileFields).
+func editValue(p vault.Profile, i int) string {
+	switch i {
+	case 0:
+		return orDash(p.IP)
+	case 1:
+		return itoa(p.Port)
+	case 2:
+		return itoa(p.UDPPort)
+	case 3:
+		return strconv.FormatBool(p.ReverseProxy)
+	case 4:
+		return p.WSPathOrDefault()
+	case 5:
+		return orDash(p.DialHostOverride)
+	}
+	return ""
 }
 
 func (m *Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.store == nil {
 		return m, nil
 	}
-	if km, ok := msg.(tea.KeyMsg); ok && km.Type == tea.KeyEnter {
-		d := m.store.Data()
-		d.Settings.DownloadDir = m.settings.input.Value()
-		d.Settings.UpdatedAt = nowUTC()
-		_ = m.store.Save()
-		m.notice = "settings saved"
-		m.settings.input.Blur()
-		m.goHome()
+	km, isKey := msg.(tea.KeyMsg)
+	s := &m.settings
+	switch s.step {
+	case settingsMenu:
+		if !isKey {
+			return m, nil
+		}
+		if s.menu.move(km) {
+			return m, nil
+		}
+		if km.Type != tea.KeyEnter {
+			return m, nil
+		}
+		s.err = ""
+		switch s.menu.chosen() {
+		case "Profile":
+			labels := make([]string, len(profileFields))
+			for i, e := range profileFields {
+				labels[i] = e.label
+			}
+			s.profile = newSelect("profile", labels...)
+			s.step = settingsProfile
+		case "Download directory":
+			s.input = newInput("download dir", false)
+			s.input.SetValue(m.store.Data().Settings.DownloadDir)
+			s.step = settingsDownload
+		case "Vault":
+			m.beginVault()
+			m.settingsReturn = true
+			m.page = pageVault
+			m.contentFocused = true
+		case "Close":
+			m.goHome()
+		}
 		return m, nil
+
+	case settingsProfile:
+		if !isKey {
+			return m, nil
+		}
+		if s.profile.move(km) {
+			return m, nil
+		}
+		if km.Type != tea.KeyEnter {
+			return m, nil
+		}
+		i := s.profile.cursor
+		if i < 0 || i >= len(profileFields) {
+			return m, nil
+		}
+		if profileFields[i].toggle {
+			m.toggleProfileBool(i)
+			return m, nil
+		}
+		p, ok := m.selectedProfile()
+		if !ok {
+			return m, nil
+		}
+		s.field = i
+		s.err = ""
+		s.input = newInput(profileFields[i].label, false)
+		s.input.SetValue(editValue(p, i))
+		s.step = settingsField
+		return m, nil
+
+	case settingsField:
+		if isKey && km.Type == tea.KeyEnter {
+			if err := m.saveField(s.field, s.input.Value()); err != nil {
+				s.err = err.Error()
+				return m, nil
+			}
+			s.step = settingsProfile
+			s.err = ""
+			m.notice = "profile saved"
+			return m, nil
+		}
+		var cmd tea.Cmd
+		s.input, cmd = s.input.Update(msg)
+		return m, cmd
+
+	case settingsDownload:
+		if isKey && km.Type == tea.KeyEnter {
+			d := m.store.Data()
+			d.Settings.DownloadDir = s.input.Value()
+			d.Settings.UpdatedAt = nowUTC()
+			if err := m.store.Save(); err != nil {
+				s.err = err.Error()
+				return m, nil
+			}
+			s.step = settingsMenu
+			s.err = ""
+			m.notice = "settings saved"
+			return m, nil
+		}
+		var cmd tea.Cmd
+		s.input, cmd = s.input.Update(msg)
+		return m, cmd
 	}
-	var cmd tea.Cmd
-	m.settings.input, cmd = m.settings.input.Update(msg)
-	return m, cmd
+	return m, nil
+}
+
+// saveField validates and stores one editable profile field.
+func (m *Model) saveField(i int, raw string) error {
+	p, ok := m.selectedProfile()
+	if !ok {
+		return fmt.Errorf("no profile")
+	}
+	v := strings.TrimSpace(raw)
+	d := m.store.Data()
+	idx := -1
+	for j := range d.Profiles {
+		if d.Profiles[j].ID == p.ID {
+			idx = j
+			break
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("profile not found")
+	}
+	pr := &d.Profiles[idx]
+	switch i {
+	case 0:
+		if v != "" && net.ParseIP(v) == nil {
+			return fmt.Errorf("%q is not a valid IP address", v)
+		}
+		pr.IP = v
+	case 1, 2:
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("port must be 1-65535")
+		}
+		if i == 1 {
+			pr.Port = n
+		} else {
+			pr.UDPPort = n
+		}
+	case 4:
+		if err := config.ValidateWSPath(v); err != nil {
+			return err
+		}
+		pr.WSPath = v
+	case 5:
+		pr.DialHostOverride = v
+	}
+	pr.UpdatedAt = nowUTC()
+	return m.store.Save()
+}
+
+func (m *Model) toggleProfileBool(i int) {
+	p, ok := m.selectedProfile()
+	if !ok || i != 3 {
+		return
+	}
+	d := m.store.Data()
+	for j := range d.Profiles {
+		if d.Profiles[j].ID == p.ID {
+			d.Profiles[j].ReverseProxy = !d.Profiles[j].ReverseProxy
+			d.Profiles[j].UpdatedAt = nowUTC()
+			_ = m.store.Save()
+			m.notice = "profile saved"
+			return
+		}
+	}
 }
 
 func itoa(n int) string {

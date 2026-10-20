@@ -39,9 +39,8 @@ var navItems = []navItem{
 	{"Files", '3'},
 	{"Sessions", '4'},
 	{"Sync", '5'},
-	{"Vault", '6'},
-	{"Settings", '7'},
-	{"Quit", '8'},
+	{"Settings", '6'},
+	{"Quit", '7'},
 }
 
 // Model is the root TUI state (one page at a time, plan T20).
@@ -49,19 +48,20 @@ type Model struct {
 	vaultPath string
 	store     *vault.Store
 
-	page        page
-	boot        bootState
-	profiles    profilesState
-	sessions    sessionsState
-	view        sessionViewState
-	files       filesState
-	sync        syncState
-	vaultPage   vaultState
-	settings    settingsState
-	notice      string // info only ("settings saved", …)
-	pageErr     string // error rendered inline in the content pane
-	quitConfirm bool   // quit-confirmation modal
-	quitSel     selectState
+	page           page
+	boot           bootState
+	profiles       profilesState
+	sessions       sessionsState
+	view           sessionViewState
+	files          filesState
+	sync           syncState
+	vaultPage      vaultState
+	settings       settingsState
+	settingsReturn bool   // Vault was opened from Settings — esc returns there
+	notice         string // info only ("settings saved", …)
+	pageErr        string // error rendered inline in the content pane
+	quitConfirm    bool   // quit-confirmation modal
+	quitSel        selectState
 
 	width  int
 	height int
@@ -171,6 +171,8 @@ func (m *Model) pageBack() bool {
 		return m.vaultBack()
 	case pageSync:
 		return m.syncBack()
+	case pageSettings:
+		return m.settingsBack()
 	case pageSessionView:
 		return m.sessionBack()
 	}
@@ -252,7 +254,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			now := time.Now()
 			if !m.lastEsc.IsZero() && now.Sub(m.lastEsc) < 400*time.Millisecond {
 				m.lastEsc = time.Time{}
-				m.goHome()
+				m.leavePage()
 				return m, nil
 			}
 			m.lastEsc = now
@@ -408,6 +410,20 @@ func (m *Model) goHome() {
 	m.page = pageHome
 	m.contentFocused = false
 	m.pageErr = ""
+	m.settingsReturn = false
+}
+
+// leavePage is the "exit this page" path. A page opened from Settings
+// (Vault) returns to Settings instead of jumping all the way home.
+func (m *Model) leavePage() {
+	if m.page == pageVault && m.settingsReturn {
+		m.settingsReturn = false
+		m.beginSettings()
+		m.page = pageSettings
+		m.contentFocused = true
+		return
+	}
+	m.goHome()
 }
 
 // activateNav runs the action for navItems[idx]. Called from the sidebar
@@ -441,18 +457,8 @@ func (m *Model) activateNav(idx int) (tea.Model, tea.Cmd) {
 		m.beginSync()
 		m.page = pageSync
 		m.contentFocused = true
-	case "Vault":
-		m.beginVault()
-		m.page = pageVault
-		m.contentFocused = true
 	case "Settings":
-		dir := ""
-		if m.store != nil {
-			dir = m.store.Data().Settings.DownloadDir
-		}
-		m.settings.input = newInput("download dir", false)
-		m.settings.input.SetValue(dir)
-		m.settings.input.Focus()
+		m.beginSettings()
 		m.page = pageSettings
 		m.contentFocused = true
 	case "Quit":
@@ -469,10 +475,12 @@ func (m *Model) sidebar() string {
 			label = fmt.Sprintf("  %c %s", item.digit, item.label)
 		}
 		switch {
+		case i == m.sidebarCursor && item.label == "Quit":
+			out += quitSelStyle.Render(">"+label[1:]) + "\n"
 		case i == m.sidebarCursor:
 			out += selStyle.Render(">"+label[1:]) + "\n"
 		case item.label == "Quit":
-			out += dimStyle.Render(label) + "\n"
+			out += quitStyle.Render(label) + "\n"
 		default:
 			out += label + "\n"
 		}

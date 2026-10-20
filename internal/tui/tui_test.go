@@ -84,8 +84,8 @@ func TestNavSettingsThenEscBackHome(t *testing.T) {
 	path := newTestVault(t, nil)
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("7")
-	waitFor(t, tm, "download_dir:")
+	tm.Type("6")
+	waitFor(t, tm, "Download directory")
 	tm.Send(tea.KeyMsg{Type: tea.KeyEsc})
 	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
 	fm := tm.FinalModel(t, teatest.WithFinalTimeout(2*time.Second))
@@ -109,7 +109,9 @@ func TestSettingsDownloadDirSaves(t *testing.T) {
 	})
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("7")
+	tm.Type("6")
+	tm.Send(tea.KeyMsg{Type: tea.KeyDown})
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
 	waitFor(t, tm, "/tmp/dl")
 	// Overwrite the field and save.
 	for i := 0; i < len("/tmp/dl"); i++ {
@@ -123,7 +125,9 @@ func TestSettingsDownloadDirSaves(t *testing.T) {
 
 	tm2, _ := newTestModel(t, path)
 	boot(t, tm2)
-	tm2.Type("7")
+	tm2.Type("6")
+	tm2.Send(tea.KeyMsg{Type: tea.KeyDown})
+	tm2.Send(tea.KeyMsg{Type: tea.KeyEnter})
 	waitFor(t, tm2, "/tmp/newdl")
 }
 
@@ -379,9 +383,9 @@ func TestSelectStateMove(t *testing.T) {
 func TestQuitConfirmTransition(t *testing.T) {
 	m := NewModel("unused.vps")
 	m.page = pageHome
-	m.sidebarCursor = 7 // Quit (no Home entry — digits stay 1–8)
+	m.sidebarCursor = 6 // Quit (no Home entry — digits stay 1–7)
 	m.contentFocused = false
-	nm, _ := m.activateNav(7)
+	nm, _ := m.activateNav(6)
 	m = nm.(*Model)
 	if !m.quitConfirm {
 		t.Fatal("activateNav(Quit) should set quitConfirm")
@@ -400,8 +404,8 @@ func TestQuitConfirmTransition(t *testing.T) {
 func TestQuitConfirmModal(t *testing.T) {
 	m := NewModel("unused.vps")
 	m.page = pageHome
-	m.sidebarCursor = 7 // Quit
-	nm, cmd := m.activateNav(7)
+	m.sidebarCursor = 6 // Quit
+	nm, cmd := m.activateNav(6)
 	m = nm.(*Model)
 	if !m.quitConfirm {
 		t.Fatal("activateNav(Quit) should open the quit modal")
@@ -783,5 +787,42 @@ func TestSyncBackStopsServing(t *testing.T) {
 	}
 	if m.sync.listener != nil {
 		t.Fatal("listener should be closed")
+	}
+}
+
+// TestSettingsProfileEditSaves: editing a dial-side field in the profile
+// page persists it (host stays read-only).
+func TestSettingsProfileEditSaves(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{
+			ID: "vps", Name: "vps", Host: "example.com", IP: "1.2.3.4", Port: 19996, UDPPort: 19996,
+		}}
+		d.Settings.DefaultProfile = "vps"
+	})
+	tm, _ := newTestModel(t, path)
+	boot(t, tm)
+	tm.Type("6")                            // Settings
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // Profile
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // IP (first field)
+	for i := 0; i < len("1.2.3.4"); i++ {
+		tm.Send(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	tm.Type("10.1.2.3")
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // save
+	waitFor(t, tm, "profile saved")
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(2*time.Second))
+
+	s, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := s.Data().Profiles[0]
+	if p.IP != "10.1.2.3" {
+		t.Fatalf("IP = %q, want 10.1.2.3", p.IP)
+	}
+	if p.Host != "example.com" {
+		t.Fatalf("Host changed to %q — must stay read-only", p.Host)
 	}
 }

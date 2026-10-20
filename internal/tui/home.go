@@ -1,21 +1,17 @@
 package tui
 
-// homeView is the dashboard shown when no content page is active — profile
-// info only; the menu lives in the sidebar.
+// homeArt is the one thing the home page shows — the menu lives in the
+// sidebar.
+const homeArt = `██╗   ██╗██████╗ ███████╗ ██████╗████████╗██╗
+██║   ██║██╔══██╗██╔════╝██╔════╝╚══██╔══╝██║
+██║   ██║██████╔╝███████╗██║        ██║   ██║
+╚██╗ ██╔╝██╔═══╝ ╚════██║██║        ██║   ██║
+ ╚████╔╝ ██║     ███████║╚██████╗   ██║   ██║
+  ╚═══╝  ╚═╝     ╚══════╝ ╚═════╝   ╚═╝   ╚═╝`
+
+// homeView is the dashboard shown when no content page is active.
 func (m *Model) homeView() string {
-	out := titleStyle.Render("home") + "\n\n"
-	if p, ok := m.selectedProfile(); ok {
-		out += "profile: " + p.Name + "\n"
-		out += "host: " + p.Host + "\n"
-		out += "ip: " + orDash(p.IP) + "\n"
-		out += "port: " + itoa(p.Port) + "\n\n"
-	} else {
-		out += dimStyle.Render("(no profile)") + "\n\n"
-	}
-	out += dimStyle.Render("sidebar: ") + hintJoin(
-		hint("↑/↓", "move"), hint("Enter", "open"), hint("1-8", "jump"), hint("←/→", "cycle profile"),
-	)
-	return out
+	return "\n" + titleStyle.Render(homeArt)
 }
 
 func (m *Model) cycleProfile(dir int) {
