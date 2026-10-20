@@ -472,3 +472,19 @@ func TestDialTLSAttemptTimeout(t *testing.T) {
 		t.Fatalf("dial took %s — attemptTimeout not applied", elapsed)
 	}
 }
+
+// TestDialServerName: the IP leg verifies the IP SAN (no SNI); a domain leg
+// keeps the domain.
+func TestDialServerName(t *testing.T) {
+	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1"}
+	if got := dialServerName(p, p.IP); got != p.IP {
+		t.Fatalf("dialServerName(ip) = %q, want %q (no SNI)", got, p.IP)
+	}
+	if got := dialServerName(p, p.Host); got != p.Host {
+		t.Fatalf("dialServerName(domain) = %q, want %q", got, p.Host)
+	}
+	bare := vault.Profile{IP: "10.0.0.1"}
+	if got := dialServerName(bare, bare.IP); got != bare.IP {
+		t.Fatalf("dialServerName(bare ip) = %q, want %q", got, bare.IP)
+	}
+}

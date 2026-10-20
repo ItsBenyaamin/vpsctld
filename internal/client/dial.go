@@ -132,6 +132,18 @@ func isDomainDial(p vault.Profile, addr string) bool {
 	return p.Host != "" && p.Host != p.IP && addr == p.Host
 }
 
+// dialServerName is the name the server cert is verified against for addr.
+// The IP leg verifies the IP SAN and omits SNI: some paths (and one user's
+// new provider) drop a domain SNI sent to a non-standard port. The cert
+// carries both SANs under the same pinned CA, so this does not loosen
+// identity — only which SAN we match.
+func dialServerName(p vault.Profile, addr string) string {
+	if addr == p.IP && p.IP != "" && p.IP != p.Host {
+		return p.IP
+	}
+	return p.IdentityHost()
+}
+
 // v4Addr rewrites a hostname to its first A record so a broken v6 route
 // (e.g. a local tunnel hijacking ::/0 and RST-ing) cannot blackhole the
 // dial; IP literals and names without an A record pass through. TLS
@@ -162,7 +174,7 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
 	return dialAddrs(ctx, p, connect, func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
-		return dialTLS(ctx, addr, p.IdentityHost(), dialPort(p, addr), p.ServerVerifyCA, &cert, isDomainDial(p, addr))
+		return dialTLS(ctx, addr, dialServerName(p, addr), dialPort(p, addr), p.ServerVerifyCA, &cert, isDomainDial(p, addr))
 	})
 }
 

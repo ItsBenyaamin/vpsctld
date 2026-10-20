@@ -22,7 +22,7 @@ func DialWS(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
-	cfg, err := clientTLSConfig(p.IdentityHost(), p.ServerVerifyCA, &cert, isDomainDial(p, p.DialHost()))
+	cfg, err := clientTLSConfig(dialServerName(p, p.DialHost()), p.ServerVerifyCA, &cert, isDomainDial(p, p.DialHost()))
 	if err != nil {
 		return nil, err
 	}
