@@ -122,10 +122,8 @@ func TestE2EMatrix(t *testing.T) {
 			// bcrypt under -race can take >1s; give the shell time to
 			// connect and start reading stdin.
 			time.Sleep(2 * time.Second)
-			wantTerm := os.Getenv("TERM")
-			if wantTerm == "" {
-				wantTerm = "xterm-256color"
-			}
+			// The client sends a portable TERM regardless of the local one.
+			const wantTerm = "xterm-256color"
 			if _, err := io.WriteString(stdinW, "echo \"shell-marker:$TERM\"\nexit\n"); err != nil {
 				t.Fatal(err)
 			}
