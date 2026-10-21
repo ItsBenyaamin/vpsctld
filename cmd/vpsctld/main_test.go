@@ -154,7 +154,7 @@ func TestEnrollFileReemit(t *testing.T) {
 	if err := json.Unmarshal(b, &e); err != nil {
 		t.Fatalf("not parseable: %v", err)
 	}
-	if e.Host != "127.0.0.1" || e.Port != 443 || e.UDPPort != 443 || e.Protocol != "tcp" ||
+	if e.Host != "127.0.0.1" || e.Port != 443 || e.Protocol != "tcp" ||
 		len(e.Salt) != 32 || len(e.ServerNoisePub) != 32 || len(e.ServerVerifyCA) == 0 {
 		t.Errorf("enroll fields wrong: %+v", e)
 	}
@@ -295,7 +295,7 @@ func TestInstall(t *testing.T) {
 		t.Errorf("systemctl calls = %v", calls)
 	}
 
-	err = run([]string{"install", "--protocol", "udp"}, &bytes.Buffer{}, io.Discard)
+	err = run([]string{"install", "--protocol", "tcp"}, &bytes.Buffer{}, io.Discard)
 	if err == nil {
 		t.Fatal("install must reject --protocol (no protocol flag — all five always on)")
 	}

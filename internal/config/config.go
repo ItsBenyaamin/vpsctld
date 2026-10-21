@@ -29,7 +29,6 @@ type Server struct {
 	DefaultProtocol  string   `json:"default_protocol"`
 	WSPath           string   `json:"ws_path,omitempty"` // WebSocket upgrade path (default /ws)
 	Port             int      `json:"port"`              // app port: TCP mux bind + the port clients dial
-	UDPPort          int      `json:"udp_port"`          // UDP bind+advertise (0 → Port)
 	Salt             []byte   `json:"salt"`
 	HandshakeSec     int      `json:"handshake_sec"`
 	IdleSec          int      `json:"idle_sec"`
@@ -85,9 +84,6 @@ func (s *Server) applyDefaults() {
 	}
 	if s.Port == 0 {
 		s.Port = 443
-	}
-	if s.UDPPort == 0 {
-		s.UDPPort = s.Port
 	}
 	if s.Bind == "" {
 		s.Bind = "0.0.0.0"

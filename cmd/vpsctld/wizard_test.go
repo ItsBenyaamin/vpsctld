@@ -16,9 +16,9 @@ import (
 // that: whatever the flag defaults are must be what gets written.
 func TestInitInteractiveDefaults(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
-	// 11 prompts in order: data dir, domain, ip, reverse-proxy, port, bind,
-	// udp port, protocol, gen-passphrase, out, force — then the
-	// passphrase pair (which --gen-passphrase skips).
+	// 10 prompts in order: data dir, domain, ip, reverse-proxy, port, bind,
+	// protocol, gen-passphrase, out, force — then the passphrase pair
+	// (which --gen-passphrase skips).
 	in := strings.NewReader(strings.Repeat("\n", 16))
 	var out bytes.Buffer
 	if err := run([]string{

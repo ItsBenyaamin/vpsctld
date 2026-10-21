@@ -42,7 +42,6 @@ type profileField struct {
 var profileFields = []profileField{
 	{label: "IP"},
 	{label: "Port"},
-	{label: "UDP port"},
 	{label: "Reverse proxy", toggle: true},
 	{label: "WS path"},
 	{label: "Dial host"},
@@ -131,12 +130,10 @@ func editValue(p vault.Profile, i int) string {
 	case 1:
 		return itoa(p.Port)
 	case 2:
-		return itoa(p.UDPPort)
-	case 3:
 		return strconv.FormatBool(p.ReverseProxy)
-	case 4:
+	case 3:
 		return p.WSPathOrDefault()
-	case 5:
+	case 4:
 		return orDash(p.DialHostOverride)
 	}
 	return ""
@@ -272,22 +269,18 @@ func (m *Model) saveField(i int, raw string) error {
 			return fmt.Errorf("%q is not a valid IP address", v)
 		}
 		pr.IP = v
-	case 1, 2:
+	case 1:
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > 65535 {
 			return fmt.Errorf("port must be 1-65535")
 		}
-		if i == 1 {
-			pr.Port = n
-		} else {
-			pr.UDPPort = n
-		}
-	case 4:
+		pr.Port = n
+	case 3:
 		if err := config.ValidateWSPath(v); err != nil {
 			return err
 		}
 		pr.WSPath = v
-	case 5:
+	case 4:
 		pr.DialHostOverride = v
 	}
 	pr.UpdatedAt = nowUTC()

@@ -65,7 +65,7 @@ func startSetupFixture(t *testing.T) *setupFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.Port, e.UDPPort = port, port
+	e.Port = port
 	if err := pki.WriteEnrollFile(p, *e); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func startDualFixture(t *testing.T, reverseProxy bool) *setupFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.Port, e.UDPPort = port, port
+	e.Port = port
 	if err := pki.WriteEnrollFile(p, *e); err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +407,7 @@ func TestSetupEnrollmentTimesOut(t *testing.T) {
 	}
 	p := filepath.Join(dir, "client.enroll")
 	if err := pki.WriteEnrollFile(p, pki.EnrollFile{
-		Version: 1, Host: "127.0.0.1", Port: port, UDPPort: port,
+		Version: 1, Host: "127.0.0.1", Port: port,
 		ServerNoisePub: make([]byte, 32), ServerVerifyCA: caPEM, Salt: make([]byte, 32),
 	}); err != nil {
 		t.Fatal(err)

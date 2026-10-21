@@ -28,7 +28,6 @@ type InitOptions struct {
 	DefaultProtocol string
 	WSPath          string
 	Port            int
-	UDPPort         int
 	Passphrase      string
 	GenPassphrase   bool
 	EnrollOut       string
@@ -89,9 +88,9 @@ func Init(o InitOptions) error {
 		o.DefaultProtocol = "tcp"
 	}
 	switch o.DefaultProtocol {
-	case "tcp", "ws", "grpc", "wsn", "http", "udp":
+	case "tcp", "ws", "grpc", "wsn", "http":
 	default:
-		return fmt.Errorf("--protocol %q is not a known protocol (tcp, ws, grpc, wsn, http, udp)", o.DefaultProtocol)
+		return fmt.Errorf("--protocol %q is not a known protocol (tcp, ws, grpc, wsn, http)", o.DefaultProtocol)
 	}
 	if o.WSPath == "" {
 		o.WSPath = "/ws"
@@ -101,9 +100,6 @@ func Init(o InitOptions) error {
 	}
 	if o.Port == 0 {
 		o.Port = 443
-	}
-	if o.UDPPort == 0 {
-		o.UDPPort = o.Port
 	}
 
 	if _, err := os.Stat(filepath.Join(o.DataDir, "config.json")); err == nil && !o.Force {
@@ -200,7 +196,6 @@ func Init(o InitOptions) error {
 			DefaultProtocol: o.DefaultProtocol,
 			WSPath:          o.WSPath,
 			Port:            o.Port,
-			UDPPort:         o.UDPPort,
 			Salt:            salt,
 		}
 		if err := s.Save(o.DataDir); err != nil {
@@ -216,7 +211,6 @@ func Init(o InitOptions) error {
 			ReverseProxy:   o.ReverseProxy,
 			WSPath:         o.WSPath,
 			Port:           o.Port,
-			UDPPort:        o.UDPPort,
 			Protocol:       o.DefaultProtocol,
 			ServerNoisePub: noisePriv.PublicKey().Bytes(),
 			ServerVerifyCA: pemEncode(caCert),

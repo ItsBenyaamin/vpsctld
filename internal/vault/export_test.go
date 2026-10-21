@@ -10,7 +10,7 @@ import (
 func sampleData() Data {
 	return Data{
 		Profiles: []Profile{testProfile(), {
-			ID: "p2", Name: "db", Host: "db.example.com", Port: 8443, UDPPort: 8443,
+			ID: "p2", Name: "db", Host: "db.example.com", Port: 8443,
 			AuthorizedSerial: "77",
 			UpdatedAt:        time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		}},

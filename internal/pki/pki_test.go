@@ -61,7 +61,7 @@ func TestInitOutputContainsFingerprints(t *testing.T) {
 	}
 }
 
-func TestInitEnrollFileCarriesBothPorts(t *testing.T) {
+func TestInitEnrollFilePort(t *testing.T) {
 	dir := t.TempDir()
 	if err := Init(InitOptions{DataDir: dir, Host: "h", Port: 8443,
 		Passphrase: "correct horse battery", EnrollOut: filepath.Join(dir, "client.enroll")}); err != nil {
@@ -71,8 +71,8 @@ func TestInitEnrollFileCarriesBothPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Port != 8443 || e.UDPPort != 8443 {
-		t.Fatalf("ports: tcp=%d udp=%d, want 8443/8443 (udp defaults to the app port)", e.Port, e.UDPPort)
+	if e.Port != 8443 {
+		t.Fatalf("port: tcp=%d, want 8443", e.Port)
 	}
 	if e.Protocol != "tcp" {
 		t.Fatalf("default protocol %q", e.Protocol)

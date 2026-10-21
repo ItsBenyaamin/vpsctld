@@ -26,8 +26,8 @@ func TestE2EMatrix(t *testing.T) {
 	cfgDir := filepath.Join(t.TempDir(), "client")
 	setupClient(t, srv, cfgDir, "device1", srv.caFP)
 
-	protos := []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
-	shellProtos := map[string]bool{"tcp": true, "ws": true, "grpc": true, "wsn": true, "udp": true}
+	protos := []string{"tcp", "ws", "grpc", "wsn", "http"}
+	shellProtos := map[string]bool{"tcp": true, "ws": true, "grpc": true, "wsn": true}
 
 	localDir := t.TempDir()
 	localPut := filepath.Join(localDir, "put.txt")
@@ -91,7 +91,7 @@ func TestE2EMatrix(t *testing.T) {
 	}
 	// Shell last: a killed shell can leave the server-side session slot
 	// briefly held, which would flakily block the next protocol's run.
-	for _, proto := range []string{"tcp", "ws", "grpc", "wsn", "udp"} {
+	for _, proto := range []string{"tcp", "ws", "grpc", "wsn"} {
 		if !shellProtos[proto] {
 			continue
 		}
@@ -305,19 +305,17 @@ func TestE2ESingleSession(t *testing.T) {
 	setupClient(t, srv, cfgDirC, "enroller", srv.caFP)
 }
 
-// TestE2EFailover: a pinned udp against a dead port fails exit 2 without a
-// failover ladder (spec §6.3). The notice/walk path is unit-tested in
-// failover_test — the canonical walk starts with tcp, which the live mux
-// always serves, so no notice is expected on an unpinned run.
+// TestE2EFailover: a pinned transport against a dead port fails exit 2
+// without a failover ladder (spec §6.3). The notice/walk path is
+// unit-tested in failover_test — the canonical walk starts with tcp, which
+// the live mux always serves, so no notice is expected on an unpinned run.
 func TestE2EFailover(t *testing.T) {
 	srv := startServer(t)
 	cfgDir := filepath.Join(t.TempDir(), "c")
 	setupClient(t, srv, cfgDir, "failover", srv.caFP)
 
-	// Point the profile's udp_port at a closed port so pinned udp dies.
-	mutated := mutateEnrollUDP(t, srv.enroll, 1, "udp") // port 1 = closed
 	cfgDir2 := filepath.Join(t.TempDir(), "f")
-	setupClientFromEnroll(t, mutated, cfgDir2, "fo", srv.caFP)
+	setupClient(t, srv, cfgDir2, "fo", srv.caFP)
 
 	// Unpinned run: canonical walk starts with tcp, succeeds, no notice.
 	out, code := runClient(t, cfgDir2, "run", "--profile", "fo", "--", "echo", "failover-ok")
@@ -328,15 +326,17 @@ func TestE2EFailover(t *testing.T) {
 		t.Fatalf("missing command output:\n%s", out)
 	}
 
-	// Pinned udp: exit 2. Under -race bcrypt unlock + 5×300ms handshake
-	// tries can exceed 3s — give it room but still bound (no failover ladder).
+	// Pinned tcp to a dead port: exit 2, no failover ladder.
+	if out, code := runClient(t, cfgDir2, "set", "--profile", "fo", "--port", "1"); code != 0 {
+		t.Fatalf("set port: exit %d, output:\n%s", code, out)
+	}
 	start := time.Now()
-	out, code = runClient(t, cfgDir2, "run", "--profile", "fo", "--protocol", "udp", "--", "true")
+	out, code = runClient(t, cfgDir2, "run", "--profile", "fo", "--protocol", "tcp", "--", "true")
 	if code != 2 {
-		t.Fatalf("pinned udp exit = %d, want 2, output:\n%s", code, out)
+		t.Fatalf("pinned tcp exit = %d, want 2, output:\n%s", code, out)
 	}
 	if time.Since(start) > 10*time.Second {
-		t.Fatal("pinned udp should fail fast")
+		t.Fatal("pinned tcp should fail fast")
 	}
 }
 
@@ -580,27 +580,6 @@ func waitForOutput(t *testing.T, buf *syncOutput, substr string, timeout time.Du
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("output never contained %q within %v:\n%s", substr, timeout, buf.String())
-}
-
-// mutateEnrollUDP rewrites an enroll file's UDPPort and Protocol preference
-// (public enroll file, no encryption).
-func mutateEnrollUDP(t *testing.T, src string, udpPort int, proto string) string {
-	t.Helper()
-	data, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e, err := decodeEnroll(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.UDPPort = udpPort
-	e.Protocol = proto
-	dst := filepath.Join(t.TempDir(), "mutated.enroll")
-	if err := encodeEnroll(dst, e); err != nil {
-		t.Fatal(err)
-	}
-	return dst
 }
 
 // setupClientFromEnroll is setupClient against an arbitrary enroll path.

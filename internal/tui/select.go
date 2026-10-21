@@ -62,7 +62,7 @@ func (s selectState) chosen() string {
 // transports. One list for shell and run — the REPL runs commands through
 // client.Run (no PTY), so http works for both.
 func protoOptions() []string {
-	return []string{"auto", "tcp", "ws", "grpc", "wsn", "http", "udp"}
+	return []string{"auto", "tcp", "ws", "grpc", "wsn", "http"}
 }
 
 // hintJoin joins styled key hints with a double space.

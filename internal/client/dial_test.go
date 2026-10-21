@@ -163,7 +163,7 @@ func TestDialEnrollTimeoutNamesTheDialedAddress(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 
 	e := &pki.EnrollFile{
-		Version: 1, Host: "localhost", IP: "127.0.0.1", Port: port, UDPPort: port,
+		Version: 1, Host: "localhost", IP: "127.0.0.1", Port: port,
 		ServerVerifyCA: caPEM, ServerNoisePub: make([]byte, 32), Salt: make([]byte, 32),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
@@ -253,7 +253,7 @@ func foreignTLSListener(t *testing.T) (int, []byte) {
 func TestDialEnrollBothIdentityYieldsDomain(t *testing.T) {
 	port, caPEM := foreignTLSListener(t)
 	e := &pki.EnrollFile{
-		Version: 1, Host: "localhost", IP: "127.0.0.1", Port: port, UDPPort: port,
+		Version: 1, Host: "localhost", IP: "127.0.0.1", Port: port,
 		ServerVerifyCA: caPEM,
 		ServerNoisePub: make([]byte, 32), Salt: make([]byte, 32),
 	}
@@ -268,7 +268,7 @@ func TestDialEnrollBothIdentityYieldsDomain(t *testing.T) {
 func TestDialEnrollIdentityAtIPFirstTerminal(t *testing.T) {
 	port, caPEM := foreignTLSListener(t)
 	e := &pki.EnrollFile{
-		Version: 1, Host: "localhost", IP: "127.0.0.1", Port: port, UDPPort: port,
+		Version: 1, Host: "localhost", IP: "127.0.0.1", Port: port,
 		ServerVerifyCA: caPEM,
 		ServerNoisePub: make([]byte, 32), Salt: make([]byte, 32),
 	}

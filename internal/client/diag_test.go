@@ -126,7 +126,7 @@ func TestDiagLadder(t *testing.T) {
 	p := diagProfile(t, e)
 	verifier := auth.KDF("wrong-passphrase", e.Salt)
 
-	for _, proto := range []string{"tcp", "ws", "grpc", "wsn", "http", "udp"} {
+	for _, proto := range []string{"tcp", "ws", "grpc", "wsn", "http"} {
 		proto := proto
 		t.Run(proto, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -157,7 +157,6 @@ func diagProfile(t *testing.T, e *pki.EnrollFile) vault.Profile {
 		IP:              e.IP,
 		ReverseProxy:    e.ReverseProxy,
 		Port:            e.Port,
-		UDPPort:         e.UDPPort,
 		ServerVerifyCA:  e.ServerVerifyCA,
 		DeviceCert:      certPEM,
 		DeviceKey:       keyPEM,
@@ -333,7 +332,7 @@ func TestDiagVaultProfile(t *testing.T) {
 		p.Host, p.IP, p.Port, p.ReverseProxy, p.Connect)
 
 	for _, connect := range []string{"ip", "domain"} {
-		for _, proto := range []string{"tcp", "ws", "grpc", "wsn", "udp"} {
+		for _, proto := range []string{"tcp", "ws", "grpc", "wsn"} {
 			p2 := p
 			p2.Connect = connect
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)

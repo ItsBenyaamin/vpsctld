@@ -9,12 +9,9 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-// PacketAEAD seals individual UDP datagrams with explicit sequence-number
-// nonces (WireGuard-style, spec §5.8): nonce = 4 zero bytes ‖ u64 BE(seq).
-// Unlike Noise's implicit counter this is order-independent, so reordered
-// datagrams decrypt correctly and any tamper fails authentication. Duplicate
-// sequence numbers decrypt to the same plaintext by construction — rejecting
-// replays is the high-water window's job (plan Task 14).
+// PacketAEAD seals one payload with an explicit sequence-number nonce:
+// nonce = 4 zero bytes ‖ u64 BE(seq). The http one-shot uses seq 0 to seal
+// its request/response body beside the Noise handshake messages.
 type PacketAEAD struct {
 	aead cipher.AEAD
 }

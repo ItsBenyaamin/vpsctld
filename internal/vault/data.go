@@ -12,7 +12,6 @@ type Profile struct {
 	WSPath           string    `json:"ws_path,omitempty"`       // WebSocket upgrade path (default /ws)
 	DialHostOverride string    `json:"dial_host,omitempty"`     // operator pin: dial this address, keep Host as cert identity
 	Port             int       `json:"port"`
-	UDPPort          int       `json:"udp_port"`
 	ServerVerifyCA   []byte    `json:"server_verify_ca"`
 	DeviceKey        []byte    `json:"device_key"`
 	DeviceCert       []byte    `json:"device_cert"`
@@ -29,7 +28,7 @@ type Profile struct {
 	Connect string `json:"-"`
 
 	// DialProto pins the transport for single-dial entries (RunOnce/Put/Get)
-	// to one protocol ("udp" etc). Session-only, like Connect — the
+	// to one protocol ("tcp" etc). Session-only, like Connect — the
 	// retry/walk paths (retryRun/shellLoop) pin via their own arguments.
 	DialProto string `json:"-"`
 }

@@ -301,55 +301,6 @@ func TestSplitStream(t *testing.T) {
 	}
 }
 
-// One-shot datagram handshake: equal transport keys, extracted client static,
-// msg1 carries no application payload (≤300 B), oversized msg1 rejected.
-func TestDatagramHandshake(t *testing.T) {
-	ck, sk := genKey(t), genKey(t)
-	msg1, dc, err := HandshakeDatagramClient(&ck, pub32(sk))
-	if err != nil {
-		t.Fatalf("client msg1: %v", err)
-	}
-	if len(msg1) > 300 {
-		t.Fatalf("msg1 is %d bytes — handshake must carry no application payload", len(msg1))
-	}
-
-	msg2, clientPub, serverKey, _, err := HandshakeDatagramServer(&sk, msg1)
-	if err != nil {
-		t.Fatalf("server: %v", err)
-	}
-	if len(msg2) > 300 {
-		t.Fatalf("msg2 is %d bytes — handshake must carry no application payload", len(msg2))
-	}
-	clientKey, err := dc.Finish(msg2)
-	if err != nil {
-		t.Fatalf("client finish: %v", err)
-	}
-	if !bytes.Equal(clientKey, serverKey) {
-		t.Fatalf("transport keys differ:\nclient %x\nserver %x", clientKey, serverKey)
-	}
-	if len(serverKey) != 32 {
-		t.Fatalf("transport key is %d bytes, want 32", len(serverKey))
-	}
-	if !bytes.Equal(clientPub[:], ck.Public) {
-		t.Fatal("server extracted the wrong client static")
-	}
-
-	// Anti-amplification: msg1 beyond the datagram cap is refused before
-	// any parsing work happens.
-	if _, _, _, _, err := HandshakeDatagramServer(&sk, make([]byte, maxDatagram+1)); err == nil {
-		t.Fatal("oversized msg1 accepted")
-	}
-	// Wrong pinned key: server rejects the client's msg1.
-	otherPub := pub32(genKey(t))
-	msgA, _, err := HandshakeDatagramClient(&ck, otherPub)
-	if err != nil {
-		t.Fatalf("client msg1: %v", err)
-	}
-	if _, _, _, _, err := HandshakeDatagramServer(&sk, msgA); err == nil || !strings.Contains(err.Error(), "handshake failed") {
-		t.Fatalf("server error = %v, want containing %q", err, "handshake failed")
-	}
-}
-
 // Explicit-nonce packet AEAD: in-order round-trip, reordered delivery both
 // decrypts, duplicate seq decrypts to the same plaintext (dedup is Task 14's
 // job), flipped bit fails.

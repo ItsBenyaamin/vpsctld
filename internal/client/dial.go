@@ -190,8 +190,7 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 // IP is still genuine (wsn design §3); exhaustion there surfaces
 // ErrServerIdentityDomain so failover continues to cleartext transports.
 // Any other error falls through to the next address. With no second address
-// it surfaces the cause directly so callers keep matching sentinels like
-// ErrUDPHandshake.
+// it surfaces the cause directly.
 func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 	try func(ctx context.Context, addr string) (io.ReadWriteCloser, error)) (io.ReadWriteCloser, error) {
 	targets := dialTargets(p, connect)
@@ -389,4 +388,27 @@ func isIdentityError(err error) bool {
 		ce x509.CertificateInvalidError
 	)
 	return errors.As(err, &ua) || errors.As(err, &he) || errors.As(err, &ce)
+}
+
+// dialFor opens a stream connection with the pair failover walk (no http —
+// one-shot). Put/Get/RunOnce use it; DialProto pins a single transport.
+func dialFor(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
+	var conn io.ReadWriteCloser
+	_, err := withFailover(ctx, p, dialPairs(p, p.DialProto, "", notHTTP), nil,
+		func(ctx context.Context, p vault.Profile, proto string) error {
+			dial, ok := protoDials[proto]
+			if !ok {
+				return errUnsupported(proto)
+			}
+			c, err := dial(ctx, p)
+			if err != nil {
+				return err
+			}
+			conn = c
+			return nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
 }

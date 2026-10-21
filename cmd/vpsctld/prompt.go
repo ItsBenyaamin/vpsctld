@@ -134,7 +134,6 @@ type initSettings struct {
 	reverseProxy bool
 	port         int
 	bind         string
-	udpPort      int
 	wsPath       string
 	protocol     string
 	genPass      bool
@@ -174,13 +173,10 @@ func wizardInit(stdin io.Reader, out io.Writer, s initSettings) (initSettings, e
 	if s.bind, err = askLine(br, out, "bind address", s.bind); err != nil {
 		return s, err
 	}
-	if s.udpPort, err = askPort(br, out, "udp port (0 = same as the app port)", s.udpPort, 0); err != nil {
-		return s, err
-	}
 	if s.wsPath, err = askLine(br, out, "websocket upgrade path", s.wsPath); err != nil {
 		return s, err
 	}
-	if s.protocol, err = askLine(br, out, "starting protocol (tcp/ws/grpc/wsn/http/udp)", s.protocol); err != nil {
+	if s.protocol, err = askLine(br, out, "starting protocol (tcp/ws/grpc/wsn/http)", s.protocol); err != nil {
 		return s, err
 	}
 	if s.genPass, err = askBool(br, out, "generate a passphrase for me?", s.genPass); err != nil {

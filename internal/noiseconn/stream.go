@@ -1,13 +1,11 @@
-// Package noiseconn wraps the Noise IK handshake (spec §4.6/§5.8) in two
-// shapes: a length-prefixed Stream over any byte stream (tcp/ws/grpc/http
-// bodies) and one-shot datagram handshakes for UDP. Two distinct static
-// keypairs — client and server — are never shared; the server extracts the
-// client's static from msg1 so listeners can check the allowlist.
+// Package noiseconn wraps the Noise IK handshake (spec §4.6) as a
+// length-prefixed Stream over any byte stream (tcp/ws/grpc/http bodies).
+// Two distinct static keypairs — client and server — are never shared; the
+// server extracts the client's static from msg1 so listeners can check the
+// allowlist.
 package noiseconn
 
 import (
-	"crypto/hkdf"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -27,13 +25,8 @@ const (
 	// (spec §4.6).
 	Prologue = "vpsctl-v1"
 
-	// udpKeyInfo labels the HKDF expansion of the handshake hash into the
-	// UDP transport key (spec §5.8).
-	udpKeyInfo = "vpsctl-udp-v1"
-
-	// maxDatagram bounds one-shot handshake messages (anti-amplification,
-	// spec §5.8: msg1/msg2 carry no application payload). flynn/noise v1.1.0
-	// has no MessageSizeLimit, so every handshake frame enforces this cap.
+	// maxDatagram bounds one handshake message. flynn/noise v1.1.0 has no
+	// MessageSizeLimit, so every handshake frame enforces this cap.
 	maxDatagram = 1100
 
 	// maxChunk is the largest plaintext sealed into one stream frame; wire
@@ -43,15 +36,6 @@ const (
 	tagLen = 16
 	// maxStreamFrame is the largest ciphertext accepted in one stream frame.
 	maxStreamFrame = maxChunk + tagLen
-
-	// IKMsg1Len is the exact wire length of an IK msg1 for this suite as
-	// flynn/noise v1.1.0 emits it: 32-byte ephemeral pub + 64-byte encrypted
-	// static block (flynn/noise pads the feed to a 32+32 message body) +
-	// 16-byte ChaCha20-Poly1305 tag = 96. The UDP re-answer gate keys on it
-	// (H3): garbage of any other length is never mistaken for a re-sent
-	// handshake. Pinned by TestIKMsg1Len — never adjust without auditing the
-	// gate.
-	IKMsg1Len = 96
 )
 
 // errHandshake wraps handshake-completion failures with the prefix asserted
@@ -176,97 +160,6 @@ func serverStream(r io.Reader, w io.Writer, serverStatic *noise.DHKey, closer io
 	copy(pub[:], clientPub)
 	// Split(): cs1 encrypts initiator→responder, cs2 responder→initiator.
 	return &Stream{r: r, w: w, closer: closer, send: cs2, recv: cs1}, pub, hs.ChannelBinding(), nil
-}
-
-// DatagramClient holds the client half of a one-shot IK handshake: the
-// ephemeral private needed to consume msg2 is generated while building msg1
-// and cannot be recovered from msg2 alone, so it lives here until Finish.
-type DatagramClient struct {
-	hs *noise.HandshakeState
-}
-
-// HandshakeDatagramClient builds msg1 (no application payload — anti-
-// amplification, spec §5.8) and returns it with a finisher that consumes the
-// server's msg2.
-func HandshakeDatagramClient(clientStatic *noise.DHKey, serverStaticPub [32]byte) ([]byte, *DatagramClient, error) {
-	hs, err := noise.NewHandshakeState(newConfig(true, *clientStatic, serverStaticPub[:]))
-	if err != nil {
-		return nil, nil, err
-	}
-	msg1, _, _, err := hs.WriteMessage(nil, nil)
-	if err != nil {
-		return nil, nil, errHandshake(err)
-	}
-	if len(msg1) > maxDatagram {
-		return nil, nil, fmt.Errorf("noiseconn: msg1 is %d bytes, exceeds %d", len(msg1), maxDatagram)
-	}
-	return msg1, &DatagramClient{hs: hs}, nil
-}
-
-// HandshakeHash is the final handshake binding (Noise h after msg2) — what
-// the client's first-frame HMAC covers (spec §5.8). Call after Finish.
-func (d *DatagramClient) HandshakeHash() []byte {
-	return d.hs.ChannelBinding()
-}
-
-// Finish processes the server's msg2 and returns the UDP transport key:
-// HKDF(handshake hash, info "vpsctl-udp-v1") (spec §5.8).
-func (d *DatagramClient) Finish(msg2 []byte) ([]byte, error) {
-	if len(msg2) == 0 || len(msg2) > maxDatagram {
-		return nil, fmt.Errorf("noiseconn: msg2 size %d out of range", len(msg2))
-	}
-	_, cs1, cs2, err := d.hs.ReadMessage(nil, msg2)
-	if err != nil {
-		return nil, errHandshake(err)
-	}
-	if cs1 == nil || cs2 == nil {
-		return nil, errHandshake(errors.New("handshake incomplete"))
-	}
-	return udpTransportKey(d.hs.ChannelBinding())
-}
-
-// HandshakeDatagramServer consumes msg1 and produces msg2 (no application
-// payload), the client's static public key extracted from msg1 (allowlist
-// check, plan Task 9), and the shared transport key. msg1 larger than
-// maxDatagram is rejected before any parsing (spec §5.8).
-func HandshakeDatagramServer(serverStatic *noise.DHKey, msg1 []byte) ([]byte, [32]byte, []byte, []byte, error) {
-	var zeroPub [32]byte
-	if len(msg1) == 0 || len(msg1) > maxDatagram {
-		return nil, zeroPub, nil, nil, errHandshake(fmt.Errorf("msg1 size %d out of range", len(msg1)))
-	}
-	hs, err := noise.NewHandshakeState(newConfig(false, *serverStatic, nil))
-	if err != nil {
-		return nil, zeroPub, nil, nil, err
-	}
-	if _, _, _, err := hs.ReadMessage(nil, msg1); err != nil {
-		return nil, zeroPub, nil, nil, errHandshake(err)
-	}
-	msg2, cs1, cs2, err := hs.WriteMessage(nil, nil)
-	if err != nil {
-		return nil, zeroPub, nil, nil, errHandshake(err)
-	}
-	if cs1 == nil || cs2 == nil {
-		return nil, zeroPub, nil, nil, errHandshake(errors.New("handshake incomplete"))
-	}
-	if len(msg2) > maxDatagram {
-		return nil, zeroPub, nil, nil, fmt.Errorf("noiseconn: msg2 is %d bytes, exceeds %d", len(msg2), maxDatagram)
-	}
-	hash := hs.ChannelBinding()
-	key, err := udpTransportKey(hash) // handshake hash
-	if err != nil {
-		return nil, zeroPub, nil, nil, err
-	}
-	clientPub := hs.PeerStatic()
-	if len(clientPub) != 32 {
-		return nil, zeroPub, nil, nil, errHandshake(errors.New("missing client static"))
-	}
-	copy(zeroPub[:], clientPub)
-	return msg2, zeroPub, key, hash, nil
-}
-
-// udpTransportKey = HKDF-SHA256(handshake hash, info "vpsctl-udp-v1").
-func udpTransportKey(handshakeHash []byte) ([]byte, error) {
-	return hkdf.Key(sha256.New, handshakeHash, nil, udpKeyInfo, 32)
 }
 
 // Read returns decrypted plaintext, transparently pulling the next frame as

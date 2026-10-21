@@ -23,7 +23,7 @@ func initDir(t *testing.T) string {
 
 func TestSaveLoadRoundTrip(t *testing.T) {
 	dir := initDir(t)
-	s := &Server{Host: "vps.example.com", Port: 8443, UDPPort: 443,
+	s := &Server{Host: "vps.example.com", Port: 8443,
 		Authorized: []Device{{Name: "laptop", Serial: "aa", TlsPub: []byte{1, 2}, NoisePub: []byte{3, 4}, EnrolledAt: time.Now().UTC()}}}
 	if err := s.Save(dir); err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Host != "vps.example.com" || got.Port != 8443 || got.UDPPort != 443 {
+	if got.Host != "vps.example.com" || got.Port != 8443 {
 		t.Fatalf("%+v", got)
 	}
 	if len(got.Authorized) != 1 || got.Authorized[0].Name != "laptop" || !bytes.Equal(got.Authorized[0].TlsPub, []byte{1, 2}) {
@@ -49,7 +49,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.DefaultProtocol != "tcp" || s.Port != 443 || s.UDPPort != 443 ||
+	if s.DefaultProtocol != "tcp" || s.Port != 443 ||
 		s.Bind != "0.0.0.0" || s.HandshakeSec != 5 || s.IdleSec != 600 || s.MaxSessions != 1 ||
 		s.MaxTransferBytes != 10<<30 {
 		t.Fatalf("defaults: %+v", s)

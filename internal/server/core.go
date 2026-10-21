@@ -26,8 +26,8 @@ import (
 
 // ConnMeta is what the listener proved or knows before ServeConn runs.
 // TLS listeners set NeedsChallenge + PeerSerial + PeerPub (SPKI from the
-// verified chain); noise listeners (http/udp) prove the HMAC themselves and
-// set PassphraseOK (+ the handshake-extracted NoisePeer static).
+// verified chain); the noise listener (http) proves the HMAC itself and
+// sets PassphraseOK (+ the handshake-extracted NoisePeer static).
 type ConnMeta struct {
 	NeedsChallenge bool
 	PassphraseOK   bool
@@ -100,7 +100,7 @@ type Core struct {
 	hsAct  atomic.Int64
 	hsPeak atomic.Int64
 
-	// http/udp (Tasks 13–14): handshake seen-cache (spec §5.9) and the
+	// http (Task 13): handshake seen-cache (spec §5.9) and the
 	// lazily loaded server Noise static (keys/noise.key).
 	seen      *seenCache
 	noiseOnce sync.Once
@@ -210,8 +210,8 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 			c.authFail(meta.ClientIP) // H1: a failed challenge burns throttle + budget
 			return errAuthFailed
 		}
-		// The challenge proved the passphrase (or HMAC transcript on http/udp
-		// transports): reset both failure counters so blocks only ever cover
+		// The challenge proved the passphrase (or HMAC transcript on the http
+		// transport): reset both failure counters so blocks only ever cover
 		// repeated *failures*, never a working session's follow-ups.
 		c.authSucceed(meta.ClientIP)
 	} else if !meta.PassphraseOK {
@@ -240,7 +240,7 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 // serveAfterHello is everything ServeConn does after the Hello frame —
 // freshness, enroll, identity gate, session matrix, the single slot, Ack +
 // dedup, dispatch — reached by every transport. TLS passes msg1 = nil (the
-// challenge nonce binds the presentation); http/udp pass the presenting
+// challenge nonce binds the presentation); http passes the presenting
 // request bytes so a byte-identical replay is rejected even with a fresh ts
 // (spec §5.9 layer 2).
 func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadWriteCloser, meta ConnMeta, h protocol.Hello, msg1 []byte) error {
@@ -275,8 +275,8 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 		}
 	case "renew":
 		// Certificate renewal is TLS-only: the handshake-extracted SPKI is
-		// the identity being refreshed (H5). Noise-only transports (http,
-		// udp) have no client cert to renew.
+		// the identity being refreshed (H5). The noise-only http transport
+		// has no client cert to renew.
 		if meta.HTTPCaller || len(meta.PeerPub) == 0 {
 			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "unknown session"})
 			return errors.New("renew requires a certificate-authenticated connection")

@@ -29,7 +29,7 @@ func TestWSNAttempts(t *testing.T) {
 }
 
 func TestFailoverOrderIncludesWSN(t *testing.T) {
-	want := []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
+	want := []string{"tcp", "ws", "grpc", "wsn", "http"}
 	got := failoverOrder("")
 	if len(got) != len(want) {
 		t.Fatalf("failoverOrder = %v, want %v", got, want)
@@ -48,9 +48,9 @@ func TestFailoverOrderIncludesWSN(t *testing.T) {
 		}
 		protos = append(protos, pr.Proto)
 	}
-	// One address group × 5 stream protos (http filtered).
-	if len(protos) != 5 {
-		t.Fatalf("shell protos = %v, want 5 entries", protos)
+	// One address group × 4 stream protos (http filtered).
+	if len(protos) != 4 {
+		t.Fatalf("shell protos = %v, want 4 entries", protos)
 	}
 	hasWSN := false
 	for _, pr := range protos {

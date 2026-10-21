@@ -102,7 +102,7 @@ func TestNavSettingsThenEscBackHome(t *testing.T) {
 func TestSettingsDownloadDirSaves(t *testing.T) {
 	path := newTestVault(t, func(d *vault.Data) {
 		d.Profiles = []vault.Profile{{
-			ID: "vps", Name: "vps", Host: "example.com", Port: 8443, UDPPort: 8443,
+			ID: "vps", Name: "vps", Host: "example.com", Port: 8443,
 		}}
 		d.Settings.DefaultProfile = "vps"
 		d.Settings.DownloadDir = "/tmp/dl"
@@ -293,7 +293,7 @@ func TestTranscriptStdinNeverRecorded(t *testing.T) {
 func writeTestEnroll(t *testing.T, host, ip string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "client.enroll")
-	if err := pki.WriteEnrollFile(p, pki.EnrollFile{Version: 1, Host: host, IP: ip, Port: 443, UDPPort: 443}); err != nil {
+	if err := pki.WriteEnrollFile(p, pki.EnrollFile{Version: 1, Host: host, IP: ip, Port: 443}); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -795,7 +795,7 @@ func TestSyncBackStopsServing(t *testing.T) {
 func TestSettingsProfileEditSaves(t *testing.T) {
 	path := newTestVault(t, func(d *vault.Data) {
 		d.Profiles = []vault.Profile{{
-			ID: "vps", Name: "vps", Host: "example.com", IP: "1.2.3.4", Port: 19996, UDPPort: 19996,
+			ID: "vps", Name: "vps", Host: "example.com", IP: "1.2.3.4", Port: 19996,
 		}}
 		d.Settings.DefaultProfile = "vps"
 	})

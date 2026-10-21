@@ -152,8 +152,7 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 	_, _ = w.Write(body2)
 }
 
-// serverNoise lazily loads keys/noise.key (one read per daemon, shared with
-// the UDP listener in T14).
+// serverNoise lazily loads keys/noise.key (one read per daemon).
 func (c *Core) serverNoise() (*noise.DHKey, error) {
 	c.noiseOnce.Do(func() {
 		k, err := pki.LoadServerNoisePriv(c.dataDir)

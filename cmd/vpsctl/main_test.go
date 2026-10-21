@@ -137,7 +137,7 @@ func TestSetProfileRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Data().Profiles = []vault.Profile{{ID: "p1", Name: "laptop", Host: "example.com", Port: 19996, UDPPort: 19996}}
+	s.Data().Profiles = []vault.Profile{{ID: "p1", Name: "laptop", Host: "example.com", Port: 19996}}
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}

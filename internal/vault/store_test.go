@@ -19,7 +19,6 @@ func testProfile() Profile {
 		Name:             "web",
 		Host:             "example.com",
 		Port:             8443,
-		UDPPort:          8443,
 		ServerVerifyCA:   []byte{0x30, 0x82},
 		DeviceKey:        []byte{0x01, 0x02, 0x03},
 		DeviceCert:       []byte{0x30, 0x81},

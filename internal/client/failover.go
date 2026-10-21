@@ -36,8 +36,8 @@ var (
 )
 
 // canonicalProtos is the failover ladder (spec §6.3): tcp → ws → grpc →
-// wsn → http → udp.
-var canonicalProtos = []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
+// wsn → http.
+var canonicalProtos = []string{"tcp", "ws", "grpc", "wsn", "http"}
 
 // failoverOrder returns the protocols to attempt: pinned → [X] only
 // (disables failover, spec §6.3); else the canonical ladder.
@@ -238,9 +238,8 @@ func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 			return pair.Proto, err
 		}
 		// Pinned to one protocol: surface the raw transport cause (not
-		// ErrUnreachable) so callers can match sentinels like
-		// ErrUDPHandshake and fail fast. The wsn fallback, when appended,
-		// is still attempted first.
+		// ErrUnreachable) so callers fail fast. The wsn fallback, when
+		// appended, is still attempted first.
 		if pinned {
 			more := false
 			for j := i + 1; j < len(pairs); j++ {
@@ -309,7 +308,6 @@ func ExitCode(err error) int {
 		return 3
 	case errors.Is(err, ErrServerBusy),
 		errors.Is(err, ErrUnreachable),
-		errors.Is(err, ErrUDPHandshake),
 		errors.Is(err, ErrShellHTTP),
 		errors.Is(err, ErrUnsupportedProtocol):
 		return 2

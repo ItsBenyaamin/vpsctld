@@ -23,7 +23,6 @@ type EnrollFile struct {
 	ReverseProxy   bool   `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
 	WSPath         string `json:"ws_path,omitempty"`       // WebSocket upgrade path (default /ws)
 	Port           int    `json:"port"`
-	UDPPort        int    `json:"udp_port"`
 	Protocol       string `json:"protocol"`
 	ServerNoisePub []byte `json:"server_noise_pub"`
 	ServerVerifyCA []byte `json:"server_verify_ca_pem"`

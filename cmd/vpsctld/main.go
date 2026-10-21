@@ -10,12 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"syscall"
 
 	"vpscontroller/internal/config"
@@ -96,7 +94,6 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	reverseProxy := fs.Bool("reverse-proxy", false, "the domain is fronted by nginx or another reverse proxy on 443 (it dials 443, the app port is for the IP)")
 	port := fs.Int("port", 443, "app port: what the daemon binds, and what clients dial on the IP")
 	bind := fs.String("bind", "0.0.0.0", "TCP mux bind address")
-	udpPort := fs.Int("udp-port", 0, "UDP bind+advertise port (0 = same as --port)")
 	proto := fs.String("protocol", "tcp", "enrollment file's starting client preference (all six listen regardless)")
 	wsPath := fs.String("ws-path", "/ws", "WebSocket upgrade path (clients and any proxy must match)")
 	gen := fs.Bool("gen-passphrase", false, "generate a 24-char passphrase and print it once")
@@ -108,21 +105,21 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	if *interactive || *iShort {
 		s, err := wizardInit(stdin, stdout, initSettings{
 			dataDir: *dataDir, host: *host, ip: *ip, reverseProxy: *reverseProxy,
-			port: *port, bind: *bind, udpPort: *udpPort, wsPath: *wsPath,
+			port: *port, bind: *bind, wsPath: *wsPath,
 			protocol: *proto, genPass: *gen, out: *out, force: *force,
 		})
 		if err != nil {
 			return err
 		}
 		dataDir, host, ip, reverseProxy = &s.dataDir, &s.host, &s.ip, &s.reverseProxy
-		port, bind, udpPort = &s.port, &s.bind, &s.udpPort
+		port, bind = &s.port, &s.bind
 		proto, wsPath, gen, out, force = &s.protocol, &s.wsPath, &s.genPass, &s.out, &s.force
 	}
 	if *host == "" && *ip == "" {
 		return errors.New("init requires a domain (--host) or a public IP (--ip)")
 	}
 	switch *proto {
-	case "tcp", "ws", "grpc", "wsn", "http", "udp":
+	case "tcp", "ws", "grpc", "wsn", "http":
 	default:
 		return fmt.Errorf("unsupported protocol: %s", *proto)
 	}
@@ -154,7 +151,6 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		DefaultProtocol: *proto,
 		WSPath:          *wsPath,
 		Port:            *port,
-		UDPPort:         *udpPort,
 		Passphrase:      passphrase,
 		GenPassphrase:   *gen,
 		EnrollOut:       *out,
@@ -243,7 +239,6 @@ func writeEnrollFile(dataDir, out string) (string, error) {
 		ReverseProxy:   cfg.ReverseProxy,
 		WSPath:         cfg.WSPath,
 		Port:           cfg.Port,
-		UDPPort:        cfg.UDPPort,
 		Protocol:       cfg.DefaultProtocol,
 		ServerNoisePub: key.PublicKey().Bytes(),
 		ServerVerifyCA: caPEM,
@@ -257,7 +252,7 @@ func writeEnrollFile(dataDir, out string) (string, error) {
 func cmdInstall(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(stdout)
-	// No flags: all six protocols always start with the daemon (spec §5.4).
+	// No flags: all five protocols always start with the daemon (spec §5.4).
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -297,12 +292,7 @@ func cmdServer(args []string, stdout io.Writer) error {
 	if _, err := core.ListenMux(ctx, *dataDir, cfg.Bind, cfg.Port); err != nil {
 		return err
 	}
-	// UDP always binds all-interfaces (spec §5.5): the firewall decides.
-	if _, err := core.ListenUDP(ctx, net.JoinHostPort("0.0.0.0", strconv.Itoa(cfg.UDPPort))); err != nil {
-		return err
-	}
-	log.Printf("listening tcp-mux on %s:%d (tcp/ws/grpc/wsn/http), udp on 0.0.0.0:%d",
-		cfg.Bind, cfg.Port, cfg.UDPPort)
+	log.Printf("listening tcp-mux on %s:%d (tcp/ws/grpc/wsn/http)", cfg.Bind, cfg.Port)
 	<-ctx.Done()
 	return nil
 }

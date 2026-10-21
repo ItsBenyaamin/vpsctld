@@ -272,7 +272,6 @@ func EnrollProfile(e *pki.EnrollFile, connPass, deviceName, connect string) (vau
 		WSPath:           e.EffectiveWSPath(),
 		Connect:          connect,
 		Port:             e.Port,
-		UDPPort:          e.UDPPort,
 		ServerVerifyCA:   e.ServerVerifyCA,
 		DeviceKey:        pemEncodePKCS8(devPriv),
 		DeviceCert:       certPEM,

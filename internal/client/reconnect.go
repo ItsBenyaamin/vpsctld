@@ -82,7 +82,6 @@ var protoDials = map[string]dialFn{
 	"ws":   func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) { return DialWS(ctx, p) },
 	"grpc": func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) { return DialGRPC(ctx, p) },
 	"wsn":  DialWSN,
-	"udp":  DialUDP,
 }
 
 // runFn executes one full run over one protocol: acked reports whether a
@@ -129,7 +128,6 @@ var protoFns = map[string]runFn{
 	"ws":   streamRunner(protoDials["ws"]),
 	"grpc": streamRunner(protoDials["grpc"]),
 	"wsn":  streamRunner(protoDials["wsn"]),
-	"udp":  streamRunner(protoDials["udp"]),
 	"http": func(ctx context.Context, p vault.Profile, verifier []byte, opID, cmd string, stdout io.Writer) (int, bool, error) {
 		return runHTTPOp(ctx, p, verifier, opID, cmd, stdout)
 	},
@@ -190,10 +188,11 @@ func retryRun(ctx context.Context, p vault.Profile, verifier []byte, cmd string,
 		if isDefinitive(err) {
 			return ExitCode(err), err
 		}
-		// Pinned to a dead UDP port: DialUDP already retransmitted 5×
-		// internally — re-walking the single-protocol ladder is pointless.
-		if pinned != "" && errors.Is(err, ErrUDPHandshake) {
-			return ExitCode(err), err
+		// A pin disables the ladder: a dead address cannot recover by
+		// re-walking the same transport for 60 s (spec §6.2/§6.3).
+		var opErr *net.OpError
+		if pinned != "" && errors.As(err, &opErr) {
+			return 2, fmt.Errorf("%w: %v", ErrUnreachable, err)
 		}
 		last = err
 	}

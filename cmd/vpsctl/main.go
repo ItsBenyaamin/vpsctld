@@ -114,7 +114,7 @@ func authKDF(prof vault.Profile) []byte {
 
 // pinFlag adds the --protocol pin (spec §6.2: disables auto-failover).
 func pinFlag(fs *flag.FlagSet) *string {
-	return fs.String("protocol", "", "pin one protocol {tcp,ws,grpc,wsn,http,udp} — disables auto-failover")
+	return fs.String("protocol", "", "pin one protocol {tcp,ws,grpc,wsn,http} — disables auto-failover")
 }
 
 // connectFlag adds the --connect address pin: "domain" or "ip". Both stay
@@ -125,7 +125,7 @@ func connectFlag(fs *flag.FlagSet) *string {
 
 func checkPin(pin string) error {
 	switch pin {
-	case "", "tcp", "ws", "grpc", "wsn", "http", "udp":
+	case "", "tcp", "ws", "grpc", "wsn", "http":
 		return nil
 	default:
 		return fmt.Errorf("unsupported protocol: %s", pin)
@@ -171,13 +171,13 @@ func dialPrompt(p *client.Prompter, isTTY bool, connect, pin string) (string, st
 		}
 	}
 	if pin == "" {
-		ans, err := p.Line("protocol [a]uto/tcp/ws/grpc/wsn/http/udp (default a): ")
+		ans, err := p.Line("protocol [a]uto/tcp/ws/grpc/wsn/http (default a): ")
 		if err != nil {
 			return connect, pin, err
 		}
 		switch s := strings.ToLower(strings.TrimSpace(ans)); s {
 		case "", "a", "auto":
-		case "tcp", "ws", "grpc", "wsn", "http", "udp":
+		case "tcp", "ws", "grpc", "wsn", "http":
 			pin = s
 		default:
 			return connect, pin, fmt.Errorf("unsupported protocol: %s", s)
@@ -227,14 +227,13 @@ func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	hostFlag := fs.String("host", "", "cert identity — not editable here")
 	ip := fs.String("ip", "", "public IP")
 	port := fs.Int("port", 0, "app port")
-	udpPort := fs.Int("udp-port", 0, "UDP port")
 	reverseProxy := fs.String("reverse-proxy", "", "true/false: the domain sits behind a reverse proxy")
 	dialHost := fs.String("dial-host", "", "dial this address instead of host/ip (cert identity unchanged)")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if *profile == "" {
-		return 1, errors.New("usage: vpsctl set --profile <p> [--ws-path /x] [--ip ...] [--port N] [--udp-port N] [--reverse-proxy bool] [--dial-host addr]")
+		return 1, errors.New("usage: vpsctl set --profile <p> [--ws-path /x] [--ip ...] [--port N] [--reverse-proxy bool] [--dial-host addr]")
 	}
 	if *hostFlag != "" {
 		return 1, errors.New("--host is the certificate identity — change it with `vpsctld init --force`/`renew` and re-enroll, not here")
@@ -247,7 +246,7 @@ func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	if *ip != "" && net.ParseIP(*ip) == nil {
 		return 1, fmt.Errorf("--ip %q is not a valid IP address", *ip)
 	}
-	for name, v := range map[string]int{"--port": *port, "--udp-port": *udpPort} {
+	for name, v := range map[string]int{"--port": *port} {
 		if v != 0 && (v < 1 || v > 65535) {
 			return 1, fmt.Errorf("%s must be between 1 and 65535", name)
 		}
@@ -259,7 +258,7 @@ func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 			return 1, errors.New("--reverse-proxy must be true or false")
 		}
 	}
-	given := *wsPath != "" || *ip != "" || *port != 0 || *udpPort != 0 || *reverseProxy != "" || *dialHost != ""
+	given := *wsPath != "" || *ip != "" || *port != 0 || *reverseProxy != "" || *dialHost != ""
 	if !given {
 		return 1, errors.New("no settings given")
 	}
@@ -290,9 +289,6 @@ func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	}
 	if *port != 0 {
 		pr.Port = *port
-	}
-	if *udpPort != 0 {
-		pr.UDPPort = *udpPort
 	}
 	if *reverseProxy != "" {
 		pr.ReverseProxy = rp

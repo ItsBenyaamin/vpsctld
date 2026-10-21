@@ -61,7 +61,7 @@ func TestWithFailoverSkipsDeadProtocols(t *testing.T) {
 // (b) failoverOrder: pinned → [X] only; else the canonical ladder.
 func TestFailoverOrder(t *testing.T) {
 	got := failoverOrder("")
-	want := []string{"tcp", "ws", "grpc", "wsn", "http", "udp"}
+	want := []string{"tcp", "ws", "grpc", "wsn", "http"}
 	if len(got) != len(want) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
@@ -80,14 +80,14 @@ func TestFailoverOrder(t *testing.T) {
 func TestDialPairs(t *testing.T) {
 	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1"}
 	got := dialPairs(p, "", "", nil)
-	if len(got) != 12 { // 2 addrs × 6 protos
-		t.Fatalf("len(pairs) = %d, want 12", len(got))
+	if len(got) != 10 { // 2 addrs × 5 protos
+		t.Fatalf("len(pairs) = %d, want 10", len(got))
 	}
 	if got[0].Addr != "10.0.0.1" || got[0].Proto != "tcp" { // no ReverseProxy → IP first
 		t.Fatalf("pairs[0] = %+v, want {10.0.0.1 tcp}", got[0])
 	}
-	if got[6].Addr != "h.example.com" {
-		t.Fatalf("pairs[6] = %+v, want domain group start", got[6])
+	if got[5].Addr != "h.example.com" {
+		t.Fatalf("pairs[5] = %+v, want domain group start", got[5])
 	}
 	shell := dialPairs(p, "", "", notHTTP)
 	for _, pr := range shell {
@@ -95,8 +95,8 @@ func TestDialPairs(t *testing.T) {
 			t.Fatal("notHTTP filter leaked http")
 		}
 	}
-	if len(shell) != 10 {
-		t.Fatalf("shell pairs = %d, want 10", len(shell))
+	if len(shell) != 8 {
+		t.Fatalf("shell pairs = %d, want 8", len(shell))
 	}
 	// Pinned protocol: one proto per address, plus the proxy-denied wsn
 	// fallback on the domain address.
@@ -108,8 +108,8 @@ func TestDialPairs(t *testing.T) {
 	// Address pin reorders the groups but keeps both (chosen × protos,
 	// then other × protos) — the other address is the next group.
 	one := dialPairs(p, "", "domain", nil)
-	if len(one) != 12 {
-		t.Fatalf("addr-pinned pairs = %d, want 12", len(one))
+	if len(one) != 10 {
+		t.Fatalf("addr-pinned pairs = %d, want 10", len(one))
 	}
 	if one[0].Addr != "h.example.com" || one[6].Addr != "10.0.0.1" {
 		t.Fatalf("addr-pinned order = %+v…, want domain group first", one[0])
@@ -213,7 +213,6 @@ func TestRetryRunAllProtocolsDead(t *testing.T) {
 		{"grpc", "grpc dead"},
 		{"wsn", "wsn dead"},
 		{"http", "http dead"},
-		{"udp", "udp dead"},
 	} {
 		e := e
 		protoFns[e.name] = func(context.Context, vault.Profile, []byte, string, string, io.Writer) (int, bool, error) {
@@ -223,13 +222,13 @@ func TestRetryRunAllProtocolsDead(t *testing.T) {
 	}
 	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1"}
 	code, err := retryRun(context.Background(), p, []byte("v"), "echo x", io.Discard, "", nil, nil)
-	if !errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "udp dead") {
-		t.Fatalf("err = %v, want ErrUnreachable wrapping udp dead (last in order)", err)
+	if !errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "http dead") {
+		t.Fatalf("err = %v, want ErrUnreachable wrapping http dead (last in order)", err)
 	}
 	if code != 2 {
 		t.Fatalf("code = %d, want 2", code)
 	}
-	if want := maxRunAttempts * 12; calls != want { // 6 protos × 2 addrs
+	if want := maxRunAttempts * 10; calls != want { // 5 protos × 2 addrs
 		t.Fatalf("calls = %d, want %d", calls, want)
 	}
 }
@@ -323,8 +322,8 @@ func TestWithFailoverSticksToLastGood(t *testing.T) {
 func TestDialPairsReverseProxySkipsDomainTCP(t *testing.T) {
 	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1", ReverseProxy: true}
 	got := dialPairs(p, "", "", nil)
-	if len(got) != 11 { // 12 − domain tcp
-		t.Fatalf("len = %d, want 11", len(got))
+	if len(got) != 9 { // 10 − domain tcp
+		t.Fatalf("len = %d, want 9", len(got))
 	}
 	if got[0].Addr != "h.example.com" || got[0].Proto != "ws" {
 		t.Fatalf("pairs[0] = %+v, want {h.example.com ws}", got[0])

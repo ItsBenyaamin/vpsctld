@@ -1,5 +1,5 @@
 // Package e2e drives the built vpsctld/vpsctl binaries end-to-end (spec §8,
-// plan T21). One server instance serves the whole matrix — all six
+// plan T21). One server instance serves the whole matrix — all five
 // protocols always on (spec §5.5).
 package e2e
 
@@ -23,8 +23,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"vpscontroller/internal/pki"
 )
 
 const (
@@ -46,22 +44,10 @@ func freePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// freeUDPPort returns a currently-free UDP port on 127.0.0.1.
-func freeUDPPort(t *testing.T) int {
-	t.Helper()
-	c, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("free udp port: %v", err)
-	}
-	defer c.Close()
-	return c.LocalAddr().(*net.UDPAddr).Port
-}
-
 // server is a running vpsctld instance plus its data dir.
 type server struct {
 	dataDir string
 	tcpPort int
-	udpPort int
 	enroll  string
 	caFP    string
 	noiseFP string
@@ -77,7 +63,6 @@ func startServer(t *testing.T) *server {
 
 	dataDir := filepath.Join(t.TempDir(), "server")
 	tcpPort := freePort(t)
-	udpPort := freeUDPPort(t)
 	enrollPath := filepath.Join(t.TempDir(), "client.enroll")
 
 	// init — passphrase piped twice (non-TTY path). Must be ≥16 chars
@@ -89,7 +74,6 @@ func startServer(t *testing.T) *server {
 		"--host", "127.0.0.1",
 		"--port", strconv.Itoa(tcpPort),
 		"--bind", "127.0.0.1",
-		"--udp-port", strconv.Itoa(udpPort),
 		"--out", enrollPath,
 	)
 	initCmd.Stdin = initIn
@@ -106,7 +90,6 @@ func startServer(t *testing.T) *server {
 	srv := &server{
 		dataDir: dataDir,
 		tcpPort: tcpPort,
-		udpPort: udpPort,
 		enroll:  enrollPath,
 		caFP:    caFP,
 		noiseFP: noiseFP,
@@ -300,8 +283,6 @@ func waitReady(t *testing.T, port int) {
 		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond)
 		if err == nil {
 			c.Close()
-			// Small settle so the UDP listener is also up.
-			time.Sleep(50 * time.Millisecond)
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -324,21 +305,6 @@ func parseFingerprints(t *testing.T, out string) (ca, noise string) {
 		t.Fatalf("could not parse fingerprints from init output:\n%s", out)
 	}
 	return ca, noise
-}
-
-// decodeEnroll reads a public enroll file via the pki package.
-func decodeEnroll(data []byte) (*pki.EnrollFile, error) {
-	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("e2e-enroll-%d.json", time.Now().UnixNano()))
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return nil, err
-	}
-	defer os.Remove(tmp)
-	return pki.ReadEnrollFile(tmp)
-}
-
-// encodeEnroll writes an enroll file via the pki package.
-func encodeEnroll(path string, e *pki.EnrollFile) error {
-	return pki.WriteEnrollFile(path, *e)
 }
 
 // startSnifferFront models a TLS-terminating proxy (Cloudflare orange-cloud /
@@ -426,7 +392,6 @@ func startServerFronted(t *testing.T) *server {
 		net.JoinHostPort("127.0.0.1", strconv.Itoa(appPort)))
 
 	dataDir := filepath.Join(t.TempDir(), "server")
-	udpPort := freeUDPPort(t)
 	enrollPath := filepath.Join(t.TempDir(), "client.enroll")
 	initIn := strings.NewReader(connPass + "\n" + connPass + "\n")
 	initOut := &bytes.Buffer{}
@@ -435,7 +400,6 @@ func startServerFronted(t *testing.T) *server {
 		"--host", "127.0.0.2",
 		"--port", strconv.Itoa(appPort),
 		"--bind", "127.0.0.1",
-		"--udp-port", strconv.Itoa(udpPort),
 		"--out", enrollPath,
 	)
 	initCmd.Stdin = initIn
@@ -449,7 +413,6 @@ func startServerFronted(t *testing.T) *server {
 	srv := &server{
 		dataDir: dataDir,
 		tcpPort: appPort,
-		udpPort: udpPort,
 		enroll:  enrollPath,
 		caFP:    caFP,
 		noiseFP: noiseFP,

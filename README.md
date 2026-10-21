@@ -2,8 +2,8 @@
 
 Emergency access for a VPS when SSH is broken, blocked, or censored.
 
-`vpsctld` runs on the VPS; `vpsctl` runs on your computer. Six protocols
-(tcp/ws/grpc/wsn/http over one TCP mux + one UDP socket) all listen at once;
+`vpsctld` runs on the VPS; `vpsctl` runs on your computer. Five protocols
+(tcp/ws/grpc/wsn/http over one TCP mux) all listen at once;
 the client auto-fails over. Exactly one session at a time, server-wide.
 Enrollment bypasses the cap so a device can always be provisioned.
 
@@ -95,8 +95,8 @@ vpsctl put  --profile laptop ./backup.tar.gz /root/backup.tar.gz
 vpsctl get  --profile laptop /var/log/syslog ./syslog
 ```
 
-Auto-failover is automatic (`tcp → ws → grpc → wsn → http → udp`); pin
-with `--protocol tcp|ws|grpc|wsn|http|udp` if needed. A second concurrent
+Auto-failover is automatic (`tcp → ws → grpc → wsn → http`); pin
+with `--protocol tcp|ws|grpc|wsn|http` if needed. A second concurrent
 session gets `server busy — another session is active` (exit 2).
 
 `run` executes everything after `--` as ONE remote `/bin/bash -c` string:
@@ -132,7 +132,7 @@ vpsctl purge             # delete the local vault (confirms, prints the path)
 
 ## Nginx (you keep 443/80)
 
-Direct (no nginx): `init` defaults — app binds `0.0.0.0:443` TCP + UDP,
+Direct (no nginx): `init` defaults — app binds `0.0.0.0:443` TCP,
 and that is what clients dial on both addresses.
 
 Behind nginx (stateless SNI router, **zero keys in nginx**): keep 443
@@ -143,7 +143,7 @@ the only door (the direct-IP fallback then goes dark):
 
 ```sh
 sudo bin/vpsctld init --host edge.example.com --ip 203.0.113.7 \
-  --reverse-proxy --port 8443 --udp-port 443 --gen-passphrase
+  --reverse-proxy --port 8443 --gen-passphrase
 ```
 
 ```nginx
@@ -171,9 +171,6 @@ server {
 }
 ```
 
-UDP binds all-interfaces directly (`--udp-port 443`) — never through
-nginx. Clients still dial `443/udp`; the enrollment file advertises it.
-
 Behind nginx the mux accepts **PROXY v2 only from loopback** for real
 client IPs in throttling/logging (add `proxy_protocol on;` +
 `proxy_protocol_address on;` to the stream server if you want real IPs;
@@ -194,7 +191,7 @@ the IP) is no longer terminal — the failover walk continues to wsn/http.
 - **Cloudflare (orange-cloud):** set SSL mode **Full (strict)** with a
   real cert on the origin (nginx + Let's Encrypt, `--bind 127.0.0.1`
   behind it). Everything tunnels through wsn; full shell included.
-  Grey-cloud (SNI passthrough) or `--connect ip` keeps the TLS and UDP
+  Grey-cloud (SNI passthrough) or `--connect ip` keeps the TLS
   transports too.
 - **nginx terminating (`http` block):** forward the wsn upgrade explicitly:
 
