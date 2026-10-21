@@ -94,7 +94,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	reverseProxy := fs.Bool("reverse-proxy", false, "the domain is fronted by nginx or another reverse proxy on 443 (it dials 443, the app port is for the IP)")
 	port := fs.Int("port", 443, "app port: what the daemon binds, and what clients dial on the IP")
 	bind := fs.String("bind", "0.0.0.0", "TCP mux bind address")
-	proto := fs.String("protocol", "tcp", "enrollment file's starting client preference (all six listen regardless)")
+	proto := fs.String("protocol", "tcp", "enrollment file's starting client preference (all five listen regardless)")
 	wsPath := fs.String("ws-path", "/ws", "WebSocket upgrade path (clients and any proxy must match)")
 	gen := fs.Bool("gen-passphrase", false, "generate a 24-char passphrase and print it once")
 	out := fs.String("out", "", "enrollment file path (default <data-dir>/client.enroll)")
