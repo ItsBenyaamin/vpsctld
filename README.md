@@ -1,218 +1,374 @@
 # vpscontroller
 
-Emergency access for a VPS when SSH is broken, blocked, or censored.
+Emergency access to a VPS when SSH is broken, blocked, or filtered.
 
-`vpsctld` runs on the VPS; `vpsctl` runs on your computer. Five protocols
-(tcp/ws/grpc/wsn/http over one TCP mux) all listen at once;
-the client auto-fails over. Exactly one session at a time, server-wide.
-Enrollment bypasses the cap so a device can always be provisioned.
+`vpsctld` runs on the VPS. `vpsctl` runs on your laptop. They speak five
+protocols over **one TCP port** — raw TCP, WebSocket, gRPC, a Noise-encrypted
+WebSocket (`wsn`), and a one-shot HTTP request — and the client walks that
+list until one gets through. Exactly one shell/command session can be active
+server-wide; enrollment is the one operation that bypasses that cap.
 
-## Build
-
-```sh
-make build    # → bin/vpsctld, bin/vpsctl
+```
+laptop: vpsctl ── tcp/ws/grpc/wsn/http ──▶ VPS: vpsctld ──▶ /bin/bash
 ```
 
-## Test
+If you only read one section, read
+[Two addresses, one port](#5-two-addresses-one-port). It explains the only
+thing about the setup that is not obvious.
+
+## 1. Build
+
+On your machine:
 
 ```sh
-make test     # go test -race ./...
-make e2e      # builds both binaries, spawns vpsctld, drives vpsctl end-to-end
-golangci-lint run
-govulncheck ./...
+make build                    # → bin/vpsctl and bin/vpsctld
 ```
 
-## Quickstart
-
-### 1. Server (once)
+If you are on macOS/ARM and the VPS is x86-64 Linux, cross-compile the server:
 
 ```sh
-# On the VPS. --host is the domain in the server cert (may be blank for
-# IP-only); --ip is the public address clients dial directly. Clients
-# prefer the domain only with --reverse-proxy, else the IP, and fall
-# back to the other automatically. Use -i to be walked through every
-# setting, or --gen-passphrase for a printed 120-bit suggestion (min 16).
-sudo bin/vpsctld init --host your.domain --ip 203.0.113.7 --reverse-proxy \
-  --port 443 --gen-passphrase
+GOOS=linux GOARCH=amd64 go build -o bin/vpsctld-linux ./cmd/vpsctld
 ```
 
-The cert's SAN carries **both** addresses, so a client can dial either
-one and validate the same cert. Two dial rules share one port number:
-the daemon binds `--port` (default 443) and clients dial that port on
-the `--ip` — with `--reverse-proxy` the **domain** dials 443 instead,
-the proxy's standard port. To change the advertised address later,
-run `vpsctld renew --host/--ip` (updates the config, then re-signs) and
-re-emit the bootstrap file with `vpsctld enroll-file`.
+## 2. Install the server
 
-`init` writes `/etc/vpsctld/` (0700/0600), prints the CA + Noise
-**SHA-256 fingerprints**, and emits a public `client.enroll` bootstrap
-file. Copy the fingerprints somewhere safe (chat, phone) — you'll verify
-them on the client.
-
-Start the daemon (or use `vpsctld install` for a hardened systemd unit):
+You need root on the VPS and one reachable TCP port. Port 443 is ideal
+because it survives most networks; any port works if your provider allows it.
 
 ```sh
-sudo bin/vpsctld server --data-dir /etc/vpsctld
+scp bin/vpsctld-linux root@your-vps:/usr/local/bin/vpsctld
+ssh root@your-vps 'chmod 755 /usr/local/bin/vpsctld'
 ```
 
-### 2. Client (once per device)
-
-Copy `client.enroll` to your machine (any channel — it's public, but
-**verify the fingerprints** against what `init` printed):
+`vpsctld install` writes a systemd unit whose `ExecStart` is
+`/usr/local/bin/vpsctld server`, so keep the binary at that path (or edit the
+unit). Now initialize — **before** starting the daemon:
 
 ```sh
-bin/vpsctl setup --enroll client.enroll --fingerprint <ca-fingerprint>
-# prompts: connection passphrase → device name →
-#          dial address (only if both domain + IP) → vault password ×2
+sudo vpsctld init \
+  --host edge.example.com \
+  --ip 203.0.113.7 \
+  --gen-passphrase
 ```
 
-Wrong fingerprint or wrong passphrase writes nothing. If the enroll file
-carries both a domain and an IP, setup asks which one to dial before
-connecting (a domain that isn't wired up yet resolves elsewhere and fails
-as a cert identity error — pass `--connect ip` to skip the question). The
-choice covers setup only; daily use keeps the default order, `--connect`,
-or the TUI toggle. The `enrolling via:` line shows the real port per
-address: the IP — and both addresses without `--reverse-proxy` — dial
-`init --port` (default 443), a reverse-proxied domain dials 443.
+| Flag | Meaning |
+|---|---|
+| `--host` | Domain placed in the server certificate (DNS SAN). May be omitted for an IP-only server. |
+| `--ip` | Public IP placed in the same certificate (IP SAN). May be omitted for a domain-only server. |
+| `--port` | The port the daemon binds. Default `443`. Also the port clients dial on the IP. |
+| `--bind` | Bind address. Default `0.0.0.0`. Use `127.0.0.1` only when a local proxy is the sole entrance. |
+| `--reverse-proxy` | Dial metadata for clients: "the domain lives behind a proxy on 443". See section 5. |
+| `--ws-path` | WebSocket upgrade path. Default `/ws`. Must match the path your proxy forwards. |
+| `--protocol` | Which transport clients try first. All five listen regardless. Default `tcp`. |
+| `--gen-passphrase` | Generate and print a 24-character connection passphrase once (otherwise `init` prompts for one; minimum 16 characters). |
+| `-i` | Interactive: prompt for every setting instead of flags. |
 
-Enrollment is bounded: setup prints `contacting <addr>:<port>…` and gives
-up after 15 s, naming the address that actually failed (`cannot reach
-server at … (timed out after 15s)`; a server that accepts the connection
-but stalls gets `enrollment timed out — the server accepted the
-connection but never finished it`). No fallback runs after the deadline.
-When the domain's TLS identity fails — it sits behind a TLS-terminating
-proxy like Cloudflare — setup (and every later session) automatically
-falls back to **wsn**, a Noise-encrypted WebSocket that needs no TLS on
-the path (see below). The vault lands at `~/.config/vpsctl/vault.vpv` (0600).
+`init` creates `/etc/vpsctld/` (0700, files 0600) and prints:
 
-### 3. Use
+- the **connection passphrase** (store it now; it is not shown again),
+- the CA and Noise **SHA-256 fingerprints**,
+- the path to the public `client.enroll` file.
+
+The fingerprints prove the enroll file really came from your server; the
+pinned CA and Noise static inside it then authenticate every connection.
+Save the fingerprints somewhere other than the VPS (phone, chat, password
+manager). The enroll file itself is public — it contains no secrets.
+
+In this direct setup the daemon owns port 443. If nginx or Cloudflare
+already owns 443, read section 6 first and re-run `init` with `--port` and
+`--reverse-proxy`; then open that app port for direct-IP dialing. Port `80`
+is optional and only needed for the `wsn` fallback through a plain-HTTP
+proxy.
+
+Start it:
 
 ```sh
-vpsctl                    # TUI (vault unlock → profiles, sessions, files, sync)
-vpsctl run --profile laptop 'uptime'
+sudo vpsctld install         # write/enable/start the systemd unit
+# or run in the foreground:
+sudo vpsctld server
+```
+
+Once your devices are enrolled, close the enrollment window:
+
+```sh
+sudo vpsctld enrollment closed
+```
+
+Reopen it temporarily with `vpsctld enrollment open` when adding another
+device. `vpsctld enrollment` with no argument shows the current state.
+
+## 3. Enroll a client
+
+Copy `client.enroll` off the VPS by any channel (it is not secret), then
+verify it against the fingerprints you saved:
+
+```sh
+vpsctl setup --enroll ./client.enroll --fingerprint <ca-or-noise-fingerprint>
+```
+
+`setup` prints both fingerprints and the address it is about to dial. Then
+it prompts, in order:
+
+1. connection passphrase (from `init`),
+2. device name — this becomes the profile name,
+3. domain or IP (only when both are present),
+4. vault password, twice (the local vault is created here).
+
+The vault lives in your user config directory — `~/.config/vpsctl/vault.vpv`
+on Linux, `~/Library/Application Support/vpsctl/vault.vpv` on macOS — mode
+0600. To enroll a second
+device into the same vault, add `--add` (and pick a different device name).
+The server's enrollment window must be open:
+
+```sh
+vpsctl setup --add --enroll ./client.enroll --fingerprint <fp>
+```
+
+Enrollment is bounded to 15 seconds. If it times out, the error names the
+address that failed. A wrong fingerprint or passphrase writes nothing.
+
+## 4. Connect
+
+```sh
+vpsctl                                  # full-screen TUI
 vpsctl shell --profile laptop
-vpsctl put  --profile laptop ./backup.tar.gz /root/backup.tar.gz
-vpsctl get  --profile laptop /var/log/syslog ./syslog
+vpsctl run --profile laptop -- 'uptime'
+vpsctl put --profile laptop ./backup.tar.gz /root/backup.tar.gz
+vpsctl get --profile laptop /var/log/syslog ./syslog
 ```
 
-Auto-failover is automatic (`tcp → ws → grpc → wsn → http`); pin
-with `--protocol tcp|ws|grpc|wsn|http` if needed. A second concurrent
-session gets `server busy — another session is active` (exit 2).
+- `--profile` defaults to the first enrolled profile.
+- `--connect domain|ip` prefers one address for this invocation.
+- `--protocol tcp|ws|grpc|wsn|http` pins one transport; it disables the
+  normal protocol walk (with one exception: a pinned `ws`/`grpc` on a
+  proxied domain may still continue as `wsn` after a proxy rejection).
+- `run` joins everything after `--` into **one** remote `/bin/bash -c`
+  string. Your shell's argument boundaries are not preserved: local quotes
+  and pipes are sent verbatim. Quote deliberately.
+- `put`/`get` verify SHA-256 on both ends; an interrupted upload resumes
+  from `.part`.
 
-`run` executes everything after `--` as ONE remote `/bin/bash -c` string:
-argument boundaries from your shell are not transported, so
-`vpsctl run -- echo "a b"` runs `echo a b` remotely and shell constructs you
-write locally (`;`, pipes, globs) go through verbatim — quote deliberately.
+Exit codes are stable: `2` unreachable or busy, `3` authentication/identity,
+`4` file too large, `5` command ran but the connection dropped.
 
-### 4. Day-2 ops
+## 5. Two addresses, one port
+
+A profile stores two addresses: the domain (`--host`) and the public IP
+(`--ip`). Both are SANs in the same certificate, so either can be dialed and
+validated. They differ in which port the client uses.
+
+Without `--reverse-proxy` (direct mode):
+
+- the daemon owns `--port` (default 443),
+- the domain and the IP both dial `--port`,
+- the client prefers the **IP** by default.
+
+With `--reverse-proxy`:
+
+- the daemon still binds `--port`, but the **domain** dials `443`, because
+  a proxy in front owns 443,
+- the **IP** still dials `--port` directly,
+- the client prefers the **domain**,
+- raw `tcp` is skipped on the domain when an IP fallback exists, because an
+  HTTP(S) proxy cannot carry a raw TCP stream.
+
+That is all `--reverse-proxy` does. It changes the client's dial plan; it
+does not configure nginx, terminate TLS, or alter what the server accepts.
+The daemon always listens with all five transports on its one port.
+
+The other behavior worth knowing: if the domain's TLS identity fails
+(because a proxy terminated TLS, or DNS points somewhere else), the client
+falls back to `wsn` on the domain. An identity failure on the IP is
+terminal, because there is no proxy in that path to explain it.
+
+## 6. Putting nginx in front
+
+### Direct (no proxy)
+
+Simplest setup: no nginx involved, the daemon binds `0.0.0.0:443`, clients
+dial 443 on both addresses. Do not pass `--reverse-proxy`; do not bind to
+loopback.
+
+### Keep your website on 443 (SNI passthrough)
+
+Use this when nginx or another TLS server already owns 443 and you want to
+keep serving a site. nginx `stream` reads the SNI from the TLS ClientHello
+and forwards the **raw TLS bytes** to the right backend. It holds no private
+keys and cannot read the traffic — this is routing, not termination.
 
 ```sh
-sudo vpsctld revoke --name laptop   # kill a device at its next connection (no restart)
-sudo vpsctld renew                  # re-sign the server cert (clients: vpsctl renew before expiry)
-sudo vpsctld enroll-file            # re-emit client.enroll
-vpsctl renew                        # refresh this device's cert before expiry
-vpsctl sync serve                   # confirm, then print a pairing code + LAN address
-vpsctl sync join <ip:port>          # merge from another machine
-```
-
-`sync serve` sends the ENTIRE vault — including each profile's private device
-tls/noise keys and the connection passphrase — to whoever presents the pairing
-code within the 5-minute window, so it asks for an explicit confirmation and
-says so first. Treat a leaked pairing code as a full compromise of every
-enrolled device.
-
-### 5. Teardown
-
-```sh
-sudo vpsctld stop        # disable the unit + kill any foreground daemon
-sudo vpsctld purge       # stop, then delete the unit + /etc/vpsctld (confirms)
-sudo vpsctld uninstall   # purge, plus delete the vpsctld binary (confirms)
-vpsctl purge             # delete the local vault (confirms, prints the path)
-```
-
-## Nginx (you keep 443/80)
-
-Direct (no nginx): `init` defaults — app binds `0.0.0.0:443` TCP,
-and that is what clients dial on both addresses.
-
-Behind nginx (stateless SNI router, **zero keys in nginx**): keep 443
-for nginx and give the app its own port. The reverse-proxied domain
-dials 443 through nginx; `--ip` dials the app port directly, so open
-that port in the firewall — or pass `--bind 127.0.0.1` to make nginx
-the only door (the direct-IP fallback then goes dark):
-
-```sh
-sudo bin/vpsctld init --host edge.example.com --ip 203.0.113.7 \
+sudo vpsctld init --host edge.example.com --ip 203.0.113.7 \
   --reverse-proxy --port 8443 --gen-passphrase
 ```
 
 ```nginx
-# stream block — SNI passthrough, no TLS termination
+# /etc/nginx/nginx.conf — top level, next to http {}
 stream {
   map $ssl_preread_server_name $vpsctl_upstream {
-    edge.example.com  127.0.0.1:8443;   # our app (TLS branch)
-    ""                127.0.0.1:8443;   # no SNI: stray raw-IP probes
-    default           127.0.0.1:8444;   # your existing website
+    edge.example.com  127.0.0.1:8443;   # vpsctld's TLS
+    ""                127.0.0.1:8443;   # probes with no SNI
+    default           127.0.0.1:8444;   # the website
   }
-  server { listen 443; ssl_preread on; proxy_pass $vpsctl_upstream; }
+
+  server {
+    listen 443;
+    ssl_preread on;
+    proxy_pass $vpsctl_upstream;
+  }
 }
-# optional: cleartext wsn fallback on port 80 — the only door when the
-# app port is loopback-bound (needs the upgrade headers from the next
-# section)
+```
+
+- `ssl_preread on` enables SNI peeking without decrypting.
+- `edge.example.com` must match `init --host`.
+- The empty-SNI entry catches clients that dial an IP with TLS but send no
+  name; route it wherever you prefer.
+- `default` handles every other domain; it must point at a live TLS
+  listener, not a directory.
+
+Open `8443` if clients should fall back to the IP, or bind the daemon to
+loopback (`--bind 127.0.0.1`) to make nginx the only door — the direct-IP
+path then goes dark.
+
+For a **static website**, "your website" still needs a process that speaks
+TLS — nginx itself can be that process. Add a normal HTTPS server in the
+`http` block on the loopback port used above:
+
+```nginx
+http {
+  server {
+    listen 127.0.0.1:8444 ssl;
+    server_name www.example.com;
+    ssl_certificate     /etc/letsencrypt/live/www.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/www.example.com/privkey.pem;
+    root /var/www/site;
+  }
+}
+```
+
+nginx serves the files; the `stream` block only decided that this SNI
+belongs to that `http` server. If your site is already behind nginx on 443,
+point `default` at whatever port that existing HTTPS listener uses.
+
+Optional `wsn` fallback on port 80 (cleartext WebSocket). This is useful
+when the app port is loopback-bound and a TLS-terminating front is in play:
+
+```nginx
 server {
   listen 80;
-  location /ws {
+  location /ws {                     # must match --ws-path
     proxy_pass http://127.0.0.1:8443;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
-    proxy_read_timeout 1h;
+    proxy_read_timeout 1h;           # shells outlive the 60s default
   }
 }
 ```
 
-Behind nginx the mux accepts **PROXY v2 only from loopback** for real
-client IPs in throttling/logging (add `proxy_protocol on;` +
-`proxy_protocol_address on;` to the stream server if you want real IPs;
-otherwise the app falls back to the socket IP). Forwarded headers are
-never trusted.
+If you change the path, change it everywhere: `vpsctld config --ws-path /new`,
+restart, redistribute `client.enroll`, and update each profile with
+`vpsctl set --profile laptop --ws-path /new` (or re-run `setup --add`).
 
-## TLS-terminating proxies (Cloudflare, nginx `proxy_pass`)
+The daemon accepts HAProxy **PROXY v2** headers only from loopback, to
+recover real client IPs for logging/throttling. Add `proxy_protocol on;`
+and `proxy_protocol_address on;` to the stream server if you want that;
+otherwise the socket IP is used. Forwarded HTTP headers are never trusted.
 
-If the proxy **terminates TLS** (orange-cloud, `location … proxy_pass`) it
-cannot forward the raw TLS bytes our TLS transports authenticate against —
-cert identity fails and tcp/ws/grpc give up. **wsn** is the escape hatch:
-Noise IK end-to-end inside a cleartext `WebSocket` on the app port (and on
-port 80 for domains), so the proxy is a dumb byte pipe with no key and no
+## 7. TLS-terminating proxies (Cloudflare, nginx `proxy_pass`)
+
+If the proxy terminates TLS, it cannot forward the raw TLS bytes that
+`tcp`/`ws`/`grpc` authenticate against, so those transports fail identity
+checks. `wsn` is the escape hatch: Noise IK runs end-to-end **inside** an
+ordinary WebSocket, so the proxy is a dumb byte pipe and has no key or
 identity power.
-Clients reach it automatically: an identity failure *on the domain* (never
-the IP) is no longer terminal — the failover walk continues to wsn/http.
 
-- **Cloudflare (orange-cloud):** set SSL mode **Full (strict)** with a
-  real cert on the origin (nginx + Let's Encrypt, `--bind 127.0.0.1`
-  behind it). Everything tunnels through wsn; full shell included.
-  Grey-cloud (SNI passthrough) or `--connect ip` keeps the TLS
-  transports too.
-- **nginx terminating (`http` block):** forward the wsn upgrade explicitly:
+Clients discover this automatically. On a domain, `wsn` is tried on port 80,
+then `wss` on 443, then the app port. An identity failure on the domain
+continues the walk; an identity failure on the IP stops it.
 
-```nginx
-location /ws {                      # wsn — Noise inside cleartext ws
-  proxy_pass http://127.0.0.1:8443;
-  proxy_http_version 1.1;
-  proxy_set_header Upgrade $http_upgrade;
-  proxy_set_header Connection "upgrade";
-  proxy_read_timeout 1h;            # shells outlive 60s
-}
+- **Cloudflare (orange cloud):** set SSL mode **Full (strict)** with a real
+  certificate on the origin (nginx + Let's Encrypt, daemon on
+  `--bind 127.0.0.1`). Shell and file transfer work through `wsn`.
+  Grey-cloud (DNS only) keeps SNI passthrough and the TLS transports.
+- **nginx terminating:** forward the upgrade explicitly with the `location
+  /ws` block above.
+
+With `--bind 127.0.0.1`, the one-shot `http` transport and the direct-IP
+path both go dark; `wsn` through the proxy is the remaining entrance. That
+is usually what you want behind Cloudflare.
+
+## 8. Day-2
+
+```sh
+sudo vpsctld enroll-file              # regenerate client.enroll (same secrets)
+sudo vpsctld renew                    # re-sign the server cert
+sudo vpsctld renew --host new.example.com --ip 203.0.113.9
+                                     # change advertised addresses, re-sign,
+                                     # then enroll-file and redistribute
+sudo vpsctld revoke --name laptop     # effective on that device's next connection
+sudo vpsctld enrollment open|closed   # enrollment window
+sudo vpsctld config --ws-path /new    # restart, then redistribute enroll
+sudo vpsctld stop                     # disable the unit, kill foreground daemon
+sudo vpsctld purge                    # stop + delete unit and /etc/vpsctld (confirms)
+sudo vpsctld uninstall                # purge + delete the binary (confirms)
 ```
 
-The one-shot **http** transport and the direct-IP dial both reach the app
-port directly — with `--bind 127.0.0.1` those two paths go dark, and wsn
-is the only way through.
+Server certificates last one year. Client certificates do too:
 
-No new ports or flags: wsn shares the app port, and `init` needs nothing
-extra — the client discovers it on its own.
+```sh
+vpsctl renew --profile laptop
+```
 
-## Codegen
+Vault operations:
+
+```sh
+vpsctl export backup.vpx     # encrypted bundle; asks for an export passphrase
+vpsctl import backup.vpx     # asks for that passphrase; may replace the vault
+vpsctl passwd                # change the local vault password
+vpsctl sync serve            # show LAN addresses, confirm, then print a pairing code
+vpsctl sync join <ip:port>   # review the diff, then merge
+vpsctl purge                 # delete the local vault (confirms, prints the path)
+```
+
+`sync serve` sends the **entire vault** — every profile's device TLS key,
+Noise static, and the connection passphrase — to whoever presents the pairing
+code within five minutes. It asks for confirmation and says so first. Treat
+a leaked pairing code as full compromise of every enrolled device.
+
+## 9. Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `server busy — another session is active` (exit 2) | One session at a time. Wait, or let the other session idle out (10 min). A hard-killed client can hold the slot until then. |
+| `enrollment closed` | `sudo vpsctld enrollment open`, enroll, then close it again. |
+| `cannot reach server at … (timed out after 15s)` | Firewall, wrong port, or the daemon is down. Check `systemctl status vpsctld` and the open ports. |
+| Identity/certificate error on the domain, IP works | The domain is behind a TLS-terminating proxy or points elsewhere. Use `--connect ip`, or let it fall back to `wsn`. |
+| Identity error on the IP | Wrong `--ip` in the cert or a MITM. Re-check `vpsctld enroll-file` and the fingerprints. |
+| `setup` prompts for domain vs IP | Intended when both are enrolled. Pass `--connect domain` or `--connect ip` to skip. |
+| Commands hang, shell is slow | Raw `tcp` may be filtered. Try `--protocol ws` or `--protocol wsn`. |
+
+## 10. Security model (short)
+
+- The vault is encrypted at rest; the connection passphrase and private keys
+  never leave it in cleartext.
+- The enrollment file is public. Trust comes from the CA/Noise fingerprints
+  and the connection passphrase.
+- Device certificates are pinned. A revoked device is rejected at its next
+  connection without restarting the daemon.
+- Pre-auth connections are capped; there is exactly one session slot.
+- Nothing listens on UDP. Only the single configured TCP port is opened.
+- A reverse proxy can terminate TLS, but `wsn` keeps identity end-to-end;
+  the proxy never holds a key that can impersonate the server.
+
+
+## Development
+
+```sh
+make test          # go test -race ./...
+make e2e           # build both binaries, spawn vpsctld, drive vpsctl end-to-end
+make lint          # golangci-lint run
+govulncheck ./...
+```
 
 The gRPC tunnel service is generated from `internal/server/tunnel.proto`:
 
@@ -220,7 +376,8 @@ The gRPC tunnel service is generated from `internal/server/tunnel.proto`:
 go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
 go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
 protoc --go_out=. --go_opt=module=vpscontroller \
-       --go-grpc_out=. --go-grpc_opt=module=vpscontroller internal/server/tunnel.proto
+       --go-grpc_out=. --go-grpc_opt=module=vpscontroller \
+       internal/server/tunnel.proto
 ```
 
 Generated code is committed.
