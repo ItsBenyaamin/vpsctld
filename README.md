@@ -191,23 +191,48 @@ loopback.
 
 ### Keep your website on 443 (SNI passthrough)
 
-Use this when nginx or another TLS server already owns 443 and you want to
-keep serving a site. nginx `stream` reads the SNI from the TLS ClientHello
-and forwards the **raw TLS bytes** to the right backend. It holds no private
-keys and cannot read the traffic — this is routing, not termination.
+Use this when nginx already owns 443 and you want to keep serving a site.
+nginx `stream` reads the SNI from the TLS ClientHello and forwards the
+**raw TLS bytes** to the right backend. It holds no private keys and cannot
+read the traffic — this is routing, not termination.
+
+Two constraints:
+
+1. Only one process can bind 443, so the website's `http` listener moves to
+   a loopback port and the `stream` server takes 443.
+2. One SNI name can only route to one backend. If the website is
+   `example.com`, vpsctld needs its own name — here `vps.example.com`.
+   Give that name a DNS record, then initialize with it (clients must
+   re-enroll, because it becomes the certificate identity):
 
 ```sh
-sudo vpsctld init --host edge.example.com --ip 203.0.113.7 \
-  --reverse-proxy --port 8443 --gen-passphrase
+sudo vpsctld init --host vps.example.com --ip 203.0.113.7 \
+  --reverse-proxy --port 19996 --gen-passphrase
 ```
 
+Move the existing site off 443 (same `root`, same certificate):
+
 ```nginx
-# /etc/nginx/nginx.conf — top level, next to http {}
+http {
+  server {
+    listen 127.0.0.1:8444 ssl;
+    server_name example.com www.example.com;
+    ssl_certificate     /etc/letsencrypt/live/example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem;
+    root /var/www/website/;
+  }
+}
+```
+
+Then route by SNI at layer 4:
+
+```nginx
+# top level, next to http {}
 stream {
   map $ssl_preread_server_name $vpsctl_upstream {
-    edge.example.com  127.0.0.1:8443;   # vpsctld's TLS
-    ""                127.0.0.1:8443;   # probes with no SNI
-    default           127.0.0.1:8444;   # the website
+    vps.example.com  127.0.0.1:19996;   # vpsctld (raw TLS)
+    ""               127.0.0.1:19996;   # no SNI: IP dials and probes
+    default          127.0.0.1:8444;    # the website
   }
 
   server {
@@ -218,36 +243,23 @@ stream {
 }
 ```
 
-- `ssl_preread on` enables SNI peeking without decrypting.
-- `edge.example.com` must match `init --host`.
-- The empty-SNI entry catches clients that dial an IP with TLS but send no
-  name; route it wherever you prefer.
-- `default` handles every other domain; it must point at a live TLS
+- `ssl_preread on` peeks at SNI without decrypting.
+- `vps.example.com` must match `init --host` and DNS.
+- The empty-SNI entry carries the IP-dial path, where the client
+  deliberately sends no SNI.
+- `default` covers every other hostname; it must point at a live TLS
   listener, not a directory.
+- Static files still need a process that listens: the nginx `http` server
+  above reading `root`. No app server or database is involved.
 
-Open `8443` if clients should fall back to the IP, or bind the daemon to
+Open `19996` if clients should fall back to the IP, or bind the daemon to
 loopback (`--bind 127.0.0.1`) to make nginx the only door — the direct-IP
 path then goes dark.
 
-For a **static website**, "your website" still needs a process that speaks
-TLS — nginx itself can be that process. Add a normal HTTPS server in the
-`http` block on the loopback port used above:
-
-```nginx
-http {
-  server {
-    listen 127.0.0.1:8444 ssl;
-    server_name www.example.com;
-    ssl_certificate     /etc/letsencrypt/live/www.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/www.example.com/privkey.pem;
-    root /var/www/site;
-  }
-}
-```
-
-nginx serves the files; the `stream` block only decided that this SNI
-belongs to that `http` server. If your site is already behind nginx on 443,
-point `default` at whatever port that existing HTTPS listener uses.
+If you would rather keep vpsctld on the apex, move the website to
+`www.example.com` and swap the map: `example.com` → `127.0.0.1:19996`,
+`www.example.com` → `127.0.0.1:8444`. The apex can only point at one
+backend.
 
 Optional `wsn` fallback on port 80 (cleartext WebSocket). This is useful
 when the app port is loopback-bound and a TLS-terminating front is in play:
@@ -255,8 +267,9 @@ when the app port is loopback-bound and a TLS-terminating front is in play:
 ```nginx
 server {
   listen 80;
+  server_name vps.example.com;
   location /ws {                     # must match --ws-path
-    proxy_pass http://127.0.0.1:8443;
+    proxy_pass http://127.0.0.1:19996;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
