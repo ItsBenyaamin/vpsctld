@@ -40,15 +40,11 @@ func Shell(ctx context.Context, p vault.Profile, verifier []byte, hooks ShellHoo
 	return shellLoop(ctx, p, verifier, hooks)
 }
 
-// termEnv is the TERM the remote session runs with — ssh parity: the
-// local terminal type (clear, colors, cursor addressing) reaches the
-// remote environment.
-func termEnv() string {
-	if t := os.Getenv("TERM"); t != "" {
-		return t
-	}
-	return "xterm-256color"
-}
+// termEnv is the TERM the remote session runs with. It is deliberately not
+// the local $TERM: modern terminals (xterm-ghostty, xterm-kitty) have no
+// terminfo on a stock VPS, which silently breaks clear and readline's
+// Ctrl+L. xterm-256color is installed everywhere and carries clear/colors.
+func termEnv() string { return "xterm-256color" }
 
 // startStdinPump reads os.Stdin once for the whole shell session (survives
 // reconnects) and pushes chunks to the returned channel. The consumer side
