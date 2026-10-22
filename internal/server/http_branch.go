@@ -27,9 +27,13 @@ import (
 
 func init() { setBranchHTTP((*Core).handleHTTPClear) }
 
-// maxHTTPBody bounds one request (spec §5.9: larger puts are split by the
-// client into per-batch requests).
-const maxHTTPBody = 64 << 20
+// maxHTTPBody bounds one request before authentication. The clear transport
+// only carries short run commands; large file bodies use the TLS sessions.
+const maxHTTPBody = 1 << 20
+
+// maxHTTPResponse bounds the buffered reply so a command cannot make the
+// daemon hold arbitrary output in memory before it is sealed.
+const maxHTTPResponse = 16 << 20
 
 func (c *Core) handleHTTPClear(ctx context.Context, conn net.Conn, br *bufio.Reader) error {
 	// classification window over — the request/server timeouts take over.
@@ -224,6 +228,9 @@ type respConn struct {
 
 func (r *respConn) Read([]byte) (int, error) { return 0, io.EOF }
 func (r *respConn) Write(p []byte) (int, error) {
+	if r.buf.Len()+len(p) > maxHTTPResponse {
+		return 0, fmt.Errorf("http response exceeds %d bytes", maxHTTPResponse)
+	}
 	return r.buf.Write(p)
 }
 func (r *respConn) Close() error  { return nil }

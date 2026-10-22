@@ -227,6 +227,16 @@ func TestHTTPStaleHelloRejected(t *testing.T) {
 	}
 }
 
+func TestHTTPResponseBufferCap(t *testing.T) {
+	var rc respConn
+	if _, err := rc.Write(make([]byte, maxHTTPResponse)); err != nil {
+		t.Fatalf("exact cap rejected: %v", err)
+	}
+	if _, err := rc.Write([]byte{0}); err == nil {
+		t.Fatal("overflow accepted")
+	}
+}
+
 func TestHTTPOversizedBodyRejected(t *testing.T) {
 	f := startMux(t)
 	body := bytes.Repeat([]byte{'A'}, maxHTTPBody+1)
