@@ -111,8 +111,8 @@ func ValidateWSPath(p string) error {
 	if len(p) > 128 {
 		return errors.New("ws path too long (max 128 characters)")
 	}
-	if strings.ContainsAny(p, " \t\r\n?#") {
-		return errors.New("ws path must not contain spaces, ?, or #")
+	if strings.ContainsAny(p, " \t\r\n?\\#") {
+		return errors.New("ws path must not contain spaces, ?, \\, or #")
 	}
 	return nil
 }

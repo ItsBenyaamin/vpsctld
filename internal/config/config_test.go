@@ -234,7 +234,7 @@ func TestValidateWSPath(t *testing.T) {
 			t.Errorf("ValidateWSPath(%q) = %v, want nil", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "ws", "/a b", "/a?b", "/a#b", "/" + strings.Repeat("x", 128)} {
+	for _, bad := range []string{"", "ws", "/a b", "/a?b", "/a#b", "/a\\b", "/" + strings.Repeat("x", 128)} {
 		if err := ValidateWSPath(bad); err == nil {
 			t.Errorf("ValidateWSPath(%q) = nil, want error", bad)
 		}
