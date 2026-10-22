@@ -359,7 +359,7 @@ func TestE2ESync(t *testing.T) {
 		t.Fatalf("wrong-code join succeeded:\n%s", out)
 	}
 	if !strings.Contains(out, "pairing failed") && !strings.Contains(out, "connection refused") {
-		// SyncJoin wraps every failure as CodeAttemptsErr; the CLI may
+		// SyncJoin wraps every failure as codeAttemptsErr; the CLI may
 		// surface it as the stable pairing string.
 		t.Logf("join failure output:\n%s", out)
 	}

@@ -237,8 +237,8 @@ func TestValidateHostRejectsBadSANs(t *testing.T) {
 		strings.Repeat("a", 64) + ".example.com", // label > 63
 	}
 	for _, h := range bad {
-		if err := ValidateHost(h); err == nil {
-			t.Errorf("ValidateHost(%q) = nil, want error", h)
+		if err := validateHost(h); err == nil {
+			t.Errorf("validateHost(%q) = nil, want error", h)
 		}
 	}
 	good := []string{
@@ -249,8 +249,8 @@ func TestValidateHostRejectsBadSANs(t *testing.T) {
 		"example.com.", // trailing dot (FQDN) is fine
 	}
 	for _, h := range good {
-		if err := ValidateHost(h); err != nil {
-			t.Errorf("ValidateHost(%q) = %v, want nil", h, err)
+		if err := validateHost(h); err != nil {
+			t.Errorf("validateHost(%q) = %v, want nil", h, err)
 		}
 	}
 }

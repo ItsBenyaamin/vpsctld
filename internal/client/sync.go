@@ -30,8 +30,8 @@ const syncPSKInfo = "vps-sync-v1"
 // would leak serve-side state to the network.
 var errPairing = errors.New("pairing failed (wrong code or expired)")
 
-// CodeAttemptsErr reports a pairing failure (see errPairing).
-func CodeAttemptsErr() error { return errPairing }
+// codeAttemptsErr reports a pairing failure (see errPairing).
+func codeAttemptsErr() error { return errPairing }
 
 // LanIPs lists non-loopback IPv4 candidates for the printed sync address.
 func LanIPs() []string {
@@ -162,7 +162,7 @@ func mergeTranscripts(a, b []byte) []byte {
 func Merge(a, b vault.Data, now time.Time) vault.Data {
 	out := vault.Data{Settings: a.Settings}
 	idx := map[string]int{}
-	out.Profiles = append([]vault.Profile(nil), a.Profiles...)
+	out.Profiles = append([]vault.Profile{}, a.Profiles...)
 	for i, p := range out.Profiles {
 		idx[p.ID] = i
 	}
@@ -177,7 +177,7 @@ func Merge(a, b vault.Data, now time.Time) vault.Data {
 		}
 	}
 	sidx := map[string]int{}
-	out.Sessions = append([]vault.SessionRec(nil), a.Sessions...)
+	out.Sessions = append([]vault.SessionRec{}, a.Sessions...)
 	for i, s := range out.Sessions {
 		sidx[s.ID] = i
 	}
@@ -236,7 +236,7 @@ func SyncServe(l net.Listener, code string, data vault.Data, timeout time.Durati
 			fails++
 			if fails >= 3 {
 				l.Close()
-				return l, CodeAttemptsErr()
+				return l, codeAttemptsErr()
 			}
 			continue
 		}
@@ -253,23 +253,23 @@ func SyncServe(l net.Listener, code string, data vault.Data, timeout time.Durati
 // SyncJoin connects to a serve listener, authenticates with the pairing
 // code, and receives the remote vault plus a display diff. It never mutates
 // local — the caller shows the diff and merges only after confirmation
-// (spec §6.5 invariant 3). Every failure mode returns CodeAttemptsErr so a
+// (spec §6.5 invariant 3). Every failure mode returns codeAttemptsErr so a
 // network observer learns nothing about the serve side's state.
 func SyncJoin(addr, code string, local *vault.Data) (vault.Data, Diff, error) {
 	var zero vault.Data
 	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
-		return zero, Diff{}, CodeAttemptsErr()
+		return zero, Diff{}, codeAttemptsErr()
 	}
 	defer conn.Close()
 	stream, err := noiseconn.PSKStream(conn, syncPSK(code), true)
 	if err != nil {
-		return zero, Diff{}, CodeAttemptsErr()
+		return zero, Diff{}, codeAttemptsErr()
 	}
 	defer stream.Close()
 	var payload syncPayload
 	if err := json.NewDecoder(stream).Decode(&payload); err != nil {
-		return zero, Diff{}, CodeAttemptsErr()
+		return zero, Diff{}, codeAttemptsErr()
 	}
 	return payload.Data, DiffOf(local, &payload.Data), nil
 }

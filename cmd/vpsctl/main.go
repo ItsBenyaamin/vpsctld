@@ -61,9 +61,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "run":
 		return cmdRun(ctx, args[1:], stdin, stdout, stderr)
 	case "put":
-		return cmdPutGet(ctx, args[1:], stdin, stdout, stderr, true)
+		return cmdPut(ctx, args[1:], stdin, stdout, stderr)
 	case "get":
-		return cmdPutGet(ctx, args[1:], stdin, stdout, stderr, false)
+		return cmdGet(ctx, args[1:], stdin, stdout, stderr)
 	case "renew":
 		return cmdRenew(ctx, args[1:], stdin, stdout)
 	case "set":
@@ -128,7 +128,7 @@ func checkPin(pin string) error {
 	case "", "tcp", "ws", "grpc", "wsn", "http":
 		return nil
 	default:
-		return fmt.Errorf("unsupported protocol: %s", pin)
+		return fmt.Errorf("unsupported protocol: %q", pin)
 	}
 }
 
@@ -137,7 +137,7 @@ func checkConnect(c string) error {
 	case "", "domain", "ip":
 		return nil
 	default:
-		return fmt.Errorf("unsupported connect target: %s (want domain or ip)", c)
+		return fmt.Errorf("unsupported connect target: %q (want domain or ip)", c)
 	}
 }
 
@@ -167,7 +167,7 @@ func dialPrompt(p *client.Prompter, isTTY bool, connect, pin string) (string, st
 		case "i", "ip":
 			connect = "ip"
 		default:
-			return connect, pin, fmt.Errorf("unsupported connect target: %s (want auto, domain, or ip)", ans)
+			return connect, pin, fmt.Errorf("unsupported connect target: %q (want auto, domain, or ip)", ans)
 		}
 	}
 	if pin == "" {
@@ -180,7 +180,7 @@ func dialPrompt(p *client.Prompter, isTTY bool, connect, pin string) (string, st
 		case "tcp", "ws", "grpc", "wsn", "http":
 			pin = s
 		default:
-			return connect, pin, fmt.Errorf("unsupported protocol: %s", s)
+			return connect, pin, fmt.Errorf("unsupported protocol: %q", s)
 		}
 	}
 	return connect, pin, nil
@@ -246,10 +246,8 @@ func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	if *ip != "" && net.ParseIP(*ip) == nil {
 		return 1, fmt.Errorf("--ip %q is not a valid IP address", *ip)
 	}
-	for name, v := range map[string]int{"--port": *port} {
-		if v != 0 && (v < 1 || v > 65535) {
-			return 1, fmt.Errorf("%s must be between 1 and 65535", name)
-		}
+	if *port != 0 && (*port < 1 || *port > 65535) {
+		return 1, errors.New("--port must be between 1 and 65535")
 	}
 	var rp bool
 	if *reverseProxy != "" {
@@ -278,7 +276,7 @@ func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 		}
 	}
 	if idx < 0 {
-		return fail(fmt.Errorf("profile not found: %s", *profile))
+		return fail(fmt.Errorf("profile not found: %q", *profile))
 	}
 	pr := &d.Profiles[idx]
 	if *wsPath != "" {
@@ -377,25 +375,29 @@ func cmdRun(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	defer s.Close()
 	// Everything after -- joined: the server runs it via the remote shell
 	// (spec §6.2).
-	code, err := client.Run(ctx, prof, verifier, join(cmdArgs), stdout, *pin, noticePrinter(stderr))
+	code, err := client.Run(ctx, client.RunOptions{
+		Profile:  prof,
+		Verifier: verifier,
+		Cmd:      strings.Join(cmdArgs, " "),
+		Stdout:   stdout,
+		Pinned:   *pin,
+		Notice:   noticePrinter(stderr),
+	})
 	if err != nil {
 		return fail(err)
 	}
 	return code, nil
 }
 
-func join(args []string) string {
-	out := ""
-	for i, a := range args {
-		if i > 0 {
-			out += " "
-		}
-		out += a
-	}
-	return out
+func cmdPut(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	return cmdTransfer(ctx, args, stdin, stdout, stderr, true)
 }
 
-func cmdPutGet(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, isPut bool) (int, error) {
+func cmdGet(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	return cmdTransfer(ctx, args, stdin, stdout, stderr, false)
+}
+
+func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, isPut bool) (int, error) {
 	name := "put"
 	if !isPut {
 		name = "get"
@@ -427,21 +429,10 @@ func cmdPutGet(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	progress := func(done, total int64) {
 		fmt.Fprintf(stderr, "\r%d/%d bytes", done, total)
 	}
+	remote, local := transferArgs(isPut, pos)
 	if isPut {
-		local, remote := pos[0], ""
-		if len(pos) == 2 {
-			remote = pos[1]
-		} else {
-			remote = filepath.Base(pos[0])
-		}
 		err = client.Put(ctx, prof, verifier, local, remote, progress)
 	} else {
-		remote, local := pos[0], ""
-		if len(pos) == 2 {
-			local = pos[1]
-		} else {
-			local = filepath.Base(remote)
-		}
 		err = client.Get(ctx, prof, verifier, remote, local, progress)
 	}
 	if err != nil {
@@ -450,6 +441,23 @@ func cmdPutGet(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	}
 	fmt.Fprintln(stderr, "\nsha256 ok")
 	return 0, nil
+}
+
+// transferArgs resolves the optional second positional argument: with one
+// path the other side reuses the basename.
+func transferArgs(isPut bool, pos []string) (remote, local string) {
+	first := pos[0]
+	if len(pos) == 2 {
+		if isPut {
+			return pos[1], first
+		}
+		return first, pos[1]
+	}
+	base := filepath.Base(first)
+	if isPut {
+		return base, first
+	}
+	return first, base
 }
 
 func cmdRenew(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) (int, error) {
@@ -645,7 +653,7 @@ func cmdSyncServe(args []string, stdin io.Reader, stdout io.Writer) (int, error)
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	for _, ip := range client.LanIPs() {
-		fmt.Fprintf(stdout, "  %s\n", net.JoinHostPort(ip, fmt.Sprint(port)))
+		fmt.Fprintf(stdout, "  %s\n", net.JoinHostPort(ip, strconv.Itoa(port)))
 	}
 	// H4: the serve side must state exactly how sensitive the payload is and
 	// confirm BEFORE the listener accepts anything. The vault carries private

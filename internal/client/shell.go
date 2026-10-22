@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
@@ -25,6 +26,19 @@ const detachByte = 0x1d
 // errDetach surfaces a Ctrl+] detach up through the pumps. shellLoop
 // treats it as a clean stop — never a reconnect.
 var errDetach = errors.New("detached")
+
+// ShellHooks are shellLoop's extension points: pinned transport, the
+// keystroke clock that gates reconnects, the TUI's reconnect notice, an
+// optional renderer for retry notices (spec §6.3), and an optional tee
+// that receives the same filtered stream written to stdout (the TUI's
+// transcript recorder).
+type ShellHooks struct {
+	Pinned      string
+	LastInput   func() time.Time
+	OnReconnect func(attempt int)
+	Notice      func(msg string)
+	Tee         io.Writer
+}
 
 // Shell runs the interactive PTY session (spec §5.7, §6.3): auto-failover
 // across protocols, reconnect with backoff (max 10 attempts, only while a

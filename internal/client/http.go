@@ -35,7 +35,7 @@ var httpClient = &http.Client{Transport: &http.Transport{DisableCompression: tru
 // generates a fresh ephemeral — never resend identical msg1 bytes (spec
 // §5.9). finish consumes the response body and returns the sealed response
 // frames.
-func BuildHTTPBody(p vault.Profile, verifier []byte, h protocol.Hello) (body []byte, finish func([]byte) ([]byte, error), err error) {
+func BuildHTTPBody(p vault.Profile, verifier []byte, h protocol.Hello) ([]byte, func([]byte) ([]byte, error), error) {
 	static, err := clientNoiseStatic(p.NoiseClientPriv)
 	if err != nil {
 		return nil, nil, err
@@ -56,7 +56,7 @@ func BuildHTTPBody(p vault.Profile, verifier []byte, h protocol.Hello) (body []b
 	if err := fw.JSON(protocol.TypeHello, h); err != nil {
 		return nil, nil, err
 	}
-	body, err = co.Body(pay.Bytes())
+	body, err := co.Body(pay.Bytes())
 	if err != nil {
 		return nil, nil, err
 	}

@@ -38,7 +38,10 @@ import (
 // wsnDial upgrades a cleartext connection to the wsn branch and completes the
 // Noise IK handshake. No Origin header — the branch requires an empty Origin
 // (browsers blocked, wsn design §2).
-func wsnDial(t *testing.T, ctx context.Context, addr string, clientStatic *noise.DHKey, serverPub [32]byte) io.ReadWriteCloser {
+func wsnDial(
+	t *testing.T, ctx context.Context, addr string,
+	clientStatic *noise.DHKey, serverPub [32]byte,
+) io.ReadWriteCloser {
 	t.Helper()
 	wc, resp, err := websocket.Dial(ctx, "ws://"+addr+"/ws", nil)
 	if err != nil {
@@ -57,7 +60,10 @@ func wsnDial(t *testing.T, ctx context.Context, addr string, clientStatic *noise
 
 // wsnSession runs one challenge+Hello over an established wsn stream and
 // collects the response frames until the server closes.
-func wsnSession(t *testing.T, stream io.ReadWriteCloser, verifier []byte, hello protocol.Hello) (code int, stdout string, errMsg string) {
+func wsnSession(
+	t *testing.T, stream io.ReadWriteCloser, verifier []byte,
+	hello protocol.Hello,
+) (code int, stdout string, errMsg string) {
 	t.Helper()
 	typ, nonce, err := protocol.ReadFrame(stream)
 	if err != nil {
@@ -354,7 +360,9 @@ func TestEnrollFallsBackToWSNOnDomainIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
-	certPEM, err := client.Enroll(testCtx(t), e, "", f.verifier, "enroll-wsn", csrPEM, noiseKey.Bytes())
+	certPEM, err := client.Enroll(testCtx(t), client.EnrollOptions{
+		Enroll: e, Verifier: f.verifier, DeviceName: "enroll-wsn", CSR: csrPEM, NoisePriv: noiseKey.Bytes(),
+	})
 	if err != nil {
 		t.Fatalf("Enroll via sniffer front: %v", err)
 	}
@@ -409,7 +417,9 @@ func TestEnrollFallsBackToWSNWhenBothTerminate(t *testing.T) {
 		ServerNoisePub: f.noiseSrv, ServerVerifyCA: f.caPEM, Salt: f.salt,
 	}
 	csrPEM, noisePriv := newCSR(t, "enroll-both-domain")
-	certPEM, err := client.Enroll(testCtx(t), e, "domain", f.verifier, "enroll-both-domain", csrPEM, noisePriv)
+	certPEM, err := client.Enroll(testCtx(t), client.EnrollOptions{
+		Enroll: e, Connect: "domain", Verifier: f.verifier, DeviceName: "enroll-both-domain", CSR: csrPEM, NoisePriv: noisePriv,
+	})
 	if err != nil {
 		t.Fatalf("Enroll connect=domain via both-terminated front: %v", err)
 	}
@@ -422,7 +432,9 @@ func TestEnrollFallsBackToWSNWhenBothTerminate(t *testing.T) {
 	}
 
 	csrPEM, noisePriv = newCSR(t, "enroll-both-ip")
-	_, err = client.Enroll(testCtx(t), e, "ip", f.verifier, "enroll-both-ip", csrPEM, noisePriv)
+	_, err = client.Enroll(testCtx(t), client.EnrollOptions{
+		Enroll: e, Connect: "ip", Verifier: f.verifier, DeviceName: "enroll-both-ip", CSR: csrPEM, NoisePriv: noisePriv,
+	})
 	if err == nil {
 		t.Fatal("Enroll connect=ip must stay terminal on identity failure")
 	}

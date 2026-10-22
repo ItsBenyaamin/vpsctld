@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -260,7 +261,13 @@ func TestRevokeRenewEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
-	_, err = client.Enroll(ctx, &pki.EnrollFile{Host: "127.0.0.1", Port: port, ServerVerifyCA: caPEM}, "", verifier, "late", csrPEM, noiseKey.Bytes())
+	_, err = client.Enroll(ctx, client.EnrollOptions{
+		Enroll:     &pki.EnrollFile{Host: "127.0.0.1", Port: port, ServerVerifyCA: caPEM},
+		Verifier:   verifier,
+		DeviceName: "late",
+		CSR:        csrPEM,
+		NoisePriv:  noiseKey.Bytes(),
+	})
 	if err == nil || !strings.Contains(err.Error(), "enrollment closed") {
 		t.Fatalf("enroll over closed window err = %v", err)
 	}
@@ -311,7 +318,7 @@ func TestServerInsecureVerifier(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := run([]string{"server", "--data-dir", dir}, &bytes.Buffer{}, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "insecure permissions on "+vpath) {
+	if err == nil || !strings.Contains(err.Error(), "insecure permissions on "+strconv.Quote(vpath)) {
 		t.Fatalf("err = %v, want insecure permissions on %s", err, vpath)
 	}
 }

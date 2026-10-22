@@ -85,9 +85,9 @@ func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto s
 	addrs := dialTargets(p, connect)
 	pairs := make([]dialPair, 0, len(addrs)*len(protos))
 	for _, addr := range addrs {
-		skipTCP := p.ReverseProxy && pinnedProto != "tcp" &&
-			addr == p.Host && p.Host != "" && p.Host != p.IP &&
-			p.IP != "" && p.IP != p.Host
+		proxiedDomain := isDomainDial(p, addr)
+		hasIP := p.IP != "" && p.IP != p.Host
+		skipTCP := p.ReverseProxy && pinnedProto != "tcp" && proxiedDomain && hasIP
 		for _, proto := range protos {
 			if skipTCP && proto == "tcp" {
 				continue
@@ -97,8 +97,7 @@ func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto s
 			// upgrade never reaches the server. Retry the same address as
 			// wsn (Noise rides inside the frames, so the edge is just a
 			// pipe) — the "pinned" promise is the stream, not one carriage.
-			if (pinnedProto == "ws" || pinnedProto == "grpc") &&
-				addr == p.Host && p.Host != "" && p.Host != p.IP {
+			if (pinnedProto == "ws" || pinnedProto == "grpc") && proxiedDomain {
 				pairs = append(pairs, dialPair{Addr: addr, Proto: "wsn", onlyAfterProxyDenied: true})
 			}
 		}
@@ -202,12 +201,11 @@ func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 		if pr.onlyAfterProxyDenied {
 			continue
 		}
-		if seenProto == "" {
-			seenProto = pr.Proto
-		} else if seenProto != pr.Proto {
+		if seenProto != "" && seenProto != pr.Proto {
 			pinned = false
 			break
 		}
+		seenProto = pr.Proto
 	}
 	var last error
 	for i, pair := range pairs {
@@ -240,26 +238,9 @@ func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 		// Pinned to one protocol: surface the raw transport cause (not
 		// ErrUnreachable) so callers fail fast. The wsn fallback, when
 		// appended, is still attempted first.
-		if pinned {
-			more := false
-			for j := i + 1; j < len(pairs); j++ {
-				if pairs[j].onlyAfterProxyDenied && !isProxyDenied(err) {
-					continue
-				}
-				more = true
-				break
-			}
-			if !more {
-				return pair.Proto, err
-			}
-		}
-		next := ""
-		for j := i + 1; j < len(pairs); j++ {
-			if pairs[j].onlyAfterProxyDenied && !isProxyDenied(err) {
-				continue
-			}
-			next = pairs[j].Proto
-			break
+		next, more := nextAttempt(pairs, i, err)
+		if pinned && !more {
+			return pair.Proto, err
 		}
 		if onNotice != nil {
 			onNotice(pair.Proto, err, next)
@@ -269,7 +250,19 @@ func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 	if last == nil {
 		last = ErrUnreachable
 	}
-	return "", fmt.Errorf("%w: %v", ErrUnreachable, last)
+	return "", fmt.Errorf("%w: %w", ErrUnreachable, last)
+}
+
+// nextAttempt returns the next eligible protocol after index i and whether
+// one exists. A wsn fallback only counts when cause was a proxy rejection.
+func nextAttempt(pairs []dialPair, i int, cause error) (string, bool) {
+	for j := i + 1; j < len(pairs); j++ {
+		if pairs[j].onlyAfterProxyDenied && !isProxyDenied(cause) {
+			continue
+		}
+		return pairs[j].Proto, true
+	}
+	return "", false
 }
 
 // NoticeMessage renders one failover notice (spec §6.3/§7): callers print
@@ -322,5 +315,5 @@ func ExitCode(err error) int {
 
 // errUnsupported wraps a pinned/preferred protocol we cannot dial.
 func errUnsupported(proto string) error {
-	return fmt.Errorf("%w: %s", ErrUnsupportedProtocol, proto)
+	return fmt.Errorf("%w: %q", ErrUnsupportedProtocol, proto)
 }

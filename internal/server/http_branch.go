@@ -141,7 +141,7 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		NoisePeer:    peer,
 		ClientIP:     hostOf(r.RemoteAddr),
 	}
-	_ = c.serveAfterHello(ctx, fw, resp, meta, h, msg1)
+	_ = c.serveAfterHello(connCtx{ctx: ctx, fw: fw, rw: resp, h: h}, meta, msg1)
 
 	body2, err := so.Respond(resp.Bytes())
 	if err != nil {
@@ -188,7 +188,7 @@ func parseHTTPPayload(transcript, plaintext, verifier []byte) (protocol.Hello, e
 	r := bytes.NewReader(plaintext)
 	typ, mac, err := protocol.ReadFrame(r)
 	if err != nil {
-		return zero, fmt.Errorf("%w: response frame read: %v", errAuthFailed, err)
+		return zero, fmt.Errorf("%w: response frame read: %w", errAuthFailed, err)
 	}
 	if typ != protocol.TypeResponse {
 		return zero, fmt.Errorf("%w: frame type=%#x, want response", errAuthFailed, byte(typ))
@@ -200,6 +200,7 @@ func parseHTTPPayload(transcript, plaintext, verifier []byte) (protocol.Hello, e
 	}
 	typ, helloJSON, err := protocol.ReadFrame(r)
 	if err != nil || typ != protocol.TypeHello {
+		// err may be nil when only the type is wrong; %v keeps the message flat.
 		return zero, fmt.Errorf("%w: hello frame: type=%#x err=%v", errAuthFailed, byte(typ), err)
 	}
 	// Round-trip through ReadJSON so the strict Hello validation (op_id,

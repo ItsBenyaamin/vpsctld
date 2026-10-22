@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,35 +12,39 @@ import (
 // maxStdoutChunk is the Stdout frame payload cap (spec §5.6).
 const maxStdoutChunk = 32 << 10
 
+// exitCodeFromWait maps a cmd.Wait error to the protocol exit code: the
+// process's own code, 137 when it died from a signal, 127 when it never ran.
+func exitCodeFromWait(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if code := ee.ExitCode(); code >= 0 {
+			return code
+		}
+		return 137 // killed by signal — 128 + SIGKILL convention
+	}
+	return 127
+}
+
 // run executes a command with stdout+stderr merged into Stdout frames.
 // Every response frame is recorded for §5.9 replay, and exactly one TypeExit
 // is written — even when the command cannot start (spec §5.7).
-func (c *Core) run(ctx context.Context, fw *frameWriter, entry *opEntry, h protocol.Hello) error {
-	cmd := exec.CommandContext(ctx, "/bin/bash", "-c", h.Cmd)
+func (c *Core) run(cc connCtx) error {
+	cmd := exec.CommandContext(cc.ctx, "/bin/bash", "-c", cc.h.Cmd)
 	// ssh parity: remote commands inherit the client's TERM (colors).
-	if h.Term != "" {
-		cmd.Env = append(os.Environ(), "TERM="+h.Term)
+	if cc.h.Term != "" {
+		cmd.Env = append(os.Environ(), "TERM="+cc.h.Term)
 	}
-	sink := &frameSink{fw: fw, entry: entry}
+	sink := &frameSink{fw: cc.fw, entry: cc.entry}
 	cmd.Stdout = sink
 	cmd.Stderr = sink // identical writer → os/exec serializes both streams
 	if err := cmd.Start(); err != nil {
-		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "cannot start command"})
-		return writeExit(fw, entry, 127)
+		_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "cannot start command"})
+		return writeExit(cc.fw, cc.entry, 127)
 	}
-	code := 0
-	if err := cmd.Wait(); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			code = ee.ExitCode()
-			if code < 0 {
-				code = 137 // killed by signal — 128 + SIGKILL convention
-			}
-		} else {
-			code = 127
-		}
-	}
-	return writeExit(fw, entry, code)
+	return writeExit(cc.fw, cc.entry, exitCodeFromWait(cmd.Wait()))
 }
 
 // frameSink turns command output into Stdout frames, writing each frame to

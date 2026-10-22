@@ -157,7 +157,7 @@ func CheckPerms(dir string) error {
 			return err
 		}
 		if fs.Mode().Perm()&0o077 != 0 {
-			return fmt.Errorf("insecure permissions on %s — run chmod 600 %s", p, p)
+			return fmt.Errorf("insecure permissions on %q — run chmod 600 %q", p, p)
 		}
 	}
 	return nil

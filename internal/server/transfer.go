@@ -24,18 +24,19 @@ const transferChunk = 64 << 10
 // transferFail writes the session's single Error frame and its single
 // TypeExit(1) — guard failures inside a transfer are a completed op (spec
 // §5.7: handlers always write exactly one TypeExit).
-func (c *Core) transferFail(fw *frameWriter, entry *opEntry, msg string) error {
-	_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: msg})
-	return writeExit(fw, entry, 1)
+func (c *Core) transferFail(cc connCtx, msg string) error {
+	_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: msg})
+	return writeExit(cc.fw, cc.entry, 1)
 }
 
 // handlePut receives the local file onto h.Name with stateless resume
 // (spec §5.7, H6/M7): size cap + regular-file target guards, staging at
 // `<target>.part` (O_EXCL fresh / verified resume, 0600, never through a
 // symlink), whole-file SHA-256 checked against FileDone, atomic rename.
-func (c *Core) handlePut(ctx context.Context, fw *frameWriter, rw io.Reader, entry *opEntry, h protocol.Hello) error {
+func (c *Core) handlePut(cc connCtx) error {
+	h := cc.h
 	var offer protocol.Offer
-	if err := protocol.ReadJSON(rw, protocol.TypeFileOffer, &offer); err != nil {
+	if err := protocol.ReadJSON(cc.rw, protocol.TypeFileOffer, &offer); err != nil {
 		return err // client vanished or broke framing — no frames owed
 	}
 	live, err := config.Load(c.dataDir)
@@ -43,19 +44,19 @@ func (c *Core) handlePut(ctx context.Context, fw *frameWriter, rw io.Reader, ent
 		return err
 	}
 	if h.Size > live.MaxTransferBytes || offer.Size > live.MaxTransferBytes {
-		return c.transferFail(fw, entry, "file too large")
+		return c.transferFail(cc, "file too large")
 	}
 	if h.Name == "" || offer.Size < 0 || offer.Offset < 0 || offer.Offset > offer.Size {
-		return c.transferFail(fw, entry, "invalid transfer request")
+		return c.transferFail(cc, "invalid transfer request")
 	}
 	// Target guard: an existing target must be a regular file — never a
 	// symlink, device, or FIFO; a missing target is a new path (spec §5.7).
 	if fi, err := os.Lstat(h.Name); err == nil {
 		if !fi.Mode().IsRegular() {
-			return c.transferFail(fw, entry, "not a regular file — refused")
+			return c.transferFail(cc, "not a regular file — refused")
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return c.transferFail(fw, entry, "not a regular file — refused")
+		return c.transferFail(cc, "not a regular file — refused")
 	}
 
 	// Staging: open FIRST, then fstat the resulting fd (M-8: the previous
@@ -67,7 +68,7 @@ func (c *Core) handlePut(ctx context.Context, fw *frameWriter, rw io.Reader, ent
 	part := h.Name + ".part"
 	f, feff, err := openStagingFile(part)
 	if err != nil {
-		return c.transferFail(fw, entry, err.Error())
+		return c.transferFail(cc, err.Error())
 	}
 	// Clamp the resume base to what the client offered: a stale .part left
 	// by an earlier, larger upload must be truncated down, never acked past
@@ -76,25 +77,25 @@ func (c *Core) handlePut(ctx context.Context, fw *frameWriter, rw io.Reader, ent
 	effective := min(feff, offer.Offset)
 	if err := f.Truncate(effective); err != nil {
 		_ = f.Close()
-		return c.transferFail(fw, entry, "cannot open staging file")
+		return c.transferFail(cc, "cannot open staging file")
 	}
 	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
-		return c.transferFail(fw, entry, "cannot open staging file")
+		return c.transferFail(cc, "cannot open staging file")
 	}
 	defer func() { _ = f.Close() }()
 
-	if err := fw.json(protocol.TypeFileAck, protocol.FileAck{Offset: effective}); err != nil {
+	if err := cc.fw.json(protocol.TypeFileAck, protocol.FileAck{Offset: effective}); err != nil {
 		return err
 	}
 
 	next := effective
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := cc.ctx.Err(); err != nil {
 			return err // .part survives — the next attempt resumes from it
 		}
-		typ, payload, err := protocol.ReadFrame(rw)
-		fw.touch()
+		typ, payload, err := protocol.ReadFrame(cc.rw)
+		cc.fw.touch()
 		if err != nil {
 			return err
 		}
@@ -102,10 +103,10 @@ func (c *Core) handlePut(ctx context.Context, fw *frameWriter, rw io.Reader, ent
 		case protocol.TypeFileChunk:
 			off, data, derr := protocol.DecodeChunk(payload)
 			if derr != nil || off != next || off+int64(len(data)) > offer.Size {
-				return c.transferFail(fw, entry, "invalid transfer request")
+				return c.transferFail(cc, "invalid transfer request")
 			}
 			if _, err := f.WriteAt(data, off); err != nil {
-				return c.transferFail(fw, entry, "cannot write staging file")
+				return c.transferFail(cc, "cannot write staging file")
 			}
 			next = off + int64(len(data))
 		case protocol.TypeFileDone:
@@ -113,11 +114,11 @@ func (c *Core) handlePut(ctx context.Context, fw *frameWriter, rw io.Reader, ent
 			dec := json.NewDecoder(bytes.NewReader(payload))
 			dec.DisallowUnknownFields()
 			if dec.Decode(&done) != nil {
-				return c.transferFail(fw, entry, "invalid transfer request")
+				return c.transferFail(cc, "invalid transfer request")
 			}
-			return c.finishPut(fw, entry, f, part, h.Name, done.SHA256)
+			return c.finishPut(cc, f, h.Name, done.SHA256)
 		default:
-			return c.transferFail(fw, entry, "invalid transfer request")
+			return c.transferFail(cc, "invalid transfer request")
 		}
 	}
 }
@@ -125,81 +126,83 @@ func (c *Core) handlePut(ctx context.Context, fw *frameWriter, rw io.Reader, ent
 // finishPut fsyncs, re-reads the staged file for its whole-file SHA-256,
 // and either renames over the target or discards the .part (spec §5.7:
 // a corrupt prefix never poisons retries).
-func (c *Core) finishPut(fw *frameWriter, entry *opEntry, f *os.File, part, target, claimed string) error {
+func (c *Core) finishPut(cc connCtx, f *os.File, target, claimed string) error {
+	part := target + ".part"
 	if err := f.Sync(); err != nil {
-		return c.transferFail(fw, entry, "cannot write staging file")
+		return c.transferFail(cc, "cannot write staging file")
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return c.transferFail(fw, entry, "cannot write staging file")
+		return c.transferFail(cc, "cannot write staging file")
 	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, f); err != nil {
-		return c.transferFail(fw, entry, "cannot write staging file")
+		return c.transferFail(cc, "cannot write staging file")
 	}
 	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), claimed) {
 		_ = os.Remove(part)
-		return c.transferFail(fw, entry, "sha256 mismatch")
+		return c.transferFail(cc, "sha256 mismatch")
 	}
 	if err := f.Close(); err != nil {
-		return c.transferFail(fw, entry, "cannot write staging file")
+		return c.transferFail(cc, "cannot write staging file")
 	}
 	if err := os.Rename(part, target); err != nil {
-		return c.transferFail(fw, entry, "cannot write file")
+		return c.transferFail(cc, "cannot write file")
 	}
 	// Dir fsync (M-8): make the rename durable — this is the emergency path
 	// used during disasters; "put ok" must survive a crash seconds later.
 	if err := syncRenameDir(filepath.Dir(target)); err != nil {
-		return c.transferFail(fw, entry, "cannot write file")
+		return c.transferFail(cc, "cannot write file")
 	}
-	return writeExit(fw, entry, 0)
+	return writeExit(cc.fw, cc.entry, 0)
 }
 
 // handleGet streams the source at h.Name: regular-file + size-cap guards,
 // a FileOffer carrying the sanitized basename and size so the client can
 // pick its destination and progress total, the client's FileAck resume
 // offset, then chunks + a whole-file FileDone (spec §5.7).
-func (c *Core) handleGet(ctx context.Context, fw *frameWriter, rw io.Reader, entry *opEntry, h protocol.Hello) error {
+func (c *Core) handleGet(cc connCtx) error {
+	h := cc.h
 	fi, err := os.Stat(h.Name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return c.transferFail(fw, entry, "file not found")
+			return c.transferFail(cc, "file not found")
 		}
-		return c.transferFail(fw, entry, "cannot read file")
+		return c.transferFail(cc, "cannot read file")
 	}
 	if !fi.Mode().IsRegular() {
-		return c.transferFail(fw, entry, "not a regular file — refused")
+		return c.transferFail(cc, "not a regular file — refused")
 	}
 	live, err := config.Load(c.dataDir)
 	if err != nil {
 		return err
 	}
 	if fi.Size() > live.MaxTransferBytes {
-		return c.transferFail(fw, entry, "file too large")
+		return c.transferFail(cc, "file too large")
 	}
-	if err := fw.json(protocol.TypeFileOffer, protocol.Offer{
+	if err := cc.fw.json(protocol.TypeFileOffer, protocol.Offer{
 		Name: filepath.Base(h.Name), Size: fi.Size(),
 	}); err != nil {
 		return err
 	}
 	var ack protocol.FileAck
-	if err := protocol.ReadJSON(rw, protocol.TypeFileAck, &ack); err != nil {
+	if err := protocol.ReadJSON(cc.rw, protocol.TypeFileAck, &ack); err != nil {
 		return err
 	}
 	effective := min(max(ack.Offset, 0), fi.Size())
 
 	r, err := os.Open(h.Name)
 	if err != nil {
-		return c.transferFail(fw, entry, "cannot read file")
+		return c.transferFail(cc, "cannot read file")
 	}
 	defer func() { _ = r.Close() }()
-	sha, err := streamFile(ctx, r, fi.Size(), effective, fw)
+	sha, err := streamFile(cc.ctx, r, fi.Size(), effective, cc.fw)
 	if err != nil {
-		return c.transferFail(fw, entry, "cannot read file")
+		return c.transferFail(cc, "cannot read file")
 	}
-	if err := fw.json(protocol.TypeFileDone, protocol.FileDone{SHA256: sha}); err != nil {
+	if err := cc.fw.json(protocol.TypeFileDone, protocol.FileDone{SHA256: sha}); err != nil {
 		return err
 	}
-	return writeExit(fw, entry, 0)
+	return writeExit(cc.fw, cc.entry, 0)
 }
 
 // streamFile writes the file's bytes [offset, size) as TypeFileChunk frames
@@ -215,7 +218,7 @@ func streamFile(ctx context.Context, r io.ReadSeeker, size, offset int64, fw *fr
 			return "", err
 		}
 	}
-	buf := make([]byte, transferChunk)
+	buf := make([]byte, protocol.FileChunkSize)
 	off := offset
 	for off < size {
 		if err := ctx.Err(); err != nil {

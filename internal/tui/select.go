@@ -21,16 +21,17 @@ func newSelect(title string, options ...string) selectState {
 // inner renders the box content (title, options, hints); the caller wraps
 // it in m.dialog(...) to center it as a bordered modal.
 func (s selectState) inner() string {
-	out := titleStyle.Render(s.title) + "\n\n"
+	var b strings.Builder
+	b.WriteString(titleStyle.Render(s.title) + "\n\n")
 	for i, opt := range s.options {
 		if i == s.cursor {
-			out += selStyle.Render("> "+opt) + "\n"
+			b.WriteString(selStyle.Render("> "+opt) + "\n")
 		} else {
-			out += "  " + opt + "\n"
+			b.WriteString("  " + opt + "\n")
 		}
 	}
-	out += "\n" + hintJoin(hint("↑/↓", "move"), hint("Enter", "select"), hint("Esc", "back"))
-	return out
+	b.WriteString("\n" + hintJoin(hint("↑/↓", "move"), hint("Enter", "select"), hint("Esc", "back")))
+	return b.String()
 }
 
 // move handles up/down. Reports whether the key was consumed.

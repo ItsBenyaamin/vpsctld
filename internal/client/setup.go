@@ -90,68 +90,14 @@ func Setup(o SetupOpts) error {
 		out = os.Stdout
 	}
 	p := NewPrompter(o.Stdin, out)
-	path, err := VaultPath()
+	path, err := setupVaultPath(o)
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(path); err == nil && !o.Add {
-		return errors.New("vault already exists — use setup --add")
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
-	} else if o.Add && os.IsNotExist(err) {
-		return errors.New("no vault — run vpsctl setup first")
-	}
-
-	enrollPath := o.EnrollPath
-	if enrollPath == "" {
-		if enrollPath, err = p.Line("enrollment file path: "); err != nil {
-			return err
-		}
-	}
-	e, err := pki.ReadEnrollFile(enrollPath)
+	e, connect, eph, err := setupTarget(o, p, out)
 	if err != nil {
 		return err
 	}
-	caFP := pki.FingerprintHex(e.ServerVerifyCA)
-	noiseFP := pki.FingerprintHex(e.ServerNoisePub)
-	fmt.Fprintf(out, "CA fingerprint:     %s\n", caFP)
-	fmt.Fprintf(out, "Noise fingerprint:  %s\n", noiseFP)
-	// Show the address we are about to dial BEFORE asking for secrets: a
-	// wrong or unreachable target is the single most common setup failure,
-	// and it is silent without this line (design review 2026-10-11).
-	// Both addresses present and no --connect pin: assume nothing, ask the
-	// operator which one to dial. The enroll file's own ordering is a guess
-	// (reverse-proxy → domain first), and a domain that resolves elsewhere
-	// fails as an identity error and never falls back to the IP.
-	connect := o.Connect
-	if connect == "" && e.Host != "" && e.IP != "" && e.Host != e.IP {
-		if connect, err = askDialAddress(p, out, e.Host, e.IP); err != nil {
-			return err
-		}
-	}
-	eph := vault.Profile{Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Port: e.Port, Connect: connect}
-	targets := dialTargets(eph, connect)
-	if len(targets) > 0 {
-		fmt.Fprintf(out, "enrolling via:      %s:%d", targets[0], dialPort(eph, targets[0]))
-		if len(targets) > 1 {
-			fmt.Fprintf(out, " (fallback %s:%d)", targets[1], dialPort(eph, targets[1]))
-		}
-		fmt.Fprintln(out)
-	}
-	if fp := strings.ToLower(strings.TrimSpace(o.Fingerprint)); fp != "" {
-		if fp != caFP && fp != noiseFP {
-			return errors.New("fingerprint does not match — expected the SHA-256 shown by vpsctld init")
-		}
-	} else {
-		ok, err := p.Confirm("fingerprints match the server's vpsctld init output? [y/N] ")
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return errors.New("fingerprint not confirmed — compare with the server's vpsctld init output")
-		}
-	}
-
 	connPass, err := p.Secret("connection passphrase: ")
 	if err != nil {
 		return err
@@ -168,53 +114,134 @@ func Setup(o SetupOpts) error {
 
 	// Enrollment blocks for up to enrollTimeout; say what it is doing so a
 	// slow or unreachable server does not read like a swallowed device name.
-	if len(targets) > 0 {
-		fmt.Fprintf(out, "contacting %s:%d…\n", targets[0], dialPort(eph, targets[0]))
+	if len(eph.Targets) > 0 {
+		fmt.Fprintf(out, "contacting %s:%d…\n", eph.Targets[0], dialPort(eph.Profile, eph.Targets[0]))
 	}
 
 	profile, err := EnrollProfile(e, connPass, deviceName, connect)
 	if err != nil {
 		return err
 	}
-
-	// Vault: fresh password twice on create, existing password on --add.
-	var store *vault.Store
-	if o.Add {
-		store, err = OpenVault(p)
-		if err != nil {
-			return err
-		}
-		defer store.Close()
-		if _, _, findErr := FindProfile(store.Data(), deviceName); findErr == nil {
-			return fmt.Errorf("profile %q already exists — pick another device name", deviceName)
-		}
-	} else {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return err
-		}
-		vp1, err := p.Secret("vault password: ")
-		if err != nil {
-			return err
-		}
-		vp2, err := p.Secret("confirm vault password: ")
-		if err != nil {
-			return err
-		}
-		if vp1 != vp2 {
-			return errors.New("passphrases do not match")
-		}
-		store, err = vault.Create(path, vp1)
-		if err != nil {
-			return err
-		}
-		defer store.Close()
+	store, err := setupStore(o, p, path, deviceName)
+	if err != nil {
+		return err
 	}
+	defer store.Close()
 
 	store.Data().Profiles = append(store.Data().Profiles, profile)
 	if store.Data().Settings.DefaultProfile == "" {
 		store.Data().Settings.DefaultProfile = deviceName
 	}
 	return store.Save()
+}
+
+// setupVaultPath validates the vault location against --add.
+func setupVaultPath(o SetupOpts) (string, error) {
+	path, err := VaultPath()
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(path); err == nil && !o.Add {
+		return "", errors.New("vault already exists — use setup --add")
+	} else if err != nil && !os.IsNotExist(err) {
+		return "", err
+	} else if o.Add && os.IsNotExist(err) {
+		return "", errors.New("no vault — run vpsctl setup first")
+	}
+	return path, nil
+}
+
+type setupEndpoint struct {
+	Profile vault.Profile
+	Targets []string
+}
+
+// setupTarget loads the enroll file, confirms its fingerprints, and resolves
+// which enrolled address setup will dial.
+func setupTarget(o SetupOpts, p *Prompter, out io.Writer) (*pki.EnrollFile, string, setupEndpoint, error) {
+	enrollPath := o.EnrollPath
+	if enrollPath == "" {
+		var err error
+		if enrollPath, err = p.Line("enrollment file path: "); err != nil {
+			return nil, "", setupEndpoint{}, err
+		}
+	}
+	e, err := pki.ReadEnrollFile(enrollPath)
+	if err != nil {
+		return nil, "", setupEndpoint{}, err
+	}
+	caFP := pki.FingerprintHex(e.ServerVerifyCA)
+	noiseFP := pki.FingerprintHex(e.ServerNoisePub)
+	fmt.Fprintf(out, "CA fingerprint:     %s\n", caFP)
+	fmt.Fprintf(out, "Noise fingerprint:  %s\n", noiseFP)
+	// Show the address we are about to dial BEFORE asking for secrets: a
+	// wrong or unreachable target is the single most common setup failure,
+	// and it is silent without this line (design review 2026-10-11).
+	// Both addresses present and no --connect pin: assume nothing, ask the
+	// operator which one to dial. The enroll file's own ordering is a guess
+	// (reverse-proxy → domain first), and a domain that resolves elsewhere
+	// fails as an identity error and never falls back to the IP.
+	connect := o.Connect
+	if connect == "" && e.Host != "" && e.IP != "" && e.Host != e.IP {
+		if connect, err = askDialAddress(p, out, e.Host, e.IP); err != nil {
+			return nil, "", setupEndpoint{}, err
+		}
+	}
+	eph := setupEndpoint{Profile: vault.Profile{
+		Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Port: e.Port, Connect: connect,
+	}}
+	eph.Targets = dialTargets(eph.Profile, connect)
+	if len(eph.Targets) > 0 {
+		fmt.Fprintf(out, "enrolling via:      %s:%d", eph.Targets[0], dialPort(eph.Profile, eph.Targets[0]))
+		if len(eph.Targets) > 1 {
+			fmt.Fprintf(out, " (fallback %s:%d)", eph.Targets[1], dialPort(eph.Profile, eph.Targets[1]))
+		}
+		fmt.Fprintln(out)
+	}
+	if fp := strings.ToLower(strings.TrimSpace(o.Fingerprint)); fp != "" {
+		if fp != caFP && fp != noiseFP {
+			return nil, "", setupEndpoint{}, errors.New("fingerprint does not match — expected the SHA-256 shown by vpsctld init")
+		}
+	} else {
+		ok, err := p.Confirm("fingerprints match the server's vpsctld init output? [y/N] ")
+		if err != nil {
+			return nil, "", setupEndpoint{}, err
+		}
+		if !ok {
+			return nil, "", setupEndpoint{}, errors.New("fingerprint not confirmed — compare with the server's vpsctld init output")
+		}
+	}
+	return e, connect, eph, nil
+}
+
+// setupStore opens the existing vault for --add or creates a fresh one.
+func setupStore(o SetupOpts, p *Prompter, path, deviceName string) (*vault.Store, error) {
+	if o.Add {
+		store, err := OpenVault(p)
+		if err != nil {
+			return nil, err
+		}
+		if _, _, findErr := FindProfile(store.Data(), deviceName); findErr == nil {
+			store.Close()
+			return nil, fmt.Errorf("profile %q already exists — pick another device name", deviceName)
+		}
+		return store, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	vp1, err := p.Secret("vault password: ")
+	if err != nil {
+		return nil, err
+	}
+	vp2, err := p.Secret("confirm vault password: ")
+	if err != nil {
+		return nil, err
+	}
+	if vp1 != vp2 {
+		return nil, errors.New("passphrases do not match")
+	}
+	return vault.Create(path, vp1)
 }
 
 // askDialAddress asks the operator which of the two enrolled addresses to
@@ -255,7 +282,14 @@ func EnrollProfile(e *pki.EnrollFile, connPass, deviceName, connect string) (vau
 		return vault.Profile{}, err
 	}
 	verifier := auth.KDF(connPass, e.Salt)
-	certPEM, err := Enroll(context.Background(), e, connect, verifier, deviceName, csrPEM, noisePriv.Bytes())
+	certPEM, err := Enroll(context.Background(), EnrollOptions{
+		Enroll:     e,
+		Connect:    connect,
+		Verifier:   verifier,
+		DeviceName: deviceName,
+		CSR:        csrPEM,
+		NoisePriv:  noisePriv.Bytes(),
+	})
 	if err != nil {
 		return vault.Profile{}, err
 	}

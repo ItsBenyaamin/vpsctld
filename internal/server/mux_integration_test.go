@@ -116,8 +116,13 @@ func (f *muxFixture) enroll(name string) vault.Profile {
 		f.t.Fatal(err)
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
-	certPEM, err := client.Enroll(context.Background(), &pki.EnrollFile{Host: "127.0.0.1", Port: f.port, ServerVerifyCA: f.caPEM}, "",
-		f.verifier, name, csrPEM, noiseKey.Bytes())
+	certPEM, err := client.Enroll(context.Background(), client.EnrollOptions{
+		Enroll:     &pki.EnrollFile{Host: "127.0.0.1", Port: f.port, ServerVerifyCA: f.caPEM},
+		Verifier:   f.verifier,
+		DeviceName: name,
+		CSR:        csrPEM,
+		NoisePriv:  noiseKey.Bytes(),
+	})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -370,8 +375,13 @@ func TestMuxClosedEnrollmentRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
-	_, err = client.Enroll(testCtx(t), &pki.EnrollFile{Host: "127.0.0.1", Port: f.port, ServerVerifyCA: f.caPEM}, "", f.verifier,
-		"late", csrPEM, noiseKey.Bytes())
+	_, err = client.Enroll(testCtx(t), client.EnrollOptions{
+		Enroll:     &pki.EnrollFile{Host: "127.0.0.1", Port: f.port, ServerVerifyCA: f.caPEM},
+		Verifier:   f.verifier,
+		DeviceName: "late",
+		CSR:        csrPEM,
+		NoisePriv:  noiseKey.Bytes(),
+	})
 	if err == nil || err.Error() != "enrollment closed" {
 		t.Fatalf("err = %v, want enrollment closed", err)
 	}
@@ -554,8 +564,8 @@ func TestMuxBranchClassification(t *testing.T) {
 	}
 }
 
-// branchRecorder is a BranchHandler that only records the invocation.
-func branchRecorder(hit *atomic.Bool) BranchHandler {
+// branchRecorder is a branchHandler that only records the invocation.
+func branchRecorder(hit *atomic.Bool) branchHandler {
 	return func(*Core, context.Context, net.Conn, *bufio.Reader) error {
 		hit.Store(true)
 		return nil

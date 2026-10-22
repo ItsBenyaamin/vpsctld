@@ -10,11 +10,11 @@ const homeArt = `██╗   ██╗██████╗ ██████�
   ╚═══╝  ╚═╝     ╚══════╝ ╚═════╝   ╚═╝   ╚═╝`
 
 // homeView is the dashboard shown when no content page is active.
-func (m *Model) homeView() string {
+func (m *model) homeView() string {
 	return "\n" + titleStyle.Render(homeArt)
 }
 
-func (m *Model) cycleProfile(dir int) {
+func (m *model) cycleProfile(dir int) {
 	if m.store == nil {
 		return
 	}
@@ -37,7 +37,7 @@ func (m *Model) cycleProfile(dir int) {
 
 // selectProfile switches the selected profile by ID or name — a continued
 // session reconnects against its own profile.
-func (m *Model) selectProfile(id string) {
+func (m *model) selectProfile(id string) {
 	if m.store == nil || id == "" {
 		return
 	}

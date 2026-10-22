@@ -47,7 +47,7 @@ var profileFields = []profileField{
 	{label: "Dial host"},
 }
 
-func (m *Model) beginSettings() {
+func (m *model) beginSettings() {
 	m.settings = settingsState{
 		step: settingsMenu,
 		menu: newSelect("settings", "Profile", "Download directory", "Vault", "Close"),
@@ -55,7 +55,7 @@ func (m *Model) beginSettings() {
 }
 
 // settingsBack is the esc step-back inside Settings; false exits to Home.
-func (m *Model) settingsBack() bool {
+func (m *model) settingsBack() bool {
 	s := &m.settings
 	s.err = ""
 	switch s.step {
@@ -69,7 +69,7 @@ func (m *Model) settingsBack() bool {
 	return true
 }
 
-func (m *Model) settingsView() string {
+func (m *model) settingsView() string {
 	switch m.settings.step {
 	case settingsMenu:
 		return m.dialog(m.settings.menu.inner())
@@ -82,7 +82,7 @@ func (m *Model) settingsView() string {
 	}
 }
 
-func (m *Model) inputInner(title string) string {
+func (m *model) inputInner(title string) string {
 	out := titleStyle.Render(title) + "\n\n"
 	out += m.settings.input.View() + "\n"
 	if m.settings.err != "" {
@@ -92,7 +92,7 @@ func (m *Model) inputInner(title string) string {
 	return out
 }
 
-func (m *Model) profileInner() string {
+func (m *model) profileInner() string {
 	p, ok := m.selectedProfile()
 	out := titleStyle.Render("profile") + "\n\n"
 	if !ok {
@@ -107,14 +107,16 @@ func (m *Model) profileInner() string {
 	out += row("Host", orDash(p.Host)+"  "+dimStyle.Render("(cert identity)"))
 	out += row("Serial", orDash(p.AuthorizedSerial))
 	out += "\n"
+	var b strings.Builder
 	for i, e := range profileFields {
 		line := fmt.Sprintf("%-14s%s", e.label, editValue(p, i))
 		if i == m.settings.profile.cursor {
-			out += selStyle.Render("> "+line) + "\n"
+			b.WriteString(selStyle.Render("> "+line) + "\n")
 		} else {
-			out += "  " + labelStyle.Render(fmt.Sprintf("%-14s", e.label)) + valueStyle.Render(editValue(p, i)) + "\n"
+			b.WriteString("  " + labelStyle.Render(fmt.Sprintf("%-14s", e.label)) + valueStyle.Render(editValue(p, i)) + "\n")
 		}
 	}
+	out += b.String()
 	if m.settings.err != "" {
 		out += "\n" + errStyle.Render(m.settings.err) + "\n"
 	}
@@ -139,7 +141,7 @@ func editValue(p vault.Profile, i int) string {
 	return ""
 }
 
-func (m *Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.store == nil {
 		return m, nil
 	}
@@ -245,7 +247,7 @@ func (m *Model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // saveField validates and stores one editable profile field.
-func (m *Model) saveField(i int, raw string) error {
+func (m *model) saveField(i int, raw string) error {
 	p, ok := m.selectedProfile()
 	if !ok {
 		return fmt.Errorf("no profile")
@@ -287,7 +289,7 @@ func (m *Model) saveField(i int, raw string) error {
 	return m.store.Save()
 }
 
-func (m *Model) toggleProfileBool(i int) {
+func (m *model) toggleProfileBool(i int) {
 	p, ok := m.selectedProfile()
 	if !ok || i != 3 {
 		return

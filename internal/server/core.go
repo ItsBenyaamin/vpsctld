@@ -191,7 +191,8 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 	}
 
 	// 1. bounded handshake window
-	setDeadline(rw, time.Now().Add(time.Duration(c.cfg.HandshakeSec)*time.Second))
+	dl, _ := rw.(deadlineSetter)
+	setDeadline(dl, time.Now().Add(time.Duration(c.cfg.HandshakeSec)*time.Second))
 
 	// 2. transport auth proof
 	if meta.NeedsChallenge {
@@ -231,10 +232,19 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 	fw.touch()
 
 	// handshake done: clear the deadline, arm the idle watchdog
-	setDeadline(rw, time.Time{})
+	setDeadline(dl, time.Time{})
 	fw.armIdle(rw, time.Duration(c.cfg.IdleSec)*time.Second)
 
-	return c.serveAfterHello(ctx, fw, rw, meta, h, nil)
+	return c.serveAfterHello(connCtx{ctx: ctx, fw: fw, rw: rw, h: h}, meta, nil)
+}
+
+// connCtx is the per-connection bundle every post-Hello handler needs.
+type connCtx struct {
+	ctx   context.Context
+	fw    *frameWriter
+	rw    io.ReadWriteCloser
+	entry *opEntry
+	h     protocol.Hello
 }
 
 // serveAfterHello is everything ServeConn does after the Hello frame —
@@ -243,9 +253,10 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 // challenge nonce binds the presentation); http passes the presenting
 // request bytes so a byte-identical replay is rejected even with a fresh ts
 // (spec §5.9 layer 2).
-func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadWriteCloser, meta ConnMeta, h protocol.Hello, msg1 []byte) error {
+func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
+	h := cc.h
 	if deltaSec(time.Now().Unix(), h.Ts) > freshnessWindow {
-		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "stale request"})
+		_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "stale request"})
 		c.authFail(meta.ClientIP) // post-challenge rejects also burn (review #4)
 		return errStale
 	}
@@ -254,13 +265,13 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 	// gate (bootstrap: no cert exists yet) and the session slot (bounded:
 	// one CSR, one response — spec §5.3, §5.10)
 	if h.Session == "enroll" {
-		return c.handleEnroll(ctx, fw, h, meta.ClientIP)
+		return c.handleEnroll(cc.fw, h, meta.ClientIP)
 	}
 
 	// 5. identity gate — allowlist re-read from disk on every connection
 	// (C1 SPKI pin for TLS, M3 handshake-static for noise — spec §5.10)
 	if !c.authorized(meta) {
-		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "device not authorized"})
+		_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "device not authorized"})
 		log.Printf("device not authorized from %s serial=%q", meta.ClientIP, meta.PeerSerial)
 		c.authFail(meta.ClientIP) // revoked-device retries must burn too (review #4)
 		return errNotAuthorized
@@ -270,7 +281,7 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 	switch h.Session {
 	case "shell":
 		if meta.HTTPCaller {
-			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "shell not allowed"})
+			_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "shell not allowed"})
 			return errShellHTTP
 		}
 	case "renew":
@@ -278,12 +289,12 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 		// the identity being refreshed (H5). The noise-only http transport
 		// has no client cert to renew.
 		if meta.HTTPCaller || len(meta.PeerPub) == 0 {
-			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "unknown session"})
+			_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "unknown session"})
 			return errors.New("renew requires a certificate-authenticated connection")
 		}
 	case "run", "put", "get":
 	default:
-		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "unknown session"})
+		_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "unknown session"})
 		return fmt.Errorf("unknown session %q", h.Session)
 	}
 
@@ -291,7 +302,7 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 	// exact busy string, close, no failover (spec §5.10, §7)
 	release, ok := c.acquireSlot()
 	if !ok {
-		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "server busy — another session is active"})
+		_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "server busy — another session is active"})
 		log.Printf("session busy — rejected %s from %s", h.Session, meta.ClientIP)
 		return errBusy
 	}
@@ -302,45 +313,46 @@ func (c *Core) serveAfterHello(ctx context.Context, fw *frameWriter, rw io.ReadW
 	// duplicates wait for completion and replay the recorded frames
 	entry, isNew := c.ops.lookupOrReserve(h.OpID)
 	if len(msg1) > 0 && !entry.setMsg1(sha256.Sum256(msg1)) {
-		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
+		_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
 		log.Printf("authentication failed from %s: msg1 replay rejected (session=%s op=%s)", meta.ClientIP, h.Session, h.OpID)
 		c.authFail(meta.ClientIP)
 		return errAuthFailed
 	}
-	if err := fw.json(protocol.TypeAck, protocol.Ack{OpID: h.OpID}); err != nil {
+	if err := cc.fw.json(protocol.TypeAck, protocol.Ack{OpID: h.OpID}); err != nil {
 		return err
 	}
 	if !isNew {
 		if h.Session == "shell" {
-			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "duplicate session id"})
+			_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "duplicate session id"})
 			return errors.New("duplicate session id")
 		}
 		select {
 		case <-entry.done:
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-cc.ctx.Done():
+			return cc.ctx.Err()
 		}
-		fw.touch()
+		cc.fw.touch()
 		if entry.isUncacheable() {
-			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "connection lost — command was executed"})
+			_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "connection lost — command was executed"})
 			return errors.New("connection lost — command was executed")
 		}
-		return entry.replayTo(rw)
+		return entry.replayTo(cc.rw)
 	}
 	defer entry.finish()
+	cc.entry = entry
 
 	// 9. dispatch — handlers always write exactly one TypeExit
 	switch h.Session {
 	case "shell":
-		return c.shell(ctx, fw, rw, entry, h)
+		return c.shell(cc)
 	case "run":
-		return c.run(ctx, fw, entry, h)
+		return c.run(cc)
 	case "put":
-		return c.handlePut(ctx, fw, rw, entry, h)
+		return c.handlePut(cc)
 	case "get":
-		return c.handleGet(ctx, fw, rw, entry, h)
+		return c.handleGet(cc)
 	case "renew":
-		return c.handleRenew(fw, h, meta)
+		return c.handleRenew(cc, meta)
 	}
 	return errors.New("unreachable")
 }
@@ -374,10 +386,12 @@ func (c *Core) acquireSlot() (func(), bool) {
 	}
 }
 
-// setDeadline is a no-op for streams without deadlines (spec §7 defines the
-// handshake/idle windows in terms of them).
-func setDeadline(rw any, t time.Time) {
-	if d, ok := rw.(interface{ SetDeadline(time.Time) error }); ok {
+type deadlineSetter interface{ SetDeadline(time.Time) error }
+
+// setDeadline is a no-op when the stream has no deadline support (spec §7
+// defines the handshake/idle windows in terms of them).
+func setDeadline(d deadlineSetter, t time.Time) {
+	if d != nil {
 		_ = d.SetDeadline(t)
 	}
 }

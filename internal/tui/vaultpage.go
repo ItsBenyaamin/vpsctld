@@ -30,7 +30,7 @@ type vaultState struct {
 	err   string
 }
 
-func (s *vaultState) view(m *Model) string {
+func (s *vaultState) view(m *model) string {
 	if s.step == vaultOp {
 		return m.dialog(s.opSel.inner())
 	}
@@ -80,7 +80,7 @@ func (s *vaultState) view(m *Model) string {
 }
 
 // beginVault resets the wizard to the operation select.
-func (m *Model) beginVault() {
+func (m *model) beginVault() {
 	m.vaultPage = vaultState{
 		step:  vaultOp,
 		opSel: newSelect("operation", "Export", "Import", "Change password"),
@@ -89,7 +89,7 @@ func (m *Model) beginVault() {
 
 type vaultIODoneMsg struct{ err error }
 
-func (m *Model) updateVault(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) updateVault(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case vaultIODoneMsg:
 		if msg.err != nil {
@@ -134,7 +134,7 @@ func (m *Model) updateVault(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // vaultBack steps the wizard back one; false = at operation select (exit).
-func (m *Model) vaultBack() bool {
+func (m *model) vaultBack() bool {
 	switch m.vaultPage.step {
 	case vaultPath:
 		m.vaultPage.step = vaultOp
@@ -156,7 +156,7 @@ func (m *Model) vaultBack() bool {
 	return false
 }
 
-func (m *Model) vaultEnter() (tea.Model, tea.Cmd) {
+func (m *model) vaultEnter() (tea.Model, tea.Cmd) {
 	val := m.vaultPage.input.Value()
 	switch m.vaultPage.step {
 	case vaultPath:
@@ -193,7 +193,7 @@ func (m *Model) vaultEnter() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) runVaultIO() (tea.Model, tea.Cmd) {
+func (m *model) runVaultIO() (tea.Model, tea.Cmd) {
 	m.vaultPage.err = ""
 	path, pass, op := m.vaultPage.path, m.vaultPage.pass, m.vaultPage.op
 	if m.store == nil {

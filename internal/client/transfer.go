@@ -22,10 +22,6 @@ import (
 // when the remote size is unknown.
 type Progress func(done, total int64)
 
-// transferChunk is the FileChunk data payload (spec §5.6: ≤64 KiB data +
-// 8 B offset prefix inside the per-type cap).
-const transferChunk = 64 << 10
-
 // sanitizeDownloadName validates a server-supplied download filename before
 // it is joined under download_dir (spec §4.14/M6): plain names only — no
 // separators, no absolute paths, no dot-dot traversal.
@@ -88,6 +84,43 @@ func awaitFileAck(r io.Reader) (off int64, done bool, err error) {
 	}
 }
 
+// openFileSession dials, authenticates, and sends the transfer Hello. The
+// returned stop releases the ctx-close watcher; the caller still closes rw.
+func openFileSession(ctx context.Context, p vault.Profile, verifier []byte, hello protocol.Hello) (io.ReadWriteCloser, *protocol.FrameWriter, func(), error) {
+	rw, err := dialFor(ctx, p)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	stop := connCloser(ctx, rw)
+	// Bound the challenge too — a silent server must fail, not hang.
+	if conn, ok := rw.(net.Conn); ok {
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	}
+	fw := protocol.NewFrameWriter(rw)
+	if err := doChallenge(rw, fw, verifier); err != nil {
+		stop()
+		_ = rw.Close()
+		return nil, nil, nil, err
+	}
+	op, err := freshOpID()
+	if err != nil {
+		stop()
+		_ = rw.Close()
+		return nil, nil, nil, err
+	}
+	hello.OpID = op
+	hello.Ts = time.Now().Unix()
+	if conn, ok := rw.(net.Conn); ok {
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	}
+	if err := fw.JSON(protocol.TypeHello, hello); err != nil {
+		stop()
+		_ = rw.Close()
+		return nil, nil, nil, err
+	}
+	return rw, fw, stop, nil
+}
+
 // Put streams localPath onto the remote path (spec §5.7). Resume is
 // stateless: the full local size is offered, the server acks how much of it
 // already exists in its staging file, and streaming starts there. The
@@ -111,34 +144,14 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 		return err
 	}
 
-	rw, err := dialFor(ctx, p)
+	rw, fw, stop, err := openFileSession(ctx, p, verifier, protocol.Hello{
+		Session: "put", Name: remotePath, Size: size, SHA256: wantSHA,
+	})
 	if err != nil {
 		return err
 	}
 	defer rw.Close()
-	stop := connCloser(ctx, rw)
 	defer stop()
-	// Bound the challenge too — a silent server must fail, not hang.
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	}
-	fw := protocol.NewFrameWriter(rw)
-	if err := doChallenge(rw, fw, verifier); err != nil {
-		return err
-	}
-	op, err := freshOpID()
-	if err != nil {
-		return err
-	}
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	}
-	if err := fw.JSON(protocol.TypeHello, protocol.Hello{
-		Session: "put", OpID: op, Ts: time.Now().Unix(),
-		Name: remotePath, Size: size, SHA256: wantSHA,
-	}); err != nil {
-		return err
-	}
 	if err := awaitAck(rw); err != nil {
 		return err
 	}
@@ -166,7 +179,7 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 	if _, err := src.Seek(effective, io.SeekStart); err != nil {
 		return err
 	}
-	buf := make([]byte, transferChunk)
+	buf := make([]byte, protocol.FileChunkSize)
 	off := effective
 	for off < size {
 		if err := ctx.Err(); err != nil {
@@ -215,33 +228,14 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 // an existing directory the server-offered filename is sanitized and joined
 // under it; a partial local file resumes the transfer from its size.
 func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, localPath string, progress Progress) error {
-	rw, err := dialFor(ctx, p)
+	rw, fw, stop, err := openFileSession(ctx, p, verifier, protocol.Hello{
+		Session: "get", Name: remotePath,
+	})
 	if err != nil {
 		return err
 	}
 	defer rw.Close()
-	stop := connCloser(ctx, rw)
 	defer stop()
-	// Bound the challenge too — a silent server must fail, not hang.
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	}
-	fw := protocol.NewFrameWriter(rw)
-	if err := doChallenge(rw, fw, verifier); err != nil {
-		return err
-	}
-	op, err := freshOpID()
-	if err != nil {
-		return err
-	}
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	}
-	if err := fw.JSON(protocol.TypeHello, protocol.Hello{
-		Session: "get", OpID: op, Ts: time.Now().Unix(), Name: remotePath,
-	}); err != nil {
-		return err
-	}
 	if err := awaitAck(rw); err != nil {
 		return err
 	}

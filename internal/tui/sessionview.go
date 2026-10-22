@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,6 +91,43 @@ type sessionViewState struct {
 	disconnectSel   selectState
 }
 
+// Async messages: everything funnels through m.waiting and carries the
+// session epoch so a previous session's stragglers are ignored.
+type connLogMsg struct {
+	epoch int
+	text  string
+}
+
+type connectDoneMsg struct {
+	epoch int
+	err   error
+}
+
+// runOutputMsg carries remote stdout bytes into an entry recorder.
+type runOutputMsg struct {
+	epoch int
+	idx   int
+	data  []byte
+}
+
+type entryDoneMsg struct {
+	epoch int
+	idx   int
+	code  int
+	err   error
+}
+
+// handoverDoneMsg: client.Shell returned after a terminal handover. The
+// transcript arrives as a plain byte slice — buf was local to the shell
+// goroutine, so the tea loop can append it to the recorder race-free.
+type handoverDoneMsg struct {
+	epoch      int
+	idx        int
+	code       int
+	err        error
+	transcript []byte
+}
+
 func (s *sessionViewState) modeLabel() string {
 	if s.mode == svShell {
 		return "shell"
@@ -104,7 +142,7 @@ func (s *sessionViewState) header() string {
 		hintJoin(hint("Esc", "back")) + "\n\n"
 }
 
-func (s *sessionViewState) view(m *Model) string {
+func (s *sessionViewState) view(m *model) string {
 	if s.disconnectModal {
 		return m.dialog(s.disconnectSel.inner())
 	}
@@ -177,44 +215,7 @@ func (s *sessionViewState) view(m *Model) string {
 	return s.header() + splitTail(b.String(), rows-3)
 }
 
-// Async messages: everything funnels through m.waiting and carries the
-// session epoch so a previous session's stragglers are ignored.
-type connLogMsg struct {
-	epoch int
-	text  string
-}
-
-type connectDoneMsg struct {
-	epoch int
-	err   error
-}
-
-// runOutputMsg carries remote stdout bytes into an entry recorder.
-type runOutputMsg struct {
-	epoch int
-	idx   int
-	data  []byte
-}
-
-type entryDoneMsg struct {
-	epoch int
-	idx   int
-	code  int
-	err   error
-}
-
-// handoverDoneMsg: client.Shell returned after a terminal handover. The
-// transcript arrives as a plain byte slice — buf was local to the shell
-// goroutine, so the tea loop can append it to the recorder race-free.
-type handoverDoneMsg struct {
-	epoch      int
-	idx        int
-	code       int
-	err        error
-	transcript []byte
-}
-
-func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case connLogMsg:
 		if msg.epoch != m.view.epoch {
@@ -347,7 +348,7 @@ func (m *Model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 // submitREPL runs the typed command. A disconnected shell probes first
 // (connect logs, then the command); run mode connects implicitly through
 // client.Run.
-func (m *Model) submitREPL() (tea.Model, tea.Cmd) {
+func (m *model) submitREPL() (tea.Model, tea.Cmd) {
 	if m.view.busy || m.view.connState == connConnecting {
 		return m, nil
 	}
@@ -373,7 +374,7 @@ func (m *Model) submitREPL() (tea.Model, tea.Cmd) {
 
 // appendEntry adds a `$ cmd` block with a fresh recorder and marks the
 // REPL busy until entryDoneMsg lands.
-func (m *Model) appendEntry(cmd string) int {
+func (m *model) appendEntry(cmd string) int {
 	m.view.entries = append(m.view.entries, cmdEntry{cmd: cmd, rec: newTranscriptRecorder()})
 	m.view.busy = true
 	return len(m.view.entries) - 1
@@ -382,7 +383,7 @@ func (m *Model) appendEntry(cmd string) int {
 // startConnect probes the connection: client.Run("true") with the real
 // failover notices streamed into connLogs (bash builtin — one dial, no
 // side effects). Success clears the logs and shows "Connected".
-func (m *Model) startConnect() tea.Cmd {
+func (m *model) startConnect() tea.Cmd {
 	p, ok := m.selectedProfile()
 	if !ok {
 		return nil
@@ -407,7 +408,14 @@ func (m *Model) startConnect() tea.Cmd {
 			default: // channel full — drop the notice, never block the dial
 			}
 		}
-		_, err := client.Run(ctx, p, verifier, "true", io.Discard, pin, notice)
+		_, err := client.Run(ctx, client.RunOptions{
+			Profile:  p,
+			Verifier: verifier,
+			Cmd:      "true",
+			Stdout:   io.Discard,
+			Pinned:   pin,
+			Notice:   notice,
+		})
 		ch <- connectDoneMsg{epoch: epoch, err: err}
 		return nil
 	}
@@ -427,7 +435,7 @@ func dialTarget(p vault.Profile, connect string) string {
 // runEntry executes the entry's command through client.Run; stdout lands
 // in the entry recorder via runOutputMsg (never directly — the tea loop
 // owns the recorder).
-func (m *Model) runEntry(idx int) tea.Cmd {
+func (m *model) runEntry(idx int) tea.Cmd {
 	p, ok := m.selectedProfile()
 	if !ok {
 		return nil
@@ -447,7 +455,13 @@ func (m *Model) runEntry(idx int) tea.Cmd {
 			ch <- runOutputMsg{epoch: epoch, idx: idx, data: append([]byte(nil), b...)}
 			return len(b), nil
 		})
-		code, err := client.Run(ctx, p, verifier, cmd, w, pin, nil)
+		code, err := client.Run(ctx, client.RunOptions{
+			Profile:  p,
+			Verifier: verifier,
+			Cmd:      cmd,
+			Stdout:   w,
+			Pinned:   pin,
+		})
 		ch <- entryDoneMsg{epoch: epoch, idx: idx, code: code, err: err}
 		return nil
 	}
@@ -461,7 +475,7 @@ func (m *Model) runEntry(idx int) tea.Cmd {
 // goroutine only touches its local buf — the tea loop owns the recorder.
 // Notice/OnReconnect stay silent: ssh prints nothing either, and notices
 // would land on the user's real terminal mid-session.
-func (m *Model) beginHandover() (tea.Model, tea.Cmd) {
+func (m *model) beginHandover() (tea.Model, tea.Cmd) {
 	if m.prog == nil {
 		m.pageErr = "handover unavailable (no program)"
 		return m, nil
@@ -514,14 +528,15 @@ func (m *Model) beginHandover() (tea.Model, tea.Cmd) {
 
 // updateDial drives the address + protocol select dialogs, then probes
 // the connection (run) or starts the shell handover.
-func (m *Model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.view.dialPhase {
 	case dialAddr:
 		if m.view.addrSel.move(msg) {
 			return m, nil
 		}
 		if msg.Type == tea.KeyEnter {
-			if choice := m.view.addrSel.chosen(); choice == "auto" {
+			choice := m.view.addrSel.chosen()
+			if choice == "auto" {
 				// Randomly pick ip or domain and skip the protocol
 				// dialog — pin stays "" (full auto failover).
 				if rand.Intn(2) == 0 {
@@ -534,9 +549,8 @@ func (m *Model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return m.beginHandover()
 				}
 				return m, tea.Batch(m.startConnect(), m.awaitMsg())
-			} else {
-				m.view.connect = choice
 			}
+			m.view.connect = choice
 			m.view.dialPhase = dialProto
 			m.view.protoSel = newSelect("protocol", protoOptions()...)
 			return m, nil
@@ -561,7 +575,7 @@ func (m *Model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // updateDisconnect: up/down/enter on the disconnect confirm (ctrl+c
 // toggles it off in the global handler; Esc closes it via sessionBack).
-func (m *Model) updateDisconnect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *model) updateDisconnect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.view.disconnectSel.move(msg) {
 		return m, nil
 	}
@@ -577,7 +591,7 @@ func (m *Model) updateDisconnect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // disconnectSession aborts the in-flight probe/run and marks the REPL
 // disconnected; entries stay on screen and the next command reconnects.
 // No-op before dial completes (nothing to abort — spec).
-func (m *Model) disconnectSession() tea.Cmd {
+func (m *model) disconnectSession() tea.Cmd {
 	if m.view.cancel == nil {
 		return nil
 	}
@@ -592,7 +606,7 @@ func (m *Model) disconnectSession() tea.Cmd {
 
 // needsAddrChoice reports whether the profile has both a domain and a
 // distinct IP — the only case the address dialog is useful.
-func (m *Model) needsAddrChoice() bool {
+func (m *model) needsAddrChoice() bool {
 	if m.store == nil {
 		return false
 	}
@@ -606,7 +620,7 @@ func (m *Model) needsAddrChoice() bool {
 // primeDial opens the address (if the profile has both) or protocol
 // dialog for a fresh connection. Continue defers this until the first
 // command; New Shell/Run raise it immediately.
-func (m *Model) primeDial() {
+func (m *model) primeDial() {
 	if m.needsAddrChoice() {
 		m.view.dialPhase = dialAddr
 		m.view.addrSel = newSelect("address", "auto", "ip", "domain")
@@ -629,7 +643,7 @@ func (m *Model) primeDial() {
 
 // beginSessionView opens a new shell or run REPL and primes the dial
 // dialog.
-func (m *Model) beginSessionView(mode svMode) tea.Cmd {
+func (m *model) beginSessionView(mode svMode) tea.Cmd {
 	m.sessEpoch++
 	in := newInput("", false)
 	in.Prompt = "$ "
@@ -643,7 +657,7 @@ func (m *Model) beginSessionView(mode svMode) tea.Cmd {
 
 // endSessionView records the session (if commands ran) and returns to
 // the Home dashboard.
-func (m *Model) endSessionView() {
+func (m *model) endSessionView() {
 	if m.view.cancel != nil {
 		m.view.cancel()
 		m.view.cancel = nil
@@ -654,7 +668,7 @@ func (m *Model) endSessionView() {
 
 // sessionBack steps the session view back one phase; always handled —
 // dialogs step back, the REPL/replay exits the page.
-func (m *Model) sessionBack() bool {
+func (m *model) sessionBack() bool {
 	if m.view.disconnectModal {
 		m.view.disconnectModal = false
 		m.lastEsc = time.Time{} // closing a modal isn't a page step
@@ -684,7 +698,7 @@ func (m *Model) sessionBack() bool {
 
 // recordSession persists the run/shell transcript as a vault SessionRec.
 // Spec §4.14: stdout only — command lines are stdin and never recorded.
-func (m *Model) recordSession() {
+func (m *model) recordSession() {
 	if m.store == nil || len(m.view.entries) == 0 {
 		return
 	}
@@ -715,7 +729,7 @@ func (m *Model) recordSession() {
 		name = kind
 	}
 	rec := vault.SessionRec{
-		ID: fmt.Sprintf("%d", time.Now().UnixNano()), ProfileID: p.ID,
+		ID: strconv.FormatInt(time.Now().UnixNano(), 10), ProfileID: p.ID,
 		Kind: kind, Name: name,
 		CreatedAt: nowUTC(), UpdatedAt: nowUTC(),
 		Transcript: buf.Bytes(),

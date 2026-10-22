@@ -461,7 +461,7 @@ func TestDialTLSAttemptTimeout(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 
 	start := time.Now()
-	_, err = dialTLS(context.Background(), "127.0.0.1", "localhost", port, nil, nil, false)
+	_, err = dialTLS(context.Background(), tlsDialOptions{address: "127.0.0.1", serverName: "localhost", port: port})
 	if err == nil {
 		t.Fatal("silent server must time out")
 	}

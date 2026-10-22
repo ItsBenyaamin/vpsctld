@@ -1,9 +1,7 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -20,7 +18,8 @@ import (
 // disconnect: a lost client signals the process tree down (closing the PTY
 // alone never wakes a blocking read on the non-pollable master fd — that
 // leaked the session slot). Kill-on-idle and the idle arm are unchanged.
-func (c *Core) shell(ctx context.Context, fw *frameWriter, rw io.Reader, entry *opEntry, h protocol.Hello) error {
+func (c *Core) shell(cc connCtx) error {
+	fw, rw, entry, h := cc.fw, cc.rw, cc.entry, cc.h
 	rows, cols := uint16(h.Rows), uint16(h.Cols)
 	if rows == 0 {
 		rows = 24
@@ -41,11 +40,27 @@ func (c *Core) shell(ctx context.Context, fw *frameWriter, rw io.Reader, entry *
 	}
 	defer func() { _ = ptmx.Close() }()
 
-	// PTY → Stdout frames (the only direction that exists on this wire —
-	// stdin is never echoed back into any recording, spec §4.14).
-	pumpDone := make(chan struct{})
+	pumpDone := pumpPTYToFrames(ptmx, fw, entry)
+	clientLost := pumpClientToPTY(ptmx, fw, rw)
+
+	select {
+	case <-pumpDone: // bash exited
+	case <-clientLost:
+		shutdownProcessGroup(cmd, pumpDone)
+	case <-cc.ctx.Done(): // connection torn down
+		shutdownProcessGroup(cmd, pumpDone)
+	}
+	_ = ptmx.Close()
+	return writeExit(fw, entry, exitCodeFromWait(cmd.Wait()))
+}
+
+// pumpPTYToFrames streams PTY output as Stdout frames (the only direction
+// that exists on this wire — stdin is never echoed back into any recording,
+// spec §4.14) and closes the returned channel when bash exits (EIO).
+func pumpPTYToFrames(ptmx *os.File, fw *frameWriter, entry *opEntry) <-chan struct{} {
+	done := make(chan struct{})
 	go func() {
-		defer close(pumpDone)
+		defer close(done)
 		buf := make([]byte, maxStdoutChunk)
 		for {
 			n, rerr := ptmx.Read(buf)
@@ -64,9 +79,13 @@ func (c *Core) shell(ctx context.Context, fw *frameWriter, rw io.Reader, entry *
 			}
 		}
 	}()
+	return done
+}
 
-	// client frames → PTY; a lost client (or a broken PTY write) wakes the
-	// main goroutine to signal the tree down.
+// pumpClientToPTY feeds client frames into the PTY; a lost client (or a
+// broken PTY write) closes the returned channel, waking shell to signal the
+// tree down.
+func pumpClientToPTY(ptmx *os.File, fw *frameWriter, rw io.Reader) <-chan struct{} {
 	clientLost := make(chan struct{})
 	go func() {
 		for {
@@ -94,44 +113,24 @@ func (c *Core) shell(ctx context.Context, fw *frameWriter, rw io.Reader, entry *
 			}
 		}
 	}()
+	return clientLost
+}
 
-	// shutdown signals the whole process group (pty.Start makes bash the
-	// group leader) and waits for the pump: the PTY read only returns EIO
-	// once every slave holder is gone. SIGHUP first (bash resends it to
-	// its jobs); SIGKILL if the pump is still stuck. Only this goroutine
-	// signals — never after cmd.Wait freed the pid for reuse.
-	shutdown := func() {
-		if cmd.Process == nil {
-			return
-		}
-		pid := cmd.Process.Pid
-		_ = syscall.Kill(-pid, syscall.SIGHUP)
-		select {
-		case <-pumpDone:
-		case <-time.After(2 * time.Second):
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			<-pumpDone
-		}
+// shutdownProcessGroup signals the whole process group (pty.Start makes bash
+// the group leader) and waits for the pump: the PTY read only returns EIO
+// once every slave holder is gone. SIGHUP first (bash resends it to its
+// jobs); SIGKILL if the pump is still stuck. Only this goroutine signals —
+// never after cmd.Wait freed the pid for reuse.
+func shutdownProcessGroup(cmd *exec.Cmd, pumpDone <-chan struct{}) {
+	if cmd.Process == nil {
+		return
 	}
+	pid := cmd.Process.Pid
+	_ = syscall.Kill(-pid, syscall.SIGHUP)
 	select {
-	case <-pumpDone: // bash exited
-	case <-clientLost:
-		shutdown()
-	case <-ctx.Done(): // connection torn down
-		shutdown()
+	case <-pumpDone:
+	case <-time.After(2 * time.Second):
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		<-pumpDone
 	}
-	_ = ptmx.Close()
-	code := 0
-	if err := cmd.Wait(); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			code = ee.ExitCode()
-			if code < 0 {
-				code = 137 // killed by signal (SIGHUP on disconnect)
-			}
-		} else {
-			code = 127
-		}
-	}
-	return writeExit(fw, entry, code)
 }

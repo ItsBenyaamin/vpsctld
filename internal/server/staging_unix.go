@@ -3,9 +3,8 @@
 package server
 
 import (
-	"syscall"
-
 	"os"
+	"syscall"
 )
 
 // stagingFlags returns the platform-specific open flags protecting the

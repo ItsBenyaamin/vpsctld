@@ -221,7 +221,7 @@ func TestRetryRunAllProtocolsDead(t *testing.T) {
 		}
 	}
 	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1"}
-	code, err := retryRun(context.Background(), p, []byte("v"), "echo x", io.Discard, "", nil, nil)
+	code, err := retryRun(context.Background(), RunOptions{Profile: p, Verifier: []byte("v"), Cmd: "echo x", Stdout: io.Discard})
 	if !errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "http dead") {
 		t.Fatalf("err = %v, want ErrUnreachable wrapping http dead (last in order)", err)
 	}
@@ -246,7 +246,7 @@ func TestRetryRunCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	p := vault.Profile{Host: "h.example.com"}
-	code, err := retryRun(ctx, p, []byte("v"), "echo x", io.Discard, "", nil, nil)
+	code, err := retryRun(ctx, RunOptions{Profile: p, Verifier: []byte("v"), Cmd: "echo x", Stdout: io.Discard})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}

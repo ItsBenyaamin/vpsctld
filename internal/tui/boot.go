@@ -30,7 +30,7 @@ func (s *bootState) view(w, h int) string {
 	return lipgloss.NewStyle().Width(w).Height(h).Padding(2, 3).Render(out)
 }
 
-func (m *Model) updateBoot(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) updateBoot(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		if msg.Type == tea.KeyEnter {

@@ -11,7 +11,7 @@ import (
 // (spec §6.1: Open must fail with the exact chmod hint).
 func checkPerms(path string, fi os.FileInfo) error {
 	if fi.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("vault permissions too open — run chmod 600 %s", path)
+		return fmt.Errorf("vault permissions too open — run chmod 600 %q", path)
 	}
 	return nil
 }

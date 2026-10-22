@@ -163,7 +163,7 @@ func TestRevoke(t *testing.T) {
 		t.Fatal("not removed")
 	}
 	err := s.Revoke("ghost")
-	if err == nil || err.Error() != "no device named ghost" {
+	if err == nil || err.Error() != `no device named "ghost"` {
 		t.Fatalf("got %v", err)
 	}
 }

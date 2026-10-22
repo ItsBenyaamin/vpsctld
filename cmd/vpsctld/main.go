@@ -121,7 +121,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	switch *proto {
 	case "tcp", "ws", "grpc", "wsn", "http":
 	default:
-		return fmt.Errorf("unsupported protocol: %s", *proto)
+		return fmt.Errorf("unsupported protocol: %q", *proto)
 	}
 	passphrase := ""
 	if !*gen {

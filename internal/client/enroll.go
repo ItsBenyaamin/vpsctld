@@ -45,14 +45,25 @@ var enrollTimeout = 15 * time.Second
 // Hello); when the TLS attempt fails — a terminating proxy on the domain,
 // or in-path mangling of the direct leg — the enrollment retries over
 // cleartext wsn (wsn design §3) before giving up.
-func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []byte, deviceName string, csrPEM, noisePriv []byte) ([]byte, error) {
+type EnrollOptions struct {
+	Enroll     *pki.EnrollFile
+	Connect    string
+	Verifier   []byte
+	DeviceName string
+	CSR        []byte
+	NoisePriv  []byte
+}
+
+func Enroll(ctx context.Context, o EnrollOptions) ([]byte, error) {
 	// Callers pass context.Background() (setup, TUI): without this bound a
 	// blackholed address or a server that accepts TCP and stalls leaves the
 	// client waiting forever after the device-name prompt.
 	ctx, cancel := context.WithTimeout(ctx, enrollTimeout)
 	defer cancel()
 
-	cert, err := enrollVia(ctx, e, connect, verifier, deviceName, csrPEM, noisePriv, false)
+	cert, err := enrollVia(ctx, o, func(ctx context.Context) (io.ReadWriteCloser, error) {
+		return DialEnroll(ctx, o.Enroll, o.Connect)
+	})
 	if err == nil {
 		return cert, nil
 	}
@@ -72,7 +83,9 @@ func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []b
 	}
 	tlsErr := err
 	debugf("tls enroll failed (%v) — retrying over wsn", tlsErr)
-	cert, werr := enrollVia(ctx, e, connect, verifier, deviceName, csrPEM, noisePriv, true)
+	cert, werr := enrollVia(ctx, o, func(ctx context.Context) (io.ReadWriteCloser, error) {
+		return DialWSNEnroll(ctx, o.Enroll, o.NoisePriv)
+	})
 	if werr == nil {
 		return cert, nil
 	}
@@ -80,27 +93,18 @@ func Enroll(ctx context.Context, e *pki.EnrollFile, connect string, verifier []b
 	// enroll file vs. proxy vs. mangling), the wsn error what was tried
 	// next. An identity-only failure still matches ErrServerIdentity
 	// (exit 3) through the chain.
-	return nil, fmt.Errorf("%w (wsn fallback failed: %v)", tlsErr, werr)
+	return nil, fmt.Errorf("%w (wsn fallback failed: %w)", tlsErr, werr)
 }
 
-// enrollVia is one enrollment attempt over TLS (viaWSN=false) or cleartext
-// wsn (viaWSN=true).
-func enrollVia(ctx context.Context, e *pki.EnrollFile, connect string, verifier []byte, deviceName string, csrPEM, noisePriv []byte, viaWSN bool) ([]byte, error) {
-	var (
-		rw  io.ReadWriteCloser
-		err error
-	)
-	if viaWSN {
-		rw, err = DialWSNEnroll(ctx, e, noisePriv)
-	} else {
-		rw, err = DialEnroll(ctx, e, connect)
-	}
+// enrollVia is one enrollment attempt over the transport dial returns.
+func enrollVia(ctx context.Context, o EnrollOptions, dial func(context.Context) (io.ReadWriteCloser, error)) ([]byte, error) {
+	rw, err := dial(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer rw.Close()
 	if c, ok := rw.(net.Conn); ok {
-		debugf("dial ok (wsn=%v) conn=%T remote=%v", viaWSN, rw, c.RemoteAddr())
+		debugf("dial ok conn=%T remote=%v", rw, c.RemoteAddr())
 	}
 	// The dial above honors ctx; the frame exchange below does not, so pin
 	// the same deadline onto the connection itself.
@@ -110,7 +114,7 @@ func enrollVia(ctx context.Context, e *pki.EnrollFile, connect string, verifier 
 		}
 	}
 	w := protocol.NewFrameWriter(rw)
-	if err := doChallenge(rw, w, verifier); err != nil {
+	if err := doChallenge(rw, w, o.Verifier); err != nil {
 		return nil, err
 	}
 	op, err := freshOpID()
@@ -121,14 +125,14 @@ func enrollVia(ctx context.Context, e *pki.EnrollFile, connect string, verifier 
 		Session:    "enroll",
 		OpID:       op,
 		Ts:         time.Now().Unix(),
-		CSR:        csrPEM,
-		NoisePub:   noisePubOf(noisePriv),
-		DeviceName: deviceName,
+		CSR:        o.CSR,
+		NoisePub:   noisePubOf(o.NoisePriv),
+		DeviceName: o.DeviceName,
 	}
 	if err := w.JSON(protocol.TypeHello, hello); err != nil {
 		return nil, err
 	}
-	debugf("hello written (op=%s dev=%q csr=%dB)", op, deviceName, len(csrPEM))
+	debugf("hello written (op=%s dev=%q csr=%dB)", op, o.DeviceName, len(o.CSR))
 	var certPEM []byte
 	for {
 		typ, payload, err := protocol.ReadFrame(rw)

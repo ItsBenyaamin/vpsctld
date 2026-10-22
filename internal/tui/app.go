@@ -34,17 +34,17 @@ type navItem struct {
 }
 
 var navItems = []navItem{
-	{"New Shell", '1'},
-	{"New Run", '2'},
-	{"Files", '3'},
-	{"Sessions", '4'},
-	{"Sync", '5'},
-	{"Settings", '6'},
-	{"Quit", '7'},
+	{label: "New Shell", digit: '1'},
+	{label: "New Run", digit: '2'},
+	{label: "Files", digit: '3'},
+	{label: "Sessions", digit: '4'},
+	{label: "Sync", digit: '5'},
+	{label: "Settings", digit: '6'},
+	{label: "Quit", digit: '7'},
 }
 
-// Model is the root TUI state (one page at a time, plan T20).
-type Model struct {
+// model is the root TUI state (one page at a time, plan T20).
+type model struct {
 	vaultPath string
 	store     *vault.Store
 
@@ -80,10 +80,10 @@ type Model struct {
 	prog *tea.Program
 }
 
-// NewModel returns the initial (locked Boot-page) model for the vault at
+// newModel returns the initial (locked Boot-page) model for the vault at
 // vaultPath. The store is opened by Update on a successful password.
-func NewModel(vaultPath string) *Model {
-	return &Model{
+func newModel(vaultPath string) *model {
+	return &model{
 		vaultPath:      vaultPath,
 		page:           pageBoot,
 		boot:           bootState{input: newInput("vault password", true)},
@@ -97,14 +97,14 @@ func NewModel(vaultPath string) *Model {
 // the user's vault. Deviation from the plan's (store, password) signature —
 // Boot must prompt, so the path alone suffices.
 func RunApp(vaultPath string) error {
-	model := NewModel(vaultPath)
+	model := newModel(vaultPath)
 	p := tea.NewProgram(model, tea.WithAltScreen())
 	model.prog = p
 	_, err := p.Run()
 	return err
 }
 
-func (m *Model) selectedProfile() (vault.Profile, bool) {
+func (m *model) selectedProfile() (vault.Profile, bool) {
 	if m.store == nil {
 		return vault.Profile{}, false
 	}
@@ -131,12 +131,12 @@ func verifierFor(p vault.Profile) []byte {
 
 // openQuitConfirm raises the quit-confirmation modal (sidebar Quit, digit
 // 8, or ctrl+c outside a session).
-func (m *Model) openQuitConfirm() {
+func (m *model) openQuitConfirm() {
 	m.quitConfirm = true
 	m.quitSel = newSelect("quit vpsctl?", "Cancel", "Quit")
 }
 
-func (m *Model) closeStore() {
+func (m *model) closeStore() {
 	if m.store != nil {
 		m.sync.stopServe()
 		m.store.Close()
@@ -148,7 +148,7 @@ func (m *Model) closeStore() {
 // awaitMsg receives the next message from the async funnel. Handlers that
 // get a non-terminal msg re-arm it themselves (ponytail: no self-renewing
 // Cmd — explicit re-arm keeps the flow readable).
-func (m *Model) awaitMsg() tea.Cmd {
+func (m *model) awaitMsg() tea.Cmd {
 	return func() tea.Msg { return <-m.waiting }
 }
 
@@ -157,7 +157,7 @@ type errMsg struct{ err error }
 // pageBack runs the page's one-step-back action (close filter, previous
 // wizard step, stop serving…). Returns false when the page has nothing to
 // step back to — the caller then exits the page.
-func (m *Model) pageBack() bool {
+func (m *model) pageBack() bool {
 	switch m.page {
 	case pageSessions:
 		if m.sessions.filtering {
@@ -179,11 +179,11 @@ func (m *Model) pageBack() bool {
 	return false
 }
 
-func (m *Model) Init() tea.Cmd {
+func (m *model) Init() tea.Cmd {
 	return tea.Batch(m.boot.input.Focus(), m.awaitMsg())
 }
 
-func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -196,113 +196,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyProfileAdded(msg.p)
 		return m, nil
 	case tea.KeyMsg:
-		// Quit-confirmation modal: Enter/y quits, Esc/n cancels, and a
-		// second ctrl+c confirms (the fastest exit path).
 		if m.quitConfirm {
-			switch msg.Type {
-			case tea.KeyCtrlC:
-				m.closeStore()
-				return m, tea.Quit
-			case tea.KeyEsc:
-				m.quitConfirm = false
-				return m, nil
-			case tea.KeyRunes:
-				if len(msg.Runes) == 1 && msg.Runes[0] == 'y' {
-					m.closeStore()
-					return m, tea.Quit
-				}
-				if len(msg.Runes) == 1 && msg.Runes[0] == 'n' {
-					m.quitConfirm = false
-					return m, nil
-				}
-			}
-			if m.quitSel.move(msg) {
-				return m, nil
-			}
-			if msg.Type == tea.KeyEnter {
-				if m.quitSel.chosen() == "Quit" {
-					m.closeStore()
-					return m, tea.Quit
-				}
-				m.quitConfirm = false
-				return m, nil
-			}
-			return m, nil
+			return m.updateQuitModal(msg)
 		}
-		// ctrl+c: inside a session open the disconnect confirm (second
-		// ctrl+c dismisses it), else quit the app (standard terminal key —
-		// the *menu* Quit entry is the one that asks first, as a modal).
-		if msg.Type == tea.KeyCtrlC {
-			if m.page == pageSessionView {
-				if m.view.disconnectModal {
-					m.view.disconnectModal = false
-					return m, nil
-				}
-				m.view.disconnectModal = true
-				m.view.disconnectSel = newSelect("disconnect?", "Cancel", "Disconnect")
-				return m, nil
-			}
-			m.closeStore()
-			return m, tea.Quit
-		}
-		// esc: step back one; two quick escs exit the page.
-		if msg.Type == tea.KeyEsc {
-			if m.page == pageBoot || m.page == pageHome {
-				return m, nil
-			}
-			// Two escs within 400ms → exit the page entirely.
-			now := time.Now()
-			if !m.lastEsc.IsZero() && now.Sub(m.lastEsc) < 400*time.Millisecond {
-				m.lastEsc = time.Time{}
-				m.leavePage()
-				return m, nil
-			}
-			m.lastEsc = now
-			// First esc: page-specific back-step if available.
-			if m.pageBack() {
-				return m, nil
-			}
-			m.goHome()
-			return m, nil
-		}
-		// tab: toggle focus sidebar ↔ content — never on Boot or the
-		// session REPL (it would abandon the session to the sidebar).
-		if msg.Type == tea.KeyTab && m.page != pageBoot && m.page != pageSessionView {
-			m.contentFocused = !m.contentFocused
-			return m, nil
-		}
-		// Sidebar keys when focused (not Boot, not sessionview — the dial
-		// dialog and live shell keep content focus).
-		if !m.contentFocused && m.page != pageBoot && m.page != pageSessionView {
-			switch msg.Type {
-			case tea.KeyUp:
-				if m.sidebarCursor > 0 {
-					m.sidebarCursor--
-				}
-				return m, nil
-			case tea.KeyDown:
-				if m.sidebarCursor < len(navItems)-1 {
-					m.sidebarCursor++
-				}
-				return m, nil
-			case tea.KeyEnter:
-				return m.activateNav(m.sidebarCursor)
-			case tea.KeyLeft:
-				m.cycleProfile(-1)
-				return m, nil
-			case tea.KeyRight:
-				m.cycleProfile(1)
-				return m, nil
-			}
-			// Digit shortcuts 1–8 (sidebar-only; content inputs keep digits).
-			if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 {
-				for i, item := range navItems {
-					if item.digit != 0 && msg.Runes[0] == item.digit {
-						m.sidebarCursor = i
-						return m.activateNav(i)
-					}
-				}
-			}
+		if mm, cmd, handled := m.updateGlobalKey(msg); handled {
+			return mm, cmd
 		}
 	}
 	// Page routing.
@@ -329,7 +227,125 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) View() string {
+// updateQuitModal handles keys while the quit confirmation is open:
+// Enter/y quits, Esc/n cancels, and a second ctrl+c confirms.
+func (m *model) updateQuitModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyCtrlC:
+		m.closeStore()
+		return m, tea.Quit
+	case tea.KeyEsc:
+		m.quitConfirm = false
+		return m, nil
+	case tea.KeyRunes:
+		if len(msg.Runes) == 1 {
+			switch msg.Runes[0] {
+			case 'y':
+				m.closeStore()
+				return m, tea.Quit
+			case 'n':
+				m.quitConfirm = false
+				return m, nil
+			}
+		}
+	}
+	if m.quitSel.move(msg) {
+		return m, nil
+	}
+	if msg.Type == tea.KeyEnter {
+		if m.quitSel.chosen() == "Quit" {
+			m.closeStore()
+			return m, tea.Quit
+		}
+		m.quitConfirm = false
+		return m, nil
+	}
+	return m, nil
+}
+
+// updateGlobalKey handles keys that apply on every page: ctrl+c, esc, tab
+// focus, and the sidebar nav keys. Reports whether the key was consumed.
+func (m *model) updateGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+	canNav := m.page != pageBoot && m.page != pageSessionView
+	// ctrl+c: inside a session open the disconnect confirm (second
+	// ctrl+c dismisses it), else quit the app (standard terminal key —
+	// the *menu* Quit entry is the one that asks first, as a modal).
+	if msg.Type == tea.KeyCtrlC {
+		if m.page == pageSessionView {
+			if m.view.disconnectModal {
+				m.view.disconnectModal = false
+				return m, nil, true
+			}
+			m.view.disconnectModal = true
+			m.view.disconnectSel = newSelect("disconnect?", "Cancel", "Disconnect")
+			return m, nil, true
+		}
+		m.closeStore()
+		return m, tea.Quit, true
+	}
+	// esc: step back one; two quick escs exit the page.
+	if msg.Type == tea.KeyEsc {
+		if m.page == pageBoot || m.page == pageHome {
+			return m, nil, true
+		}
+		// Two escs within 400ms → exit the page entirely.
+		now := time.Now()
+		if !m.lastEsc.IsZero() && now.Sub(m.lastEsc) < 400*time.Millisecond {
+			m.lastEsc = time.Time{}
+			m.leavePage()
+			return m, nil, true
+		}
+		m.lastEsc = now
+		// First esc: page-specific back-step if available.
+		if m.pageBack() {
+			return m, nil, true
+		}
+		m.goHome()
+		return m, nil, true
+	}
+	// tab: toggle focus sidebar ↔ content — never on Boot or the
+	// session REPL (it would abandon the session to the sidebar).
+	if msg.Type == tea.KeyTab && canNav {
+		m.contentFocused = !m.contentFocused
+		return m, nil, true
+	}
+	// Sidebar keys when focused (not Boot, not sessionview — the dial
+	// dialog and live shell keep content focus).
+	if !m.contentFocused && canNav {
+		switch msg.Type {
+		case tea.KeyUp:
+			if m.sidebarCursor > 0 {
+				m.sidebarCursor--
+			}
+			return m, nil, true
+		case tea.KeyDown:
+			if m.sidebarCursor < len(navItems)-1 {
+				m.sidebarCursor++
+			}
+			return m, nil, true
+		case tea.KeyEnter:
+			mm, cmd := m.activateNav(m.sidebarCursor)
+			return mm, cmd, true
+		case tea.KeyLeft:
+			m.cycleProfile(-1)
+			return m, nil, true
+		case tea.KeyRight:
+			m.cycleProfile(1)
+			return m, nil, true
+		}
+		// Digit shortcuts 1–8 (sidebar-only; content inputs keep digits).
+		if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 {
+			if i := navIndexByDigit(msg.Runes[0]); i >= 0 {
+				m.sidebarCursor = i
+				mm, cmd := m.activateNav(i)
+				return mm, cmd, true
+			}
+		}
+	}
+	return m, nil, false
+}
+
+func (m *model) View() string {
 	// closeStore nils the store; bubbletea may still call View once more on
 	// the way out — don't panic.
 	if m.store == nil && m.page != pageBoot {
@@ -370,7 +386,7 @@ func (m *Model) View() string {
 }
 
 // layout joins the sidebar and content pane and appends the status bar.
-func (m *Model) layout(content string) string {
+func (m *model) layout(content string) string {
 	h := m.height - 1 // one row for the status bar
 	if h < 1 {
 		h = 1
@@ -406,7 +422,7 @@ func splitTail(text string, maxLines int) string {
 // goHome returns to the Home dashboard with the sidebar focused. The
 // sidebar cursor is intentionally NOT reset — esc keeps the item you
 // entered from selected.
-func (m *Model) goHome() {
+func (m *model) goHome() {
 	m.page = pageHome
 	m.contentFocused = false
 	m.pageErr = ""
@@ -415,7 +431,7 @@ func (m *Model) goHome() {
 
 // leavePage is the "exit this page" path. A page opened from Settings
 // (Vault) returns to Settings instead of jumping all the way home.
-func (m *Model) leavePage() {
+func (m *model) leavePage() {
 	if m.page == pageVault && m.settingsReturn {
 		m.settingsReturn = false
 		m.beginSettings()
@@ -426,9 +442,19 @@ func (m *Model) leavePage() {
 	m.goHome()
 }
 
+// navIndexByDigit returns the navItems index for a digit shortcut, or -1.
+func navIndexByDigit(r rune) int {
+	for i, item := range navItems {
+		if item.digit != 0 && r == item.digit {
+			return i
+		}
+	}
+	return -1
+}
+
 // activateNav runs the action for navItems[idx]. Called from the sidebar
 // (Enter or digit shortcut).
-func (m *Model) activateNav(idx int) (tea.Model, tea.Cmd) {
+func (m *model) activateNav(idx int) (tea.Model, tea.Cmd) {
 	m.pageErr = ""
 	switch navItems[idx].label {
 	case "New Shell":
@@ -467,8 +493,9 @@ func (m *Model) activateNav(idx int) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) sidebar() string {
-	out := titleStyle.Render("vpsctl") + "\n\n"
+func (m *model) sidebar() string {
+	var b strings.Builder
+	b.WriteString(titleStyle.Render("vpsctl") + "\n\n")
 	for i, item := range navItems {
 		label := "  " + item.label
 		if item.digit != 0 {
@@ -476,24 +503,24 @@ func (m *Model) sidebar() string {
 		}
 		switch {
 		case i == m.sidebarCursor && item.label == "Quit":
-			out += quitSelStyle.Render(">"+label[1:]) + "\n"
+			b.WriteString(quitSelStyle.Render(">"+label[1:]) + "\n")
 		case i == m.sidebarCursor:
-			out += selStyle.Render(">"+label[1:]) + "\n"
+			b.WriteString(selStyle.Render(">"+label[1:]) + "\n")
 		case item.label == "Quit":
-			out += quitStyle.Render(label) + "\n"
+			b.WriteString(quitStyle.Render(label) + "\n")
 		default:
-			out += label + "\n"
+			b.WriteString(label + "\n")
 		}
 	}
-	out += "\n" + hintJoin(hint("Tab", "focus"), hint("Esc", "home"))
+	b.WriteString("\n" + hintJoin(hint("Tab", "focus"), hint("Esc", "home")))
 	h := m.height - 1
 	if h < 4 {
 		h = 4
 	}
-	return sidebarStyle.Copy().Height(h).Render(out)
+	return sidebarStyle.Copy().Height(h).Render(b.String())
 }
 
-func (m *Model) statusBar() string {
+func (m *model) statusBar() string {
 	if m.store == nil {
 		return m.statusBarWidth("vault locked")
 	}
@@ -514,7 +541,7 @@ func (m *Model) statusBar() string {
 
 // statusBarWidth renders the status line across the full terminal width
 // (white background, black text).
-func (m *Model) statusBarWidth(s ...string) string {
+func (m *model) statusBarWidth(s ...string) string {
 	text := ""
 	if len(s) > 0 {
 		text = s[0]
@@ -534,7 +561,7 @@ func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 // paneSize returns the content pane's inner dimensions: sidebar (40+1),
 // content padding (2+2) and the status bar (1) subtracted. Used to fit
 // REPL output and to center dialogs.
-func (m *Model) paneSize() (cols, rows int) {
+func (m *model) paneSize() (cols, rows int) {
 	cols = m.width - 41 - 4
 	rows = m.height - 3
 	if cols < 20 {
@@ -548,7 +575,7 @@ func (m *Model) paneSize() (cols, rows int) {
 
 // dialog centers content in a bordered box in the middle of the content
 // pane (select dialogs, disconnect confirm).
-func (m *Model) dialog(content string) string {
+func (m *model) dialog(content string) string {
 	cols, rows := m.paneSize()
 	return lipgloss.Place(cols, rows, lipgloss.Center, lipgloss.Center, modalStyle.Render(content))
 }

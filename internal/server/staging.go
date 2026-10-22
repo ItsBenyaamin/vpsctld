@@ -2,7 +2,6 @@ package server
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"runtime"
@@ -29,17 +28,17 @@ func openStagingFile(part string) (*os.File, int64, error) {
 	}
 	if !errors.Is(err, fs.ErrExist) {
 		// Includes ELOOP (O_NOFOLLOW on a symlink) — never followed.
-		return nil, 0, fmt.Errorf("%s", msgStagingFailed)
+		return nil, 0, errors.New(msgStagingFailed)
 	}
 	// Exists: open WITHOUT O_EXCL (still O_NOFOLLOW), then authorize the fd.
 	f, err = os.OpenFile(part, os.O_RDWR|stagingFlags(), 0o600)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%s", msgStagingRefused)
+		return nil, 0, errors.New(msgStagingRefused)
 	}
 	fi, err := f.Stat()
 	if err != nil || !fileOwnedByUs(fi) {
 		_ = f.Close()
-		return nil, 0, fmt.Errorf("%s", msgStagingRefused)
+		return nil, 0, errors.New(msgStagingRefused)
 	}
 	return f, fi.Size(), nil
 }

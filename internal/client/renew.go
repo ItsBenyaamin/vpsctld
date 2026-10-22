@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"errors"
-	"io"
 	"net"
 	"time"
 
@@ -65,6 +64,6 @@ func RenewCert(ctx context.Context, p vault.Profile, verifier []byte) ([]byte, e
 // Run executes cmd with auto-failover and pre-Ack retries (spec §6.3).
 // pinned pins a single protocol ("" = failover on); notice receives
 // human-readable failover notices (render with NoticeMessage).
-func Run(ctx context.Context, p vault.Profile, verifier []byte, cmd string, stdout io.Writer, pinned string, notice func(proto string, cause error, next string)) (int, error) {
-	return retryRun(ctx, p, verifier, cmd, stdout, pinned, notice, nil)
+func Run(ctx context.Context, o RunOptions) (int, error) {
+	return retryRun(ctx, o)
 }

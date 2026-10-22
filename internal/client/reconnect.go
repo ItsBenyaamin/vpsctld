@@ -38,7 +38,7 @@ func newInterrupted(cause error) *RunInterruptedError {
 
 const (
 	// maxRunAttempts bounds retryRun: one full failover walk per attempt,
-	// Backoff between attempts (spec §6.3 ladder 1s→30s).
+	// backoff between attempts (spec §6.3 ladder 1s→30s).
 	maxRunAttempts = 7
 	// maxShellAttempts caps shellLoop reconnects (spec §6.3: max 10).
 	maxShellAttempts = 10
@@ -133,14 +133,23 @@ var protoFns = map[string]runFn{
 	},
 }
 
-// retryRun executes cmd with one op_id shared across every attempt and
+// RunOptions is one command attempt: the target profile and verifier,
+// the remote command, its stdout sink, and the failover controls.
+type RunOptions struct {
+	Profile  vault.Profile
+	Verifier []byte
+	Cmd      string
+	Stdout   io.Writer
+	Pinned   string
+	Notice   func(proto string, cause error, next string)
+	attempt  func(n int)
+}
+
+// retryRun executes o.Cmd with one op_id shared across every attempt and
 // protocol (server dedup makes cross-protocol retries safe, spec §5.9),
 // retrying only while no TypeAck was received. After an Ack any failure
 // ends the run with exit class 5 (spec §6.3, never re-executed).
-func retryRun(ctx context.Context, p vault.Profile, verifier []byte, cmd string,
-	stdout io.Writer, pinned string,
-	onNotice func(proto string, cause error, next string),
-	onAttempt func(n int)) (int, error) {
+func retryRun(ctx context.Context, o RunOptions) (int, error) {
 	op, err := freshOpID()
 	if err != nil {
 		return 1, err
@@ -152,7 +161,7 @@ func retryRun(ctx context.Context, p vault.Profile, verifier []byte, cmd string,
 		if !ok {
 			return errUnsupported(proto)
 		}
-		c, acked, err := rf(ctx, p, verifier, op, cmd, stdout)
+		c, acked, err := rf(ctx, p, o.Verifier, op, o.Cmd, o.Stdout)
 		if acked {
 			anyAcked = true
 		}
@@ -162,15 +171,15 @@ func retryRun(ctx context.Context, p vault.Profile, verifier []byte, cmd string,
 		return err
 	}
 	var last error
-	pairs := dialPairs(p, pinned, "", nil)
+	pairs := dialPairs(o.Profile, o.Pinned, "", nil)
 	for attempt := 0; attempt < maxRunAttempts; attempt++ {
-		if attempt > 0 && !sleepFn(ctx, Backoff(attempt-1)) {
+		if attempt > 0 && !sleepFn(ctx, backoff(attempt-1)) {
 			return ExitCode(ctx.Err()), ctx.Err()
 		}
-		if onAttempt != nil {
-			onAttempt(attempt + 1)
+		if o.attempt != nil {
+			o.attempt(attempt + 1)
 		}
-		_, err := withFailover(ctx, p, pairs, onNotice, fn)
+		_, err := withFailover(ctx, o.Profile, pairs, o.Notice, fn)
 		if err == nil {
 			return code, nil
 		}
@@ -191,25 +200,12 @@ func retryRun(ctx context.Context, p vault.Profile, verifier []byte, cmd string,
 		// A pin disables the ladder: a dead address cannot recover by
 		// re-walking the same transport for 60 s (spec §6.2/§6.3).
 		var opErr *net.OpError
-		if pinned != "" && errors.As(err, &opErr) {
-			return 2, fmt.Errorf("%w: %v", ErrUnreachable, err)
+		if o.Pinned != "" && errors.As(err, &opErr) {
+			return 2, fmt.Errorf("%w: %w", ErrUnreachable, err)
 		}
 		last = err
 	}
 	return ExitCode(last), last
-}
-
-// ShellHooks are shellLoop's extension points: pinned transport, the
-// keystroke clock that gates reconnects, the TUI's reconnect notice, an
-// optional renderer for retry notices (spec §6.3), and an optional tee
-// that receives the same filtered stream written to stdout (the TUI's
-// transcript recorder).
-type ShellHooks struct {
-	Pinned      string
-	LastInput   func() time.Time
-	OnReconnect func(attempt int)
-	Notice      func(msg string)
-	Tee         io.Writer
 }
 
 // isFatal stops shellLoop without retrying: identity failures and the
@@ -222,7 +218,7 @@ func isFatal(err error) bool {
 func notHTTP(proto string) bool { return proto != "http" }
 
 // shellLoop runs the interactive shell with failover per connection and
-// reconnect across connections: Backoff between attempts, at most
+// reconnect across connections: backoff between attempts, at most
 // maxShellAttempts, and only while a local keystroke landed within
 // idleWindow (spec §6.3). Identity/busy stop immediately; Ctrl+C or a
 // cancelled context aborts the reconnect loop.
@@ -284,7 +280,7 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 		if time.Since(lastInput()) > idleWindow {
 			return 2, err // walk-away: stop authenticating (spec §6.3)
 		}
-		delay := Backoff(attempt)
+		delay := backoff(attempt)
 		if hooks.Notice != nil {
 			hooks.Notice(fmt.Sprintf("cannot reach %s:%d (%v); retrying in %s",
 				p.DialHost(), dialPort(p, p.DialHost()), err, delay))

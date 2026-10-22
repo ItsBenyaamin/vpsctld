@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -65,17 +66,22 @@ func FingerprintHex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Init creates the data dir, CA, server cert, Noise key, verifier, config and
-// the PUBLIC enrollment file. No client key or cert ever exists server-side.
-func Init(o InitOptions) error {
-	out := o.Out
-	if out == nil {
-		out = os.Stdout
-	}
+// initMaterial is the key material minted before it is persisted.
+type initMaterial struct {
+	caCert     *x509.Certificate
+	caKey      ed25519.PrivateKey
+	serverDER  []byte
+	serverPriv ed25519.PrivateKey
+	noisePriv  *ecdh.PrivateKey
+	salt       []byte
+}
+
+// validateInitOptions applies defaults and validates the init options.
+func validateInitOptions(o *InitOptions) error {
 	if o.DataDir == "" || o.Host == "" {
 		return errors.New("init requires --data-dir and --host")
 	}
-	if err := ValidateHost(o.Host); err != nil {
+	if err := validateHost(o.Host); err != nil {
 		return fmt.Errorf("--host: %w", err)
 	}
 	if o.IP != "" && net.ParseIP(o.IP) == nil {
@@ -101,90 +107,110 @@ func Init(o InitOptions) error {
 	if o.Port == 0 {
 		o.Port = 443
 	}
-
 	if _, err := os.Stat(filepath.Join(o.DataDir, "config.json")); err == nil && !o.Force {
 		return errors.New("already initialized — use --force to overwrite")
 	}
+	return nil
+}
 
+// resolvePassphrase generates (when requested) and enforces the passphrase policy.
+func resolvePassphrase(o InitOptions, out io.Writer) (string, error) {
 	passphrase := o.Passphrase
 	if passphrase == "" && o.GenPassphrase {
 		g, err := GenPassphrase()
 		if err != nil {
-			return err
+			return "", err
 		}
 		passphrase = g
 		fmt.Fprintf(out, "generated passphrase (store it now, it is never shown again):\n  %s\n\n", groupPassphrase(g))
 	}
 	if err := VerifyPassphrasePolicy(passphrase); err != nil {
-		return err
+		return "", err
 	}
+	return passphrase, nil
+}
 
-	// Create the data dir 0700; refuse a non-root-owned dir when running as root.
-	if err := os.MkdirAll(o.DataDir, 0o700); err != nil {
+// prepareDataDir creates the data dir 0700 and refuses a non-root-owned dir
+// when running as root; the keys dir is created alongside it.
+func prepareDataDir(dataDir string) error {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
-	if err := os.Chmod(o.DataDir, 0o700); err != nil {
+	if err := os.Chmod(dataDir, 0o700); err != nil {
 		return err
 	}
-	if err := checkOwner(o.DataDir); err != nil {
+	if err := checkOwner(dataDir); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(o.DataDir, "keys"), 0o700); err != nil {
+	keysDir := filepath.Join(dataDir, "keys")
+	if err := os.MkdirAll(keysDir, 0o700); err != nil {
 		return err
 	}
-	if err := os.Chmod(filepath.Join(o.DataDir, "keys"), 0o700); err != nil {
-		return err
-	}
+	return os.Chmod(keysDir, 0o700)
+}
 
+// generateMaterial mints the CA, server cert/key, Noise key and salt.
+func generateMaterial(o InitOptions) (*initMaterial, error) {
 	caCert, _, caKey, err := newCA()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	serverPub, serverPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	serverDER, err := newServerCert(o.Host, o.IP, caCert, caKey, serverPub)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	noisePriv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	salt := make([]byte, 32)
 	if _, err := rand.Read(salt); err != nil {
-		return err
+		return nil, err
 	}
+	return &initMaterial{
+		caCert:     caCert,
+		caKey:      caKey,
+		serverDER:  serverDER,
+		serverPriv: serverPriv,
+		noisePriv:  noisePriv,
+		salt:       salt,
+	}, nil
+}
 
+// persistInit writes keys, config, verifier and the enrollment file, returning
+// the enrollment path.
+func persistInit(o InitOptions, passphrase string, m *initMaterial) (string, error) {
 	enrollOut := o.EnrollOut
 	if enrollOut == "" {
 		enrollOut = filepath.Join(o.DataDir, "client.enroll")
 	}
-
-	err = config.WithLock(o.DataDir, func() error {
+	err := config.WithLock(o.DataDir, func() error {
 		k := func(name string) string { return filepath.Join(o.DataDir, "keys", name) }
-		if err := writeFile0600(k("ca.crt"), pemEncode(caCert)); err != nil {
+		if err := writeFile0600(k("ca.crt"), pemEncode(m.caCert)); err != nil {
 			return err
 		}
-		caDER, err := x509PKCS8(caKey)
+		caDER, err := x509PKCS8(m.caKey)
 		if err != nil {
 			return err
 		}
 		if err := writeFile0600(k("ca.key"), pemEncodeKey(caDER)); err != nil {
 			return err
 		}
-		if err := writeFile0600(k("server.crt"), pemEncodeDER(serverDER)); err != nil {
+		if err := writeFile0600(k("server.crt"), pemEncodeDER(m.serverDER)); err != nil {
 			return err
 		}
-		srvDER, err := x509PKCS8(serverPriv)
+		srvDER, err := x509PKCS8(m.serverPriv)
 		if err != nil {
 			return err
 		}
 		if err := writeFile0600(k("server.key"), pemEncodeKey(srvDER)); err != nil {
 			return err
 		}
-		if err := writeFile0600(k("noise.key"), noisePriv.Bytes()); err != nil {
+		if err := writeFile0600(k("noise.key"), m.noisePriv.Bytes()); err != nil {
 			return err
 		}
 
@@ -196,7 +222,8 @@ func Init(o InitOptions) error {
 			DefaultProtocol: o.DefaultProtocol,
 			WSPath:          o.WSPath,
 			Port:            o.Port,
-			Salt:            salt,
+			Salt:            m.salt,
+			Authorized:      []config.Device{},
 		}
 		if err := s.Save(o.DataDir); err != nil {
 			return err
@@ -212,27 +239,57 @@ func Init(o InitOptions) error {
 			WSPath:         o.WSPath,
 			Port:           o.Port,
 			Protocol:       o.DefaultProtocol,
-			ServerNoisePub: noisePriv.PublicKey().Bytes(),
-			ServerVerifyCA: pemEncode(caCert),
-			Salt:           salt,
+			ServerNoisePub: m.noisePriv.PublicKey().Bytes(),
+			ServerVerifyCA: pemEncode(m.caCert),
+			Salt:           m.salt,
 		})
 	})
+	if err != nil {
+		return "", err
+	}
+	return enrollOut, nil
+}
+
+// Init creates the data dir, CA, server cert, Noise key, verifier, config and
+// the PUBLIC enrollment file. No client key or cert ever exists server-side.
+func Init(o InitOptions) error {
+	out := o.Out
+	if out == nil {
+		out = os.Stdout
+	}
+	if err := validateInitOptions(&o); err != nil {
+		return err
+	}
+	passphrase, err := resolvePassphrase(o, out)
+	if err != nil {
+		return err
+	}
+	if err := prepareDataDir(o.DataDir); err != nil {
+		return err
+	}
+	m, err := generateMaterial(o)
+	if err != nil {
+		return err
+	}
+	enrollOut, err := persistInit(o, passphrase, m)
 	if err != nil {
 		return err
 	}
 
 	// Wipe generated material that the user did not ask to keep.
-	for i := range caKey {
-		caKey[i] = 0
+	for i := range m.caKey {
+		m.caKey[i] = 0
 	}
 
-	caPEM := pemEncode(caCert)
+	caPEM := pemEncode(m.caCert)
 	fmt.Fprintf(out, "initialized %s\n\n", o.DataDir)
 	fmt.Fprintf(out, "enrollment file: %s\n", enrollOut)
-	fmt.Fprintf(out, "the enrollment file is PUBLIC — it contains no secrets; access requires your passphrase and an enrolled device\n\n")
+	fmt.Fprintf(out, "the enrollment file is PUBLIC — it contains no secrets; "+
+		"access requires your passphrase and an enrolled device\n\n")
 	fmt.Fprintf(out, "CA fingerprint:     %s\n", FingerprintHex(caPEM))
-	fmt.Fprintf(out, "Noise fingerprint:  %s\n", FingerprintHex(noisePriv.PublicKey().Bytes()))
-	fmt.Fprintf(out, "verify these on the client during `vpsctl setup` (H3): the file needs no confidentiality but must be authentic\n")
+	fmt.Fprintf(out, "Noise fingerprint:  %s\n", FingerprintHex(m.noisePriv.PublicKey().Bytes()))
+	fmt.Fprintf(out, "verify these on the client during `vpsctl setup` (H3): "+
+		"the file needs no confidentiality but must be authentic\n")
 	return nil
 }
 

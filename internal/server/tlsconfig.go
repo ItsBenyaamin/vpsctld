@@ -41,9 +41,11 @@ func tlsServerConfig(dataDir string, requireClientCert bool) (*tls.Config, error
 		clientAuth = tls.RequireAndVerifyClientCert
 	}
 	return &tls.Config{
-		Certificates:           []tls.Certificate{cert},
-		ClientCAs:              pool,
-		NextProtos:             []string{"h2"}, // grpc-go enforces ALPN since 1.67 (h2); other clients offer none → no negotiation
+		Certificates: []tls.Certificate{cert},
+		ClientCAs:    pool,
+		// grpc-go enforces ALPN since 1.67 (h2); other clients offer none →
+		// no negotiation.
+		NextProtos:             []string{"h2"},
 		ClientAuth:             clientAuth,
 		MinVersion:             tls.VersionTLS13,
 		SessionTicketsDisabled: true,

@@ -87,8 +87,10 @@ func TestRetryRunPreAckRetriesSameOpID(t *testing.T) {
 	var attempts []int
 	var out bytes.Buffer
 	p := vault.Profile{Host: "h.example.com"}
-	code, err := retryRun(context.Background(), p, []byte("v"), "echo ok", &out, "tcp", nil,
-		func(n int) { attempts = append(attempts, n) })
+	code, err := retryRun(context.Background(), RunOptions{
+		Profile: p, Verifier: []byte("v"), Cmd: "echo ok", Stdout: &out, Pinned: "tcp",
+		attempt: func(n int) { attempts = append(attempts, n) },
+	})
 	if err != nil || code != 0 {
 		t.Fatalf("retryRun: code=%d err=%v", code, err)
 	}
@@ -137,8 +139,10 @@ func TestRetryRunPostAckNeverRetries(t *testing.T) {
 
 	var attempts []int
 	p := vault.Profile{Host: "h.example.com"}
-	code, err := retryRun(context.Background(), p, []byte("v"), "echo ok", io.Discard, "tcp", nil,
-		func(n int) { attempts = append(attempts, n) })
+	code, err := retryRun(context.Background(), RunOptions{
+		Profile: p, Verifier: []byte("v"), Cmd: "echo ok", Stdout: io.Discard, Pinned: "tcp",
+		attempt: func(n int) { attempts = append(attempts, n) },
+	})
 	var ri *RunInterruptedError
 	if !errors.As(err, &ri) {
 		t.Fatalf("err = %v, want RunInterruptedError", err)
@@ -263,7 +267,7 @@ func TestShellLoopIdleDetaches(t *testing.T) {
 	}
 }
 
-// (l) Backoff ladder — covered by the existing backoff_test (attempts 0..6
+// (l) backoff ladder — covered by the existing backoff_test (attempts 0..6
 // → 1s,2s,4s,8s,16s,30s,30s); this pins the retryRun/shellLoop clock hook
 // is wired to it (no real sleeping in tests).
 func TestSleepHookWired(t *testing.T) {
@@ -271,8 +275,8 @@ func TestSleepHookWired(t *testing.T) {
 	t.Cleanup(func() { sleepFn = oldSleep })
 	var got []time.Duration
 	sleepFn = func(_ context.Context, d time.Duration) bool { got = append(got, d); return true }
-	sleepFn(context.Background(), Backoff(0))
-	sleepFn(context.Background(), Backoff(5))
+	sleepFn(context.Background(), backoff(0))
+	sleepFn(context.Background(), backoff(5))
 	if len(got) != 2 || got[0] != time.Second || got[1] != 30*time.Second {
 		t.Fatalf("slept %v, want [1s 30s]", got)
 	}

@@ -33,7 +33,7 @@ type filesState struct {
 	progTotal int64
 }
 
-func (s *filesState) view(m *Model) string {
+func (s *filesState) view(m *model) string {
 	switch s.step {
 	case filesDir:
 		return m.dialog(s.dirSel.inner())
@@ -71,7 +71,7 @@ func (s *filesState) view(m *Model) string {
 }
 
 // beginFiles resets the wizard to the direction select.
-func (m *Model) beginFiles() {
+func (m *model) beginFiles() {
 	m.files = filesState{
 		step:   filesDir,
 		dirSel: newSelect("direction", "Upload", "Download"),
@@ -81,7 +81,7 @@ func (m *Model) beginFiles() {
 type transferProgressMsg struct{ done, total int64 }
 type transferDoneMsg struct{ err error }
 
-func (m *Model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case transferProgressMsg:
 		m.files.progDone = msg.done
@@ -146,7 +146,7 @@ func (m *Model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // filesBack steps the wizard back one; false = at direction select (exit).
-func (m *Model) filesBack() bool {
+func (m *model) filesBack() bool {
 	switch m.files.step {
 	case filesLocal:
 		m.files.step = filesDir
@@ -164,7 +164,7 @@ func (m *Model) filesBack() bool {
 }
 
 // startTransfer launches Put (upload) or Get (download) in a goroutine.
-func (m *Model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
+func (m *model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
 	p, ok := m.selectedProfile()
 	if !ok {
 		m.pageErr = "no profile"
@@ -176,7 +176,7 @@ func (m *Model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
 	ch := m.waiting
 	progress := client.Progress(func(done, total int64) {
 		select {
-		case ch <- transferProgressMsg{done, total}:
+		case ch <- transferProgressMsg{done: done, total: total}:
 		default:
 		}
 	})

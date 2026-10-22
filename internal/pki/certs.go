@@ -80,7 +80,7 @@ func loadCert(path string) (*x509.Certificate, error) {
 	}
 	block, _ := pem.Decode(b)
 	if block == nil {
-		return nil, fmt.Errorf("no PEM in %s", path)
+		return nil, fmt.Errorf("no PEM in %q", path)
 	}
 	return x509.ParseCertificate(block.Bytes)
 }
@@ -92,7 +92,7 @@ func loadKey(path string) (ed25519.PrivateKey, error) {
 	}
 	block, _ := pem.Decode(b)
 	if block == nil {
-		return nil, fmt.Errorf("no PEM in %s", path)
+		return nil, fmt.Errorf("no PEM in %q", path)
 	}
 	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
@@ -131,13 +131,13 @@ func hostSANs(host string) ([]string, []net.IP) {
 	return dns, ips
 }
 
-// ValidateHost rejects a host that must never reach the server cert SAN.
+// validateHost rejects a host that must never reach the server cert SAN.
 // x509.CreateCertificate does NOT validate DNSNames entries (unlike
 // Certificate.AddDNSName), so a malformed or wildcard host would otherwise be
 // written into the SAN verbatim and silently brick every client (the resulting
 // HostnameError is the never-retry class) or widen trust to unintended names.
 // Called from Init and Renew so both paths reject before minting a cert.
-func ValidateHost(host string) error {
+func validateHost(host string) error {
 	if host == "" {
 		return errors.New("host must not be empty")
 	}
@@ -184,7 +184,12 @@ func ValidateHost(host string) error {
 // domain via the reverse proxy, or the IP directly — and validate the same
 // cert. ServerName on the wire stays the domain when present; the IP-SAN
 // covers the direct-dial case (design review 2026-10-11).
-func newServerCert(host, ip string, caCert *x509.Certificate, caKey ed25519.PrivateKey, serverPub ed25519.PublicKey) ([]byte, error) {
+func newServerCert(
+	host, ip string,
+	caCert *x509.Certificate,
+	caKey ed25519.PrivateKey,
+	serverPub ed25519.PublicKey,
+) ([]byte, error) {
 	pub := serverPub
 	serial, err := newSerial()
 	if err != nil {

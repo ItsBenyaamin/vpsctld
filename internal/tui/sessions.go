@@ -2,7 +2,7 @@ package tui
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -29,31 +29,40 @@ func (s sessionsState) visible(all []vault.SessionRec) []vault.SessionRec {
 			out = append(out, rec)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	slices.SortFunc(out, func(a, b vault.SessionRec) int {
+		return b.CreatedAt.Compare(a.CreatedAt)
+	})
 	return out
 }
 
-func (s sessionsState) view(m *Model) string {
+func (s sessionsState) view(m *model) string {
 	recs := s.visible(m.store.Data().Sessions)
-	out := titleStyle.Render("sessions") + "\n\n"
+	var b strings.Builder
+	b.WriteString(titleStyle.Render("sessions") + "\n\n")
 	if s.filtering {
-		out += "/" + s.input.View() + "\n"
+		b.WriteString("/" + s.input.View() + "\n")
 	}
 	if len(recs) == 0 {
-		out += dimStyle.Render("(no sessions)") + "\n"
+		b.WriteString(dimStyle.Render("(no sessions)") + "\n")
 	}
 	for i, r := range recs {
 		line := fmt.Sprintf("  %s  [%s]  %s", r.Name, r.Kind, r.UpdatedAt.Format("2006-01-02 15:04"))
 		if i == s.cursor {
 			line = selStyle.Render("> " + r.Name + "  [" + r.Kind + "]  " + r.UpdatedAt.Format("2006-01-02 15:04"))
 		}
-		out += line + "\n"
+		b.WriteString(line + "\n")
 	}
-	out += "\n" + hintJoin(hint("/", "filter"), hint("Enter", "open"), hint("r", "rename"), hint("y", "delete"), hint("Esc", "back"))
-	return out
+	b.WriteString("\n" + hintJoin(
+		hint("/", "filter"),
+		hint("Enter", "open"),
+		hint("r", "rename"),
+		hint("y", "delete"),
+		hint("Esc", "back"),
+	))
+	return b.String()
 }
 
-func (m *Model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
 	km, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return m, nil
@@ -98,7 +107,9 @@ func (m *Model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.sessions.cursor < len(recs) {
 					id := recs[m.sessions.cursor].ID
 					d := m.store.Data()
-					d.Sessions = slicesDelete(d.Sessions, id)
+					d.Sessions = slices.DeleteFunc(d.Sessions, func(s vault.SessionRec) bool {
+						return s.ID == id
+					})
 					_ = m.store.Save()
 					m.sessions.cursor = 0
 				}
@@ -129,14 +140,4 @@ func (m *Model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
-}
-
-func slicesDelete(all []vault.SessionRec, id string) []vault.SessionRec {
-	out := all[:0]
-	for _, s := range all {
-		if s.ID != id {
-			out = append(out, s)
-		}
-	}
-	return out
 }

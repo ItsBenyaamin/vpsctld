@@ -88,7 +88,7 @@ func TestDiagRemoteTLS(t *testing.T) {
 
 	// Same construction as dialTLS (dial.go).
 	start := time.Now()
-	conn, err := dialTLS(t.Context(), e.IP, e.Host, e.Port, e.ServerVerifyCA, certPtr, false)
+	conn, err := dialTLS(t.Context(), tlsDialOptions{address: e.IP, serverName: e.Host, port: e.Port, verifyCA: e.ServerVerifyCA, cert: certPtr})
 	if err != nil {
 		t.Fatalf("dialTLS: %v (after %s)", err, time.Since(start))
 	}
@@ -266,7 +266,7 @@ func TestDiagFullFlow(t *testing.T) {
 			}
 			verifier := auth.KDF("wrong-passphrase", e.Salt)
 			start := time.Now()
-			conn, err := dialTLS(t.Context(), e.IP, e.Host, e.Port, e.ServerVerifyCA, certPtr, false)
+			conn, err := dialTLS(t.Context(), tlsDialOptions{address: e.IP, serverName: e.Host, port: e.Port, verifyCA: e.ServerVerifyCA, cert: certPtr})
 			if err != nil {
 				t.Fatalf("dialTLS: %v (after %s)", err, time.Since(start))
 			}

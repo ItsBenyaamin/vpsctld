@@ -214,7 +214,7 @@ func TestSetupGroupReadableVault(t *testing.T) {
 	}
 	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\ndev2\nvault pass\n")
 	err := Setup(SetupOpts{Add: true, Stdin: in, Stdout: io.Discard})
-	if err == nil || !strings.Contains(err.Error(), "vault permissions too open — run chmod 600 "+vp) {
+	if err == nil || !strings.Contains(err.Error(), "vault permissions too open — run chmod 600 "+fmt.Sprintf("%q", vp)) {
 		t.Fatalf("err = %v, want chmod 600 wording with %s", err, vp)
 	}
 }

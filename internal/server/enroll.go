@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/pem"
@@ -19,8 +18,7 @@ import (
 // the passphrase challenge. The allowlist mutation is flock-guarded
 // read-modify-write, never from a snapshot, so it cannot resurrect a revoked
 // device (C3, spec §5.10).
-func (c *Core) handleEnroll(ctx context.Context, fw *frameWriter, h protocol.Hello, clientIP string) error {
-	_ = ctx
+func (c *Core) handleEnroll(fw *frameWriter, h protocol.Hello, clientIP string) error {
 	live, err := config.Load(c.dataDir)
 	if err != nil {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "cannot enroll"})
@@ -116,7 +114,8 @@ func (c *Core) handleEnroll(ctx context.Context, fw *frameWriter, h protocol.Hel
 // alone one. Never call this from a transport before the allowlist gate: a
 // renew must not be reachable by any peer that has not already matched an
 // allowlisted serial+SPKI on this very connection.
-func (c *Core) handleRenew(fw *frameWriter, h protocol.Hello, meta ConnMeta) error {
+func (c *Core) handleRenew(cc connCtx, meta ConnMeta) error {
+	fw, h := cc.fw, cc.h
 	if len(h.CSR) == 0 {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "invalid renewal request"})
 		return errors.New("invalid renewal request")

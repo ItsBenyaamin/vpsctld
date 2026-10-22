@@ -37,9 +37,9 @@ func newTestVault(t *testing.T, mutate func(*vault.Data)) string {
 	return path
 }
 
-func newTestModel(t *testing.T, path string) (*teatest.TestModel, *Model) {
+func newTestModel(t *testing.T, path string) (*teatest.TestModel, *model) {
 	t.Helper()
-	m := NewModel(path)
+	m := newModel(path)
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(100, 30))
 	t.Cleanup(func() { _ = tm.Quit() })
 	return tm, m
@@ -89,9 +89,9 @@ func TestNavSettingsThenEscBackHome(t *testing.T) {
 	tm.Send(tea.KeyMsg{Type: tea.KeyEsc})
 	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
 	fm := tm.FinalModel(t, teatest.WithFinalTimeout(2*time.Second))
-	m, ok := fm.(*Model)
+	m, ok := fm.(*model)
 	if !ok {
-		t.Fatalf("final model is %T, want *Model", fm)
+		t.Fatalf("final model is %T, want *model", fm)
 	}
 	if m.page != pageHome {
 		t.Fatalf("page = %v, want home after esc from settings", m.page)
@@ -152,7 +152,7 @@ func TestSessionsListAndFilter(t *testing.T) {
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
 	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
 	fm := tm.FinalModel(t, teatest.WithFinalTimeout(2*time.Second))
-	m := fm.(*Model)
+	m := fm.(*model)
 	if m.sessions.filter != "beta" {
 		t.Fatalf("filter = %q, want %q", m.sessions.filter, "beta")
 	}
@@ -181,7 +181,7 @@ func TestSyncServeCodeFormat(t *testing.T) {
 // serving step with a 32-hex code and a live listener.
 func TestSyncServeStartsOnEnter(t *testing.T) {
 	path := newTestVault(t, nil)
-	m := NewModel(path)
+	m := newModel(path)
 	st, err := vault.Open(path, testPass)
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +239,7 @@ func TestTranscriptStdinNeverRecorded(t *testing.T) {
 		d.Profiles = []vault.Profile{{ID: "p", Name: "p", Host: "h.example.com"}}
 		d.Settings.DefaultProfile = "p"
 	})
-	m := NewModel(path)
+	m := newModel(path)
 	st, err := vault.Open(path, testPass)
 	if err != nil {
 		t.Fatal(err)
@@ -300,17 +300,17 @@ func writeTestEnroll(t *testing.T, host, ip string) string {
 }
 
 // enterWizard drives one wizard step: put val in the input, press enter.
-func enterWizard(m *Model, val string) *Model {
+func enterWizard(m *model, val string) *model {
 	m.profiles.input.SetValue(val)
 	nm, _ := m.updateProfiles(tea.KeyMsg{Type: tea.KeyEnter})
-	return nm.(*Model)
+	return nm.(*model)
 }
 
 // TestWizardAsksDialAddressWhenBothEnrolled: both addresses in the enroll
 // file → dial step (total 5); invalid answers loop; "ip" lands on the
 // fingerprint step with the pin recorded.
 func TestWizardAsksDialAddressWhenBothEnrolled(t *testing.T) {
-	m := &Model{}
+	m := &model{}
 	m.profiles = profilesState{wizard: true, step: stepPath, pos: 1, total: 4, input: newInput("path", false)}
 	m = enterWizard(m, writeTestEnroll(t, "edge.example.com", "203.0.113.7"))
 	if m.profiles.step != stepDial || m.profiles.total != 5 {
@@ -329,7 +329,7 @@ func TestWizardAsksDialAddressWhenBothEnrolled(t *testing.T) {
 // TestWizardSkipsDialForSingleAddress: one address → no dial step, the
 // 4-step wizard is unchanged.
 func TestWizardSkipsDialForSingleAddress(t *testing.T) {
-	m := &Model{}
+	m := &model{}
 	m.profiles = profilesState{wizard: true, step: stepPath, pos: 1, total: 4, input: newInput("path", false)}
 	m = enterWizard(m, writeTestEnroll(t, "edge.example.com", ""))
 	if m.profiles.step != stepFingerprint || m.profiles.total != 4 {
@@ -340,7 +340,7 @@ func TestWizardSkipsDialForSingleAddress(t *testing.T) {
 // TestGoHomeKeepsSidebarCursor: esc from a page returns to Home but leaves
 // the sidebar cursor on the item you entered from (not reset to Home).
 func TestGoHomeKeepsSidebarCursor(t *testing.T) {
-	m := NewModel("unused.vps")
+	m := newModel("unused.vps")
 	m.page = pageSettings
 	m.sidebarCursor = 6 // Settings
 	m.contentFocused = true
@@ -381,18 +381,18 @@ func TestSelectStateMove(t *testing.T) {
 // TestQuitConfirmTransition: activating Quit sets the confirm dialog; y
 // would quit, n cancels.
 func TestQuitConfirmTransition(t *testing.T) {
-	m := NewModel("unused.vps")
+	m := newModel("unused.vps")
 	m.page = pageHome
 	m.sidebarCursor = 6 // Quit (no Home entry — digits stay 1–7)
 	m.contentFocused = false
 	nm, _ := m.activateNav(6)
-	m = nm.(*Model)
+	m = nm.(*model)
 	if !m.quitConfirm {
 		t.Fatal("activateNav(Quit) should set quitConfirm")
 	}
 	// n cancels
 	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
-	m = nm.(*Model)
+	m = nm.(*model)
 	if m.quitConfirm {
 		t.Fatal("n should clear quitConfirm")
 	}
@@ -402,11 +402,11 @@ func TestQuitConfirmTransition(t *testing.T) {
 // modal — Enter on Cancel (default) cancels, y or Enter on Quit quits,
 // Esc cancels.
 func TestQuitConfirmModal(t *testing.T) {
-	m := NewModel("unused.vps")
+	m := newModel("unused.vps")
 	m.page = pageHome
 	m.sidebarCursor = 6 // Quit
 	nm, cmd := m.activateNav(6)
-	m = nm.(*Model)
+	m = nm.(*model)
 	if !m.quitConfirm {
 		t.Fatal("activateNav(Quit) should open the quit modal")
 	}
@@ -415,7 +415,7 @@ func TestQuitConfirmModal(t *testing.T) {
 	}
 	// Enter on the default Cancel cancels.
 	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	m = nm.(*Model)
+	m = nm.(*model)
 	if m.quitConfirm {
 		t.Fatal("Enter on Cancel should close the modal")
 	}
@@ -440,7 +440,7 @@ func TestQuitConfirmModal(t *testing.T) {
 	}
 	m.openQuitConfirm()
 	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	m = nm.(*Model)
+	m = nm.(*model)
 	if m.quitConfirm {
 		t.Fatal("Esc should cancel the quit modal")
 	}
@@ -467,7 +467,7 @@ func TestNeedsAddrChoice(t *testing.T) {
 		d.Profiles = []vault.Profile{{ID: "p", Name: "p", Host: "h.example.com", IP: "203.0.113.7"}}
 		d.Settings.DefaultProfile = "p"
 	})
-	m := NewModel(path)
+	m := newModel(path)
 	// store nil until boot — exercise the helper on a built model.
 	st, err := vault.Open(path, testPass)
 	if err != nil {
@@ -486,7 +486,7 @@ func TestNeedsAddrChoice(t *testing.T) {
 // TestRunCmdAcceptsSpace: space arrives as a distinct KeyType (not
 // KeyRunes) and must land in the REPL textinput.
 func TestRunCmdAcceptsSpace(t *testing.T) {
-	m := NewModel("unused.vps")
+	m := newModel("unused.vps")
 	m.page = pageSessionView
 	m.view = sessionViewState{mode: svRun, dialPhase: dialNone, input: newInput("", false)}
 	for _, r := range "echo hi" {
@@ -509,7 +509,7 @@ func TestDialAutoSkipsProtocol(t *testing.T) {
 		d.Profiles = []vault.Profile{{ID: "p", Name: "p", Host: "h.example.com", IP: "203.0.113.7"}}
 		d.Settings.DefaultProfile = "p"
 	})
-	m := NewModel(path)
+	m := newModel(path)
 	st, err := vault.Open(path, testPass)
 	if err != nil {
 		t.Fatal(err)
@@ -542,7 +542,7 @@ func TestDialAutoSkipsProtocol(t *testing.T) {
 // disconnect confirm, a second ctrl+c dismisses it, Esc closes it too —
 // the app never quits from here.
 func TestDisconnectModalOpensAndDismisses(t *testing.T) {
-	m := NewModel("unused.vps")
+	m := newModel("unused.vps")
 	m.page = pageSessionView
 	m.view = sessionViewState{mode: svShell, dialPhase: dialNone, input: newInput("", false)}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
@@ -568,7 +568,7 @@ func TestDisconnectModalOpensAndDismisses(t *testing.T) {
 
 // TestDoubleEscExitsPage: first esc steps back one, second quick esc exits.
 func TestDoubleEscExitsPage(t *testing.T) {
-	m := NewModel("unused.vps")
+	m := newModel("unused.vps")
 	m.page = pageVault
 	m.vaultPage = vaultState{step: vaultPath, op: "Export"}
 	// First esc: back to vaultOp.
@@ -585,7 +585,7 @@ func TestDoubleEscExitsPage(t *testing.T) {
 
 // TestEscStepsBackInWizard: single esc (with gap) steps one at a time.
 func TestEscStepsBackInWizard(t *testing.T) {
-	m := NewModel("unused.vps")
+	m := newModel("unused.vps")
 	m.page = pageVault
 	m.vaultPage = vaultState{step: vaultConfirm, op: "Export", path: "p", pass: "s"}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -604,7 +604,7 @@ func TestEscStepsBackInWizard(t *testing.T) {
 // and returns to the list — does not exit the page.
 func TestSessionsEscClosesFilter(t *testing.T) {
 	path := newTestVault(t, nil)
-	m := NewModel(path)
+	m := newModel(path)
 	st, err := vault.Open(path, testPass)
 	if err != nil {
 		t.Fatal(err)
@@ -632,7 +632,7 @@ func TestSessionContinueEscBackToList(t *testing.T) {
 			CreatedAt: nowUTC(), UpdatedAt: nowUTC(), Transcript: []byte("hi\n"),
 		})
 	})
-	m := NewModel(path)
+	m := newModel(path)
 	st, err := vault.Open(path, testPass)
 	if err != nil {
 		t.Fatal(err)
@@ -669,7 +669,7 @@ func TestContinueDialsOnFirstCommand(t *testing.T) {
 			CreatedAt: nowUTC(), UpdatedAt: nowUTC(), Transcript: []byte("up 3 days\n"),
 		})
 	})
-	m := NewModel(path)
+	m := newModel(path)
 	st, err := vault.Open(path, testPass)
 	if err != nil {
 		t.Fatal(err)
@@ -700,7 +700,7 @@ func TestContinueDialsOnFirstCommand(t *testing.T) {
 // handover result files the transcript into its entry and resets state
 // (prog == nil in tests — Restore is skipped, never panics).
 func TestShellHandoverState(t *testing.T) {
-	m := NewModel("unused.vps")
+	m := newModel("unused.vps")
 	m.page = pageSessionView
 	m.view = sessionViewState{mode: svShell, dialPhase: dialNone, epoch: 7, input: newInput("", false)}
 	for _, r := range "whoami" {
@@ -730,7 +730,7 @@ func TestShellHandoverState(t *testing.T) {
 // for the new passphrase twice, re-keys the open store, and notices.
 func TestVaultChangePasswordWizard(t *testing.T) {
 	path := newTestVault(t, nil)
-	m := NewModel(path)
+	m := newModel(path)
 	st, err := vault.Open(path, testPass)
 	if err != nil {
 		t.Fatal(err)
@@ -777,7 +777,7 @@ func TestVaultChangePasswordWizard(t *testing.T) {
 // TestSyncBackStopsServing: esc from the serving step stops the listener
 // and returns to the operation select.
 func TestSyncBackStopsServing(t *testing.T) {
-	m := NewModel("unused.vps")
+	m := newModel("unused.vps")
 	m.page = pageSync
 	m.sync.step = syncServing
 	m.sync.serveCode = "deadbeef"

@@ -48,7 +48,7 @@ func (s *syncState) stopServe() {
 	}
 }
 
-func (s *syncState) view(m *Model) string {
+func (s *syncState) view(m *model) string {
 	switch s.step {
 	case syncOp:
 		return m.dialog(s.opSel.inner())
@@ -75,9 +75,11 @@ func (s *syncState) view(m *Model) string {
 		out += "  " + dimStyle.Render("operation: Join") + "\n"
 		out += "  " + dimStyle.Render("addr: "+s.addr) + "\n\n"
 		out += "diff:\n"
+		var b strings.Builder
 		for _, d := range s.diff.Details {
-			out += "  " + d + "\n"
+			b.WriteString("  " + d + "\n")
 		}
+		out += b.String()
 		out += "\nmerge? [y/N] " + s.input.View() + "\n"
 		out += "\n" + hintJoin(hint("y", "merge"), hint("n/Esc", "cancel"))
 		return out
@@ -88,9 +90,11 @@ func (s *syncState) view(m *Model) string {
 		out += "code:\n"
 		out += s.serveCode + "\n"
 		out += dimStyle.Render("connect from the other machine: vpsctl sync join <ip:port>") + "\n"
+		var b strings.Builder
 		for _, a := range s.addrs {
-			out += "  " + a + "\n"
+			b.WriteString("  " + a + "\n")
 		}
+		out += b.String()
 		remain := time.Until(s.expiresAt)
 		if remain < 0 {
 			remain = 0
@@ -110,24 +114,25 @@ type syncJoinResultMsg struct {
 }
 
 // beginSync resets the wizard to the operation select.
-func (m *Model) beginSync() {
+func (m *model) beginSync() {
 	m.sync = syncState{
 		step:  syncOp,
 		opSel: newSelect("operation", "Serve", "Join"),
 	}
 }
 
-func (m *Model) updateSync(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) updateSync(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case syncTickMsg:
-		if m.sync.step == syncServing && time.Now().Before(m.sync.expiresAt) {
+		if m.sync.step != syncServing {
+			return m, nil
+		}
+		if time.Now().Before(m.sync.expiresAt) {
 			return m, tea.Tick(time.Second, func(time.Time) tea.Msg { return syncTickMsg{} })
 		}
-		if m.sync.step == syncServing {
-			m.sync.stopServe()
-			m.sync.step = syncOp
-			m.notice = "sync window expired"
-		}
+		m.sync.stopServe()
+		m.sync.step = syncOp
+		m.notice = "sync window expired"
 		return m, nil
 	case syncServeDoneMsg:
 		m.sync.stopServe()
@@ -207,7 +212,7 @@ func (m *Model) updateSync(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // syncBack steps back one; false = at operation select (exit).
-func (m *Model) syncBack() bool {
+func (m *model) syncBack() bool {
 	switch m.sync.step {
 	case syncServing:
 		m.sync.stopServe()
@@ -230,7 +235,7 @@ func (m *Model) syncBack() bool {
 	return false
 }
 
-func (m *Model) startServe() (tea.Model, tea.Cmd) {
+func (m *model) startServe() (tea.Model, tea.Cmd) {
 	code, err := client.GenCode()
 	if err != nil {
 		m.pageErr = err.Error()
@@ -268,7 +273,7 @@ func (m *Model) startServe() (tea.Model, tea.Cmd) {
 	)
 }
 
-func (m *Model) syncEnter() (tea.Model, tea.Cmd) {
+func (m *model) syncEnter() (tea.Model, tea.Cmd) {
 	val := strings.TrimSpace(m.sync.input.Value())
 	m.sync.input.SetValue("")
 	switch m.sync.step {

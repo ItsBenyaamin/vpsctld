@@ -173,8 +173,8 @@ func TestSyncWrongCodeThreeAttempts(t *testing.T) {
 			t.Fatalf("attempt %d: want pairing-failed error, got %v", i, err)
 		}
 	}
-	if err := <-serveErr; !errors.Is(err, CodeAttemptsErr()) {
-		t.Fatalf("serve: want CodeAttemptsErr, got %v", err)
+	if err := <-serveErr; !errors.Is(err, codeAttemptsErr()) {
+		t.Fatalf("serve: want codeAttemptsErr, got %v", err)
 	}
 	// listener closed after 3 failures — further joins still fail cleanly.
 	_, _, err = SyncJoin(l.Addr().String(), code, &local)

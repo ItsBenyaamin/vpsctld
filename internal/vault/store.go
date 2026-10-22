@@ -63,7 +63,10 @@ func Create(path, password string) (*Store, error) {
 	if err := acquireLock(path); err != nil {
 		return nil, err
 	}
-	s := &Store{path: path}
+	s := &Store{
+		path: path,
+		data: Data{Profiles: []Profile{}, Sessions: []SessionRec{}},
+	}
 	var err error
 	ok := false
 	// Any failure after acquiring the lock must release it (and zero the key).

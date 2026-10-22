@@ -13,11 +13,10 @@ import (
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 
+	"vpscontroller/internal/protocol"
 	"vpscontroller/internal/server/tunnel"
 	"vpscontroller/internal/vault"
 )
-
-const grpcChunk = 16 << 10 // Write = Send ≤16 KiB (plan T12)
 
 // DialGRPC opens the gRPC branch of the mux (spec §5.5): TLS to the mux port
 // with the HTTP/2 preface as classifier. Identity is pre-checked with one
@@ -102,8 +101,8 @@ func (g *grpcClientConn) Write(p []byte) (int, error) {
 	written := len(p)
 	for len(p) > 0 {
 		n := len(p)
-		if n > grpcChunk {
-			n = grpcChunk
+		if n > protocol.GRPCChunkSize {
+			n = protocol.GRPCChunkSize
 		}
 		if err := g.stream.SendMsg(&tunnel.Chunk{Data: p[:n]}); err != nil {
 			return written - len(p), err

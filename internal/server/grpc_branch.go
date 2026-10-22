@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"vpscontroller/internal/protocol"
 	"vpscontroller/internal/server/tunnel"
 )
 
@@ -23,8 +24,6 @@ import (
 // stream, which wraps the frame protocol exactly like the other branches.
 
 func init() { setBranchGRPC((*Core).handleGRPC) }
-
-const grpcChunk = 16 << 10 // Write = Send ≤16 KiB (plan T12)
 
 func (c *Core) handleGRPC(ctx context.Context, conn net.Conn, br *bufio.Reader) error {
 	meta := ConnMeta{NeedsChallenge: true, ClientIP: hostOf(conn.RemoteAddr().String())}
@@ -121,8 +120,8 @@ func (g *grpcStreamConn) Write(p []byte) (int, error) {
 	written := len(p)
 	for len(p) > 0 {
 		n := len(p)
-		if n > grpcChunk {
-			n = grpcChunk
+		if n > protocol.GRPCChunkSize {
+			n = protocol.GRPCChunkSize
 		}
 		if err := g.ss.SendMsg(&tunnel.Chunk{Data: p[:n]}); err != nil {
 			return written - len(p), err

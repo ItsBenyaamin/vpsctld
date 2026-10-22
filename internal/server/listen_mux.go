@@ -13,72 +13,14 @@ import (
 	"time"
 )
 
-// BranchHandler is the hook shape for the non-raw TCP protocols behind the
+// branchHandler is the hook shape for the non-raw TCP protocols behind the
 // same TLS endpoint (spec §5.5): WebSocket (Task 11), gRPC (Task 12), HTTP
 // one-shot (Task 13). Each task registers its branch with setBranch* in
 // init(); a nil branch means the mux closes matching connections
 // immediately. Handlers receive the connection plus a bufio.Reader that
 // already holds peeked classification bytes, and must manage their own
 // deadlines (the handshake-window deadline is still armed on conn).
-type BranchHandler func(c *Core, ctx context.Context, conn net.Conn, br *bufio.Reader) error
-
-// Branches are written once in production (init) but tests swap them while
-// connections are in flight — an RWMutex keeps the race detector happy.
-var (
-	branchMu   sync.RWMutex
-	branchWS   BranchHandler
-	branchGRPC BranchHandler
-	branchHTTP BranchHandler
-	branchWSN  BranchHandler
-)
-
-func setBranchWS(h BranchHandler) {
-	branchMu.Lock()
-	branchWS = h
-	branchMu.Unlock()
-}
-
-func setBranchGRPC(h BranchHandler) {
-	branchMu.Lock()
-	branchGRPC = h
-	branchMu.Unlock()
-}
-
-func setBranchHTTP(h BranchHandler) {
-	branchMu.Lock()
-	branchHTTP = h
-	branchMu.Unlock()
-}
-
-func setBranchWSN(h BranchHandler) {
-	branchMu.Lock()
-	branchWSN = h
-	branchMu.Unlock()
-}
-
-func getBranchWS() BranchHandler {
-	branchMu.RLock()
-	defer branchMu.RUnlock()
-	return branchWS
-}
-
-func getBranchGRPC() BranchHandler {
-	branchMu.RLock()
-	defer branchMu.RUnlock()
-	return branchGRPC
-}
-
-func getBranchHTTP() BranchHandler {
-	branchMu.RLock()
-	defer branchMu.RUnlock()
-	return branchHTTP
-}
-
-func getBranchWSN() BranchHandler {
-	branchMu.RLock()
-	defer branchMu.RUnlock()
-	return branchWSN
-}
+type branchHandler func(c *Core, ctx context.Context, conn net.Conn, br *bufio.Reader) error
 
 const (
 	// H1/H4: caps on concurrently held connections (spec §5.10) — excess is
@@ -97,6 +39,85 @@ const (
 	// 0x16 or this magic, nothing else is answered.
 	branchMagic = "VPSCT\x01"
 )
+
+// bufConn continues reading from a bufio.Reader that already holds peeked
+// bytes (spec §5.5 mux classification).
+type bufConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+// proxiedConn reports the PROXY-derived client address as its RemoteAddr so
+// every downstream consumer (per-IP caps, throttle keys, ConnMeta.ClientIP
+// in the TLS/ws/grpc/http branches) keys on the real client instead of the
+// local proxy (review Critical #1).
+type proxiedConn struct {
+	net.Conn
+	ip string
+}
+
+type proxiedAddr struct{ ip string }
+
+// proxyV2Sig is the 12-byte PROXY protocol v2 signature.
+var proxyV2Sig = []byte("\r\n\r\n\x00\r\nQUIT\n")
+
+// Branches are written once in production (init) but tests swap them while
+// connections are in flight — an RWMutex keeps the race detector happy.
+var (
+	branchMu   sync.RWMutex
+	branchWS   branchHandler
+	branchGRPC branchHandler
+	branchHTTP branchHandler
+	branchWSN  branchHandler
+)
+
+func setBranchWS(h branchHandler) {
+	branchMu.Lock()
+	branchWS = h
+	branchMu.Unlock()
+}
+
+func setBranchGRPC(h branchHandler) {
+	branchMu.Lock()
+	branchGRPC = h
+	branchMu.Unlock()
+}
+
+func setBranchHTTP(h branchHandler) {
+	branchMu.Lock()
+	branchHTTP = h
+	branchMu.Unlock()
+}
+
+func setBranchWSN(h branchHandler) {
+	branchMu.Lock()
+	branchWSN = h
+	branchMu.Unlock()
+}
+
+func getBranchWS() branchHandler {
+	branchMu.RLock()
+	defer branchMu.RUnlock()
+	return branchWS
+}
+
+func getBranchGRPC() branchHandler {
+	branchMu.RLock()
+	defer branchMu.RUnlock()
+	return branchGRPC
+}
+
+func getBranchHTTP() branchHandler {
+	branchMu.RLock()
+	defer branchMu.RUnlock()
+	return branchHTTP
+}
+
+func getBranchWSN() branchHandler {
+	branchMu.RLock()
+	defer branchMu.RUnlock()
+	return branchWSN
+}
 
 // ListenMux runs the single TCP listener that carries all four TCP
 // protocols (spec §5.5) and returns it. port 0 is supported (tests).
@@ -291,27 +312,9 @@ func isHTTPMethod(b byte) bool {
 	return false
 }
 
-// bufConn continues reading from a bufio.Reader that already holds peeked
-// bytes (spec §5.5 mux classification).
-type bufConn struct {
-	net.Conn
-	r *bufio.Reader
-}
-
 func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 
-// proxiedConn reports the PROXY-derived client address as its RemoteAddr so
-// every downstream consumer (per-IP caps, throttle keys, ConnMeta.ClientIP
-// in the TLS/ws/grpc/http branches) keys on the real client instead of the
-// local proxy (review Critical #1).
-type proxiedConn struct {
-	net.Conn
-	ip string
-}
-
 func (p *proxiedConn) RemoteAddr() net.Addr { return proxiedAddr{ip: p.ip} }
-
-type proxiedAddr struct{ ip string }
 
 func (a proxiedAddr) Network() string { return "tcp" }
 func (a proxiedAddr) String() string  { return a.ip }
@@ -368,9 +371,6 @@ func (c *Core) acquireHandshake() (func(), bool) {
 		return nil, false
 	}
 }
-
-// proxyV2Sig is the 12-byte PROXY protocol v2 signature.
-var proxyV2Sig = []byte("\r\n\r\n\x00\r\nQUIT\n")
 
 // probePROXY consumes a PROXY protocol v2 header when — and only when — it
 // arrives from loopback (nginx on the same host, spec §5.5). The socket

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -195,7 +196,7 @@ func TestPermsTooOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = Open(path, "pw")
-	want := "vault permissions too open — run chmod 600 " + path
+	want := "vault permissions too open — run chmod 600 " + strconv.Quote(path)
 	if err == nil || err.Error() != want {
 		t.Fatalf("want exact %q, got %v", want, err)
 	}

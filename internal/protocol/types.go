@@ -1,6 +1,13 @@
 package protocol
 
 // Type is the 1-byte frame type (spec §5.6).
+const (
+	// FileChunkSize is the data payload per FileChunk frame (spec §5.6).
+	FileChunkSize = 64 << 10
+	// GRPCChunkSize is the maximum payload per tunnel Chunk message.
+	GRPCChunkSize = 16 << 10
+)
+
 type Type byte
 
 const (
@@ -28,9 +35,9 @@ const (
 const MaxPayload = 1 << 20
 
 const (
-	controlCap   = 4 << 10    // control frames (JSON) ≤ 4 KiB
-	stdioCap     = 32 << 10   // Stdin/Stdout ≤ 32 KiB
-	fileChunkCap = 64<<10 + 8 // FileChunk ≤ 64 KiB + 8B offset prefix
+	controlCap   = 4 << 10           // control frames (JSON) ≤ 4 KiB
+	stdioCap     = 32 << 10          // Stdin/Stdout ≤ 32 KiB
+	fileChunkCap = FileChunkSize + 8 // FileChunk ≤ 64 KiB + 8B offset prefix
 )
 
 var validTypes = map[Type]bool{

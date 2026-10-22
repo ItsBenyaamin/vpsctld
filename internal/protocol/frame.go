@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -91,13 +92,13 @@ func ReadJSON(r io.Reader, want Type, v any) error {
 	if want == TypeHello {
 		h, ok := v.(*Hello)
 		if !ok {
-			return fmt.Errorf("TypeHello requires *protocol.Hello")
+			return errors.New("TypeHello requires *protocol.Hello")
 		}
 		if h.OpID == "" {
-			return fmt.Errorf("missing op_id")
+			return errors.New("missing op_id")
 		}
 		if b, err := hex.DecodeString(h.OpID); err != nil || len(b) != 16 {
-			return fmt.Errorf("missing op_id")
+			return errors.New("missing op_id")
 		}
 	}
 	return nil
@@ -112,7 +113,7 @@ func EncodeChunk(offset int64, data []byte) []byte {
 // DecodeChunk splits a FileChunk payload into offset + data.
 func DecodeChunk(b []byte) (int64, []byte, error) {
 	if len(b) < 8 {
-		return 0, nil, fmt.Errorf("chunk too short")
+		return 0, nil, errors.New("chunk too short")
 	}
 	return int64(binary.BigEndian.Uint64(b[:8])), b[8:], nil
 }

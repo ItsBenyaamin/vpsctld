@@ -28,9 +28,15 @@ func DialWSN(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 	var serverPub [32]byte
 	copy(serverPub[:], p.NoiseServerPub)
 	return dialAddrs(ctx, p, "", func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
-		isDomain := addr == p.Host && p.Host != "" && p.Host != p.IP
-		return dialWSNClear(ctx, addr, wsnAttempts(p.Port, isDomain), p.WSPathOrDefault(),
-			p.IdentityHost(), p.ServerVerifyCA, isDomain, static, serverPub)
+		isDomain := isDomainDial(p, addr)
+		return dialWSNClear(ctx, addr, wsnAttempts(p.Port, isDomain), wsnDialOptions{
+			path:        p.WSPathOrDefault(),
+			identity:    p.IdentityHost(),
+			verifyCA:    p.ServerVerifyCA,
+			trustSystem: isDomain,
+			static:      static,
+			serverPub:   serverPub,
+		})
 	})
 }
 
@@ -51,9 +57,15 @@ func DialWSNEnroll(ctx context.Context, e *pki.EnrollFile, noisePriv []byte) (io
 		identity = e.IP
 	}
 	return dialAddrs(ctx, p, "", func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
-		isDomain := addr == e.Host && e.Host != "" && e.Host != e.IP
-		return dialWSNClear(ctx, addr, wsnAttempts(e.Port, isDomain), e.EffectiveWSPath(),
-			identity, e.ServerVerifyCA, isDomain, static, serverPub)
+		isDomain := isDomainDial(p, addr)
+		return dialWSNClear(ctx, addr, wsnAttempts(e.Port, isDomain), wsnDialOptions{
+			path:        e.EffectiveWSPath(),
+			identity:    identity,
+			verifyCA:    e.ServerVerifyCA,
+			trustSystem: isDomain,
+			static:      static,
+			serverPub:   serverPub,
+		})
 	})
 }
 
@@ -69,26 +81,34 @@ type wsnAttempt struct {
 // front: the app port only.
 func wsnAttempts(appPort int, isDomain bool) []wsnAttempt {
 	if !isDomain {
-		return []wsnAttempt{{"ws", appPort}}
+		return []wsnAttempt{{scheme: "ws", port: appPort}}
 	}
 	out := make([]wsnAttempt, 0, 3)
 	if appPort != 80 {
-		out = append(out, wsnAttempt{"ws", 80})
+		out = append(out, wsnAttempt{scheme: "ws", port: 80})
 	}
 	// Always try the TLS front, even when the app itself is on 443: the
 	// direct daemon also speaks TLS, so this one attempt covers both.
-	out = append(out, wsnAttempt{"wss", 443})
+	out = append(out, wsnAttempt{scheme: "wss", port: 443})
 	if appPort != 443 {
-		out = append(out, wsnAttempt{"ws", appPort})
+		out = append(out, wsnAttempt{scheme: "ws", port: appPort})
 	}
 	return out
 }
 
-func dialWSNClear(ctx context.Context, addr string, attempts []wsnAttempt, path, identity string,
-	verifyCA []byte, trustSystem bool, static *noise.DHKey, serverPub [32]byte) (io.ReadWriteCloser, error) {
+type wsnDialOptions struct {
+	path        string
+	identity    string
+	verifyCA    []byte
+	trustSystem bool
+	static      *noise.DHKey
+	serverPub   [32]byte
+}
+
+func dialWSNClear(ctx context.Context, addr string, attempts []wsnAttempt, o wsnDialOptions) (io.ReadWriteCloser, error) {
 	var last error
 	for _, a := range attempts {
-		c, err := dialWSNOnce(ctx, addr, a, path, identity, verifyCA, trustSystem, static, serverPub)
+		c, err := dialWSNOnce(ctx, addr, a, o)
 		if err == nil {
 			return c, nil
 		}
@@ -100,12 +120,11 @@ func dialWSNClear(ctx context.Context, addr string, attempts []wsnAttempt, path,
 	return nil, last
 }
 
-func dialWSNOnce(ctx context.Context, addr string, a wsnAttempt, path, identity string,
-	verifyCA []byte, trustSystem bool, static *noise.DHKey, serverPub [32]byte) (io.ReadWriteCloser, error) {
+func dialWSNOnce(ctx context.Context, addr string, a wsnAttempt, o wsnDialOptions) (io.ReadWriteCloser, error) {
 	target := net.JoinHostPort(addr, strconv.Itoa(a.port))
 	var opts *websocket.DialOptions
 	if a.scheme == "wss" {
-		cfg, err := clientTLSConfig(identity, verifyCA, nil, trustSystem)
+		cfg, err := clientTLSConfig(o.identity, o.verifyCA, nil, o.trustSystem)
 		if err != nil {
 			return nil, err
 		}
@@ -120,7 +139,7 @@ func dialWSNOnce(ctx context.Context, addr string, a wsnAttempt, path, identity 
 	}
 	// Bounded dial; NetConn keeps the CALLER's ctx (lifetime rides on it).
 	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
-	wc, _, err := websocket.Dial(dctx, a.scheme+"://"+target+path, opts)
+	wc, _, err := websocket.Dial(dctx, a.scheme+"://"+target+o.path, opts)
 	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("wsn dial %s://%s: %w", a.scheme, target, err)
@@ -128,7 +147,7 @@ func dialWSNOnce(ctx context.Context, addr string, a wsnAttempt, path, identity 
 	raw := websocket.NetConn(ctx, wc, websocket.MessageBinary)
 	// Bound the IK handshake (the server arms its own window too).
 	_ = raw.SetDeadline(time.Now().Add(10 * time.Second))
-	stream, _, err := noiseconn.ClientStream(raw, static, serverPub)
+	stream, _, err := noiseconn.ClientStream(raw, o.static, o.serverPub)
 	if err != nil {
 		_ = raw.Close()
 		return nil, fmt.Errorf("wsn handshake %s://%s: %w", a.scheme, target, err)

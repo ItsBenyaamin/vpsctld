@@ -10,7 +10,7 @@ type Profile struct {
 	IP               string    `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
 	ReverseProxy     bool      `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
 	WSPath           string    `json:"ws_path,omitempty"`       // WebSocket upgrade path (default /ws)
-	DialHostOverride string    `json:"dial_host,omitempty"`     // operator pin: dial this address, keep Host as cert identity
+	DialHostOverride string    `json:"dial_host,omitempty"`     // operator pin: dial this, keep Host as cert identity
 	Port             int       `json:"port"`
 	ServerVerifyCA   []byte    `json:"server_verify_ca"`
 	DeviceKey        []byte    `json:"device_key"`

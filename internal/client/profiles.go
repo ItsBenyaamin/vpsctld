@@ -52,5 +52,5 @@ func FindProfile(d *vault.Data, name string) (vault.Profile, int, error) {
 			return p, i, nil
 		}
 	}
-	return vault.Profile{}, -1, fmt.Errorf("profile not found: %s", name)
+	return vault.Profile{}, -1, fmt.Errorf("profile not found: %q", name)
 }

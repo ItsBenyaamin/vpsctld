@@ -3,7 +3,9 @@ package config
 import (
 	"bytes"
 	"crypto/subtle"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -23,7 +25,7 @@ func (s *Server) AddDevice(d Device) error {
 	}
 	for _, e := range s.Authorized {
 		if e.Name == d.Name {
-			return fmt.Errorf("device name already enrolled")
+			return errors.New("device name already enrolled")
 		}
 	}
 	if d.EnrolledAt.IsZero() {
@@ -35,13 +37,14 @@ func (s *Server) AddDevice(d Device) error {
 
 // Revoke removes a device by name (spec §5.1 — immediate effect).
 func (s *Server) Revoke(name string) error {
-	for i := range s.Authorized {
-		if s.Authorized[i].Name == name {
-			s.Authorized = append(s.Authorized[:i], s.Authorized[i+1:]...)
-			return nil
-		}
+	before := len(s.Authorized)
+	s.Authorized = slices.DeleteFunc(s.Authorized, func(d Device) bool {
+		return d.Name == name
+	})
+	if len(s.Authorized) == before {
+		return fmt.Errorf("no device named %q", name)
 	}
-	return fmt.Errorf("no device named %s", name)
+	return nil
 }
 
 // IsAuthorized checks the SPKI pin: the serial indexes the entry, but the

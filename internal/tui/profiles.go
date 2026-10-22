@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -41,7 +41,7 @@ func (s *profilesState) view() string {
 		out += "  " + hint("Esc", "back") + "\n"
 		return out
 	}
-	out += "step " + fmt.Sprint(s.pos) + "/" + fmt.Sprint(s.total) + "\n"
+	out += "step " + strconv.Itoa(s.pos) + "/" + strconv.Itoa(s.total) + "\n"
 	switch s.step {
 	case stepPath:
 		out += "enrollment file path: " + s.input.View() + "\n"
@@ -50,8 +50,8 @@ func (s *profilesState) view() string {
 		out += "the domain may resolve elsewhere before DNS/nginx are ready\n"
 		out += "which address should setup dial? [d]omain / [i]p: " + s.input.View() + "\n"
 	case stepFingerprint:
-		out += "CA fingerprint:     " + fmt.Sprintf("%x", pki.FingerprintHex(s.e.ServerVerifyCA)) + "\n"
-		out += "Noise fingerprint:  " + fmt.Sprintf("%x", pki.FingerprintHex(s.e.ServerNoisePub)) + "\n"
+		out += "CA fingerprint:     " + pki.FingerprintHex(s.e.ServerVerifyCA) + "\n"
+		out += "Noise fingerprint:  " + pki.FingerprintHex(s.e.ServerNoisePub) + "\n"
 		out += "fingerprints match the server's vpsctld init output? [y/N] " + s.input.View() + "\n"
 	case stepPass:
 		out += "connection passphrase: " + s.input.View() + "\n"
@@ -64,7 +64,7 @@ func (s *profilesState) view() string {
 	return out
 }
 
-func (m *Model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 	km, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return m, nil
@@ -158,7 +158,7 @@ func (m *Model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 type profileAddedMsg struct{ p vault.Profile }
 
-func (m *Model) applyProfileAdded(p vault.Profile) tea.Cmd {
+func (m *model) applyProfileAdded(p vault.Profile) tea.Cmd {
 	if m.store == nil {
 		return nil
 	}

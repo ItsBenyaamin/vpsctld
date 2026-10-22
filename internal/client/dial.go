@@ -174,7 +174,14 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
 	return dialAddrs(ctx, p, connect, func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
-		return dialTLS(ctx, addr, dialServerName(p, addr), dialPort(p, addr), p.ServerVerifyCA, &cert, isDomainDial(p, addr))
+		return dialTLS(ctx, tlsDialOptions{
+			address:     addr,
+			serverName:  dialServerName(p, addr),
+			port:        dialPort(p, addr),
+			verifyCA:    p.ServerVerifyCA,
+			cert:        &cert,
+			trustSystem: isDomainDial(p, addr),
+		})
 	})
 }
 
@@ -223,7 +230,7 @@ func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 			if errors.Is(err, ErrServerIdentity) {
 				return nil, err
 			}
-			return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
+			return nil, fmt.Errorf("%w: %w", ErrServerIdentity, err)
 		}
 		identityOnDomain = false // a transport failure re-classes the last error
 	}
@@ -260,7 +267,13 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 	for _, addr := range targets {
 		port := dialPort(eph, addr)
 		debugf("enroll dial %s:%d identity=%s", addr, port, identity)
-		c, err := dialTLS(ctx, addr, identity, port, e.ServerVerifyCA, nil, isDomainDial(eph, addr))
+		c, err := dialTLS(ctx, tlsDialOptions{
+			address:     addr,
+			serverName:  identity,
+			port:        port,
+			verifyCA:    e.ServerVerifyCA,
+			trustSystem: isDomainDial(eph, addr),
+		})
 		if err == nil {
 			debugf("enroll dial %s:%d ok", addr, port)
 			return c, nil
@@ -285,7 +298,7 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 			if errors.Is(err, ErrServerIdentity) {
 				return nil, err
 			}
-			return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
+			return nil, fmt.Errorf("%w: %w", ErrServerIdentity, err)
 		}
 		identityOnDomain = false
 		// Out of budget: a fallback attempt would only fail on the expired
@@ -312,10 +325,10 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 // walk continues to the remaining transports, including cleartext wsn (wsn
 // design §3); at the IP it stays terminal.
 func wrapDialIdentity(p vault.Profile, err error) error {
-	if h := p.DialHost(); h == p.Host && p.Host != "" && p.Host != p.IP {
-		return fmt.Errorf("%w: %v", ErrServerIdentityDomain, err)
+	if h := p.DialHost(); isDomainDial(p, h) {
+		return fmt.Errorf("%w: %w", ErrServerIdentityDomain, err)
 	}
-	return fmt.Errorf("%w: %v", ErrServerIdentity, err)
+	return fmt.Errorf("%w: %w", ErrServerIdentity, err)
 }
 
 // dialTLS connects to address (the dialed host) while verifying the cert
@@ -323,8 +336,17 @@ func wrapDialIdentity(p vault.Profile, err error) error {
 // the two is what lets a client reach the server by IP while the cert keeps
 // its domain SAN (design review 2026-10-11). Hostnames dial IPv4 first
 // (v4Addr). trustSystem widens the pool to system roots + pin (domain leg).
-func dialTLS(ctx context.Context, address, serverName string, port int, verifyCA []byte, cert *tls.Certificate, trustSystem bool) (io.ReadWriteCloser, error) {
-	cfg, err := clientTLSConfig(serverName, verifyCA, cert, trustSystem)
+type tlsDialOptions struct {
+	address     string
+	serverName  string
+	port        int
+	verifyCA    []byte
+	cert        *tls.Certificate
+	trustSystem bool
+}
+
+func dialTLS(ctx context.Context, o tlsDialOptions) (io.ReadWriteCloser, error) {
+	cfg, err := clientTLSConfig(o.serverName, o.verifyCA, o.cert, o.trustSystem)
 	if err != nil {
 		return nil, err
 	}
@@ -333,10 +355,10 @@ func dialTLS(ctx context.Context, address, serverName string, port int, verifyCA
 	// over instead of hanging the walk; the connection outlives this ctx.
 	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
-	c, err := d.DialContext(dctx, "tcp", net.JoinHostPort(v4Addr(address), strconv.Itoa(port)))
+	c, err := d.DialContext(dctx, "tcp", net.JoinHostPort(v4Addr(o.address), strconv.Itoa(o.port)))
 	if err != nil {
 		if isIdentityError(err) {
-			return nil, fmt.Errorf("%w: %v", ErrServerIdentity, err)
+			return nil, fmt.Errorf("%w: %w", ErrServerIdentity, err)
 		}
 		return nil, err
 	}

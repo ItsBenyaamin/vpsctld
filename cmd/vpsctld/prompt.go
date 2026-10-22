@@ -158,8 +158,8 @@ func wizardInit(stdin io.Reader, out io.Writer, s initSettings) (initSettings, e
 	if s.host, err = askLine(br, out, "domain (cert identity, blank if none)", s.host); err != nil {
 		return s, err
 	}
-	needIP := s.host == ""
-	if s.ip, err = askIP(br, out, "public IP (direct dial, blank if reverse-proxied only)", !needIP); err != nil {
+	optionalIP := s.host != ""
+	if s.ip, err = askIP(br, out, "public IP (direct dial, blank if reverse-proxied only)", optionalIP); err != nil {
 		return s, err
 	}
 	if s.host != "" {
