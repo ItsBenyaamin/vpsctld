@@ -104,3 +104,30 @@ type Data struct {
 	Sessions []SessionRec `json:"sessions"`
 	Settings Settings     `json:"settings"`
 }
+
+// Clone deep-copies the vault body, including every byte slice and session
+// log, so a snapshot can be read by a sync goroutine while the TUI edits the
+// live store.
+func (d Data) Clone() Data {
+	out := Data{
+		Profiles: make([]Profile, len(d.Profiles)),
+		Sessions: make([]SessionRec, len(d.Sessions)),
+		Settings: d.Settings,
+	}
+	for i, p := range d.Profiles {
+		p.ServerVerifyCA = append([]byte(nil), p.ServerVerifyCA...)
+		p.DeviceKey = append([]byte(nil), p.DeviceKey...)
+		p.DeviceCert = append([]byte(nil), p.DeviceCert...)
+		p.NoiseClientPriv = append([]byte(nil), p.NoiseClientPriv...)
+		p.NoiseServerPub = append([]byte(nil), p.NoiseServerPub...)
+		p.Passphrase = append([]byte(nil), p.Passphrase...)
+		p.Salt = append([]byte(nil), p.Salt...)
+		out.Profiles[i] = p
+	}
+	for i, r := range d.Sessions {
+		r.Transcript = append([]byte(nil), r.Transcript...)
+		r.TransferLog = append([]string(nil), r.TransferLog...)
+		out.Sessions[i] = r
+	}
+	return out
+}

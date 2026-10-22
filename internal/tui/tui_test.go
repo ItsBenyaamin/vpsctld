@@ -169,6 +169,7 @@ func TestSyncServeCodeFormat(t *testing.T) {
 	tm.Type("5")
 	waitFor(t, tm, "Serve")
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // select Serve (default)
+	tm.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	// The code is a bare 32-hex token; the sidebar layout puts other text
 	// on the line's left, so no ^ anchor.
 	re := regexp.MustCompile(`[0-9a-f]{32}`)
@@ -177,8 +178,8 @@ func TestSyncServeCodeFormat(t *testing.T) {
 	}, teatest.WithDuration(3*time.Second))
 }
 
-// TestSyncServeStartsOnEnter: Enter on the Serve option transitions to the
-// serving step with a 32-hex code and a live listener.
+// TestSyncServeStartsOnEnter: Enter on Serve asks for confirmation, then y
+// transitions to the serving step with a 32-hex code and a live listener.
 func TestSyncServeStartsOnEnter(t *testing.T) {
 	path := newTestVault(t, nil)
 	m := newModel(path)
@@ -191,6 +192,10 @@ func TestSyncServeStartsOnEnter(t *testing.T) {
 	m.page = pageSync
 	m.contentFocused = true
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.sync.step != syncServeConfirm || m.sync.listener != nil {
+		t.Fatalf("step=%d listener=%v, want confirmation before listening", m.sync.step, m.sync.listener)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	if m.sync.step != syncServing {
 		t.Fatalf("step=%d, want syncServing", m.sync.step)
 	}

@@ -16,11 +16,12 @@ import (
 // syncState: linear Serve / Join flow like Vault — operation select, then
 // stacked prompts. Esc steps back; two quick escs exit the page.
 const (
-	syncOp      = iota // Serve / Join select
-	syncAddr           // join: remote addr
-	syncCode           // join: pairing code
-	syncConfirm        // join: y/n diff confirm
-	syncServing        // serve: code + addrs on screen
+	syncOp           = iota // Serve / Join select
+	syncAddr                // join: remote addr
+	syncCode                // join: pairing code
+	syncConfirm             // join: y/n diff confirm
+	syncServeConfirm        // serve: warning + y/N
+	syncServing             // serve: code + addrs on screen
 )
 
 type syncState struct {
@@ -69,6 +70,13 @@ func (s *syncState) view(m *model) string {
 			out += "\n" + errStyle.Render(s.err) + "\n"
 		}
 		out += "\n" + hintJoin(hint("Enter", "join"), hint("Esc", "back"))
+		return out
+	case syncServeConfirm:
+		out := titleStyle.Render("sync — serve") + "\n\n"
+		out += "This listens on all network interfaces for up to 5 minutes and\n"
+		out += "offers your vault to anyone holding the one-time code.\n\n"
+		out += "Unplug from untrusted networks first. Start serving? [y/N] " + s.input.View() + "\n"
+		out += "\n" + hintJoin(hint("y", "serve"), hint("n/Esc", "cancel"))
 		return out
 	case syncConfirm:
 		out := titleStyle.Render("sync — join") + "\n\n"
@@ -166,13 +174,26 @@ func (m *model) updateSync(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.sync.op = m.sync.opSel.chosen()
 				m.sync.err = ""
 				if m.sync.op == "Serve" {
-					return m.startServe()
+					m.sync.step = syncServeConfirm
+					m.sync.input = newInput("y/N", false)
+					return m, nil
 				}
 				m.sync.step = syncAddr
 				m.sync.input = newInput("ip:port", false)
 				return m, nil
 			}
 			// Esc handled globally via syncBack.
+			return m, nil
+		case syncServeConfirm:
+			if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 {
+				switch msg.Runes[0] {
+				case 'y':
+					return m.startServe()
+				case 'n':
+					m.sync.step = syncOp
+					return m, nil
+				}
+			}
 			return m, nil
 		case syncConfirm:
 			if msg.Type == tea.KeyEnter {
@@ -226,6 +247,9 @@ func (m *model) syncBack() bool {
 		m.sync.input = newInput("ip:port", false)
 		m.sync.input.SetValue(m.sync.addr)
 		return true
+	case syncServeConfirm:
+		m.sync.step = syncOp
+		return true
 	case syncConfirm:
 		m.sync.step = syncCode
 		m.sync.input = newInput("code", false)
@@ -259,7 +283,7 @@ func (m *model) startServe() (tea.Model, tea.Cmd) {
 		addrs = append(addrs, l.Addr().String())
 	}
 	m.sync.addrs = addrs
-	data := *m.store.Data()
+	data := m.store.Data().Clone()
 	lsn := l
 	ch := m.waiting
 	return m, tea.Batch(
@@ -288,11 +312,11 @@ func (m *model) syncEnter() (tea.Model, tea.Cmd) {
 	case syncCode:
 		m.sync.code = val
 		addr := m.sync.addr
-		local := m.store.Data()
+		local := m.store.Data().Clone()
 		ch := m.waiting
 		m.sync.err = ""
 		return m, tea.Batch(func() tea.Msg {
-			data, diff, err := client.SyncJoin(addr, val, local)
+			data, diff, err := client.SyncJoin(addr, val, &local)
 			ch <- syncJoinResultMsg{data: data, diff: diff, err: err}
 			return nil
 		}, m.awaitMsg())
