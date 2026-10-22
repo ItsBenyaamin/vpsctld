@@ -158,7 +158,8 @@ func clientEnv(cfgDir string) []string {
 }
 
 // setupClient enrolls a fresh device into a vault under cfgDir.
-// fingerprint may be "" (auto-accept via y) or a CA/Noise hex fingerprint.
+// fingerprint may be "" (auto-accept via y) or the CA hex fingerprint (the
+// server's Noise fingerprint is passed too, as setup requires both).
 func setupClient(t *testing.T, srv *server, cfgDir, deviceName, fingerprint string) {
 	t.Helper()
 	bin := buildBinaries(t)
@@ -178,7 +179,7 @@ func setupClient(t *testing.T, srv *server, cfgDir, deviceName, fingerprint stri
 
 	args := []string{"setup", "--enroll", srv.enroll}
 	if fingerprint != "" {
-		args = append(args, "--fingerprint", fingerprint)
+		args = append(args, "--fingerprint", fingerprint, "--noise-fingerprint", srv.noiseFP)
 	}
 	cmd := exec.Command(bin.vpsctl, args...)
 	cmd.Env = clientEnv(cfgDir)

@@ -81,8 +81,9 @@ COMMANDS
   help        Print this text.
 
 EXAMPLES
-  vpsctl setup --enroll ./client.enroll --fingerprint <sha256>
-      Enroll, asserting the fingerprint so nothing is prompted.
+  vpsctl setup --enroll ./client.enroll \
+      --fingerprint <ca-sha256> --noise-fingerprint <noise-sha256>
+      Enroll, asserting BOTH fingerprints so nothing is prompted.
       With both a domain and an IP enrolled, setup asks which one
       to dial (pass --connect to skip the question).
 

@@ -209,7 +209,7 @@ func TestE2ESetupErrors(t *testing.T) {
 		wrong := "wrong-connection-secret-16"
 		stdin := wrong + "\ndev\n" + vaultPass + "\n" + vaultPass + "\n"
 		out, code := runClientStdin(t, cfgDir, stdin, "setup",
-			"--enroll", srv.enroll, "--fingerprint", srv.caFP)
+			"--enroll", srv.enroll, "--fingerprint", srv.caFP, "--noise-fingerprint", srv.noiseFP)
 		if code != 3 {
 			t.Fatalf("exit = %d, want 3, output:\n%s", code, out)
 		}
@@ -223,12 +223,25 @@ func TestE2ESetupErrors(t *testing.T) {
 		badFP := strings.Repeat("ab", 32)
 		stdin := connPass + "\ndev\n" + vaultPass + "\n" + vaultPass + "\n"
 		out, code := runClientStdin(t, cfgDir, stdin, "setup",
-			"--enroll", srv.enroll, "--fingerprint", badFP)
+			"--enroll", srv.enroll, "--fingerprint", badFP, "--noise-fingerprint", srv.noiseFP)
 		if code != 1 {
 			t.Fatalf("exit = %d, want 1 (generic), output:\n%s", code, out)
 		}
 		if !strings.Contains(out, "fingerprint does not match") {
 			t.Fatalf("want fingerprint mismatch, got:\n%s", out)
+		}
+	})
+
+	t.Run("one-fingerprint-rejected", func(t *testing.T) {
+		cfgDir := filepath.Join(t.TempDir(), "c")
+		stdin := connPass + "\ndev\n" + vaultPass + "\n" + vaultPass + "\n"
+		out, code := runClientStdin(t, cfgDir, stdin, "setup",
+			"--enroll", srv.enroll, "--fingerprint", srv.caFP)
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1, output:\n%s", code, out)
+		}
+		if !strings.Contains(out, "both --fingerprint") {
+			t.Fatalf("want both-fingerprints error, got:\n%s", out)
 		}
 	})
 }
@@ -578,23 +591,6 @@ func waitForOutput(t *testing.T, buf *syncOutput, substr string, timeout time.Du
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("output never contained %q within %v:\n%s", substr, timeout, buf.String())
-}
-
-// setupClientFromEnroll is setupClient against an arbitrary enroll path.
-func setupClientFromEnroll(t *testing.T, enrollPath, cfgDir, deviceName, fingerprint string) {
-	t.Helper()
-	bin := buildBinaries(t)
-	t.Setenv("XDG_CONFIG_HOME", cfgDir)
-	stdin := connPass + "\n" + deviceName + "\n" + vaultPass + "\n" + vaultPass + "\n"
-	cmd := exec.Command(bin.vpsctl, "setup", "--enroll", enrollPath, "--fingerprint", fingerprint)
-	cmd.Env = clientEnv(cfgDir)
-	cmd.Stdin = strings.NewReader(stdin)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("setup from enroll: %v\n%s", err, out.String())
-	}
 }
 
 // syncOutput is a concurrency-safe buffer that scrapes the serve code/addr.

@@ -72,13 +72,14 @@ func certSerialHex(certPEM []byte) (string, error) {
 
 // SetupOpts configures Setup (spec §6.2, H3 fingerprint verification).
 type SetupOpts struct {
-	EnrollPath  string // empty → prompt
-	Fingerprint string // non-empty → assert against CA or Noise fingerprint instead of prompting
-	Add         bool   // enroll into an existing vault
-	Connect     string // "domain"/"ip"/"" — pins the address used for enrollment and stored on the profile
-	DeviceName  string // empty → prompt
-	Stdin       io.Reader
-	Stdout      io.Writer
+	EnrollPath       string // empty → prompt
+	Fingerprint      string // expected CA fingerprint; requires NoiseFingerprint
+	NoiseFingerprint string // expected Noise fingerprint; requires Fingerprint
+	Add              bool   // enroll into an existing vault
+	Connect          string // "domain"/"ip"/"" — pins the address used for enrollment and stored on the profile
+	DeviceName       string // empty → prompt
+	Stdin            io.Reader
+	Stdout           io.Writer
 }
 
 // Setup runs first-run (or --add) enrollment: enroll file → H3 fingerprint
@@ -198,9 +199,14 @@ func setupTarget(o SetupOpts, p *Prompter, out io.Writer) (*pki.EnrollFile, stri
 		}
 		fmt.Fprintln(out)
 	}
-	if fp := strings.ToLower(strings.TrimSpace(o.Fingerprint)); fp != "" {
-		if fp != caFP && fp != noiseFP {
-			return nil, "", setupEndpoint{}, errors.New("fingerprint does not match — expected the SHA-256 shown by vpsctld init")
+	caWant := strings.ToLower(strings.TrimSpace(o.Fingerprint))
+	noiseWant := strings.ToLower(strings.TrimSpace(o.NoiseFingerprint))
+	if caWant != "" || noiseWant != "" {
+		if caWant == "" || noiseWant == "" {
+			return nil, "", setupEndpoint{}, errors.New("both --fingerprint (CA) and --noise-fingerprint are required")
+		}
+		if caWant != caFP || noiseWant != noiseFP {
+			return nil, "", setupEndpoint{}, errors.New("fingerprint does not match — expected both SHA-256 values shown by vpsctld init")
 		}
 	} else {
 		ok, err := p.Confirm("fingerprints match the server's vpsctld init output? [y/N] ")

@@ -196,7 +196,8 @@ func cmdSetup(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	enroll := fs.String("enroll", "", "path to client.enroll")
-	fp := fs.String("fingerprint", "", "expected CA/Noise fingerprint (skips the confirm prompt)")
+	fp := fs.String("fingerprint", "", "expected CA SHA-256 (requires --noise-fingerprint)")
+	noiseFP := fs.String("noise-fingerprint", "", "expected Noise SHA-256 (requires --fingerprint)")
 	add := fs.Bool("add", false, "enroll this machine as another device")
 	connect := connectFlag(fs)
 	if err := fs.Parse(args); err != nil {
@@ -206,7 +207,8 @@ func cmdSetup(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 		return 1, err
 	}
 	if err := client.Setup(client.SetupOpts{
-		EnrollPath: *enroll, Fingerprint: *fp, Add: *add, Connect: *connect,
+		EnrollPath: *enroll, Fingerprint: *fp, NoiseFingerprint: *noiseFP,
+		Add: *add, Connect: *connect,
 		Stdin: stdin, Stdout: stdout,
 	}); err != nil {
 		return fail(err)
