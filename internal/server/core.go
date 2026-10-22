@@ -155,8 +155,9 @@ func (c *Core) authFail(ip string) {
 }
 
 // authSucceed clears the IP's failure state and the global budget block
-// after a successful authentication (spec §4 invariant 8: availability-first
-// — a legitimate success proves the block is harming the real operator).
+// after authentication AND authorization (spec §4 invariant 8:
+// availability-first — a legitimate success proves the block is harming the
+// real operator; a revoked or unlisted device must not clear it).
 func (c *Core) authSucceed(ip string) {
 	if !isLoopback(ip) {
 		c.throttle.Succeed(ip)
@@ -212,10 +213,6 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 			c.authFail(meta.ClientIP) // H1: a failed challenge burns throttle + budget
 			return errAuthFailed
 		}
-		// The challenge proved the passphrase (or HMAC transcript on the http
-		// transport): reset both failure counters so blocks only ever cover
-		// repeated *failures*, never a working session's follow-ups.
-		c.authSucceed(meta.ClientIP)
 	} else if !meta.PassphraseOK {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
 		log.Printf("authentication failed from %s: transport proved no passphrase (http=%v noise=%v serial=%q)",
@@ -275,6 +272,7 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 			c.authFail(meta.ClientIP)
 			return errAuthFailed
 		}
+		c.authSucceed(meta.ClientIP)
 		return c.handleEnroll(cc.fw, h, meta.ClientIP)
 	}
 
@@ -286,6 +284,9 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 		c.authFail(meta.ClientIP) // revoked-device retries must burn too (review #4)
 		return errNotAuthorized
 	}
+	// Only an authorized identity clears the failure counters. Clearing at
+	// challenge time let an authenticated-but-revoked device erase a block.
+	c.authSucceed(meta.ClientIP)
 
 	// 6. session-kind matrix
 	switch h.Session {

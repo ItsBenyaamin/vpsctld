@@ -114,6 +114,27 @@ func TestEnrollProofBindsHelloMaterial(t *testing.T) {
 	}
 }
 
+func TestThrottleMapIsBounded(t *testing.T) {
+	th := NewThrottle(5, time.Minute)
+	for i := 0; i < maxThrottleEntries*2; i++ {
+		th.Fail(string(rune(i)))
+	}
+	if n := len(th.entries); n > maxThrottleEntries {
+		t.Fatalf("throttle map grew to %d entries", n)
+	}
+}
+
+func TestBudgetBackoffCapped(t *testing.T) {
+	b := NewBudget(1, 25*time.Hour)
+	for i := 0; i < 12; i++ {
+		b.blockedTo = time.Time{}
+		b.Fail()
+		if d := time.Until(b.blockedTo); d > maxBudgetBackoff+time.Second {
+			t.Fatalf("backoff = %v, want <= %v", d, maxBudgetBackoff)
+		}
+	}
+}
+
 func TestGlobalBudget(t *testing.T) {
 	b := NewBudget(3, time.Minute)
 	b.Fail()

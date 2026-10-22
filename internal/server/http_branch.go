@@ -131,11 +131,6 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		c.authFail(hostOf(r.RemoteAddr)) // H1: transcript HMAC failure
 		return
 	}
-	// The transcript HMAC is this transport's challenge equivalent: clear
-	// both failure counters (spec §4 invariant 8 — availability-first),
-	// exactly like the TLS challenge path does in ServeConn.
-	c.authSucceed(hostOf(r.RemoteAddr))
-
 	resp := &respConn{}
 	fw := newFrameWriter(resp)
 	meta := ConnMeta{

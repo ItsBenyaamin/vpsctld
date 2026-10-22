@@ -12,6 +12,8 @@ type throttleEntry struct {
 
 // Throttle counts auth failures per key (IP) within a sliding window.
 // maxFails failures inside window blocks the key until the window expires.
+const maxThrottleEntries = 4096
+
 type Throttle struct {
 	mu      sync.Mutex
 	max     int
@@ -45,10 +47,32 @@ func (t *Throttle) Fail(key string) {
 	defer t.mu.Unlock()
 	e, ok := t.entries[key]
 	if !ok || time.Since(e.first) > t.window {
+		t.makeRoom()
 		t.entries[key] = &throttleEntry{fails: 1, first: time.Now()}
 		return
 	}
 	e.fails++
+}
+
+// makeRoom keeps an IP spray from growing the map without bound. Expired
+// entries go first; if the map is still full, one live key is evicted (the
+// global budget remains the backstop for that IP).
+func (t *Throttle) makeRoom() {
+	if len(t.entries) < maxThrottleEntries {
+		return
+	}
+	now := time.Now()
+	for k, e := range t.entries {
+		if now.Sub(e.first) > t.window {
+			delete(t.entries, k)
+		}
+	}
+	if len(t.entries) >= maxThrottleEntries {
+		for k := range t.entries {
+			delete(t.entries, k)
+			break
+		}
+	}
 }
 
 // Succeed clears the key's failure state after a success.
@@ -58,9 +82,13 @@ func (t *Throttle) Succeed(key string) {
 	delete(t.entries, key)
 }
 
+// maxBudgetBackoff caps exponential backoff so a long attack cannot lock the
+// daemon out for days once the client is fixed.
+const maxBudgetBackoff = 24 * time.Hour
+
 // Budget is a server-wide failure budget (spec §4 invariant 6): once max
 // fails occur inside the window, everything is blocked; repeated overflow
-// doubles the blocked duration (exponential backoff).
+// doubles the blocked duration (exponential backoff), capped at 24h.
 type Budget struct {
 	mu        sync.Mutex
 	max       int
@@ -98,6 +126,9 @@ func (b *Budget) Fail() {
 			b.backoff = b.window
 		} else {
 			b.backoff *= 2
+		}
+		if b.backoff > maxBudgetBackoff {
+			b.backoff = maxBudgetBackoff
 		}
 		b.blockedTo = now.Add(b.backoff)
 		b.fails = nil
