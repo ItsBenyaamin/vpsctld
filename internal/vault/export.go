@@ -3,7 +3,6 @@ package vault
 import (
 	"bytes"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 
@@ -20,9 +19,10 @@ var (
 
 // Export seals a whole vault under a fresh export passphrase:
 // VPSX ‖ ver ‖ 16B salt ‖ 12B nonce ‖ GCM(auth.KDF(passphrase, salt), JSON(d)).
-// The nonce is 4B per-file salt ‖ u64 counter (spec §4.9), fixed at 0 here
-// because each export derives a fresh key from a fresh salt.
 func Export(d Data, passphrase string) ([]byte, error) {
+	if err := ValidatePassword(passphrase); err != nil {
+		return nil, err
+	}
 	pt, err := json.Marshal(d)
 	if err != nil {
 		return nil, err
@@ -31,13 +31,10 @@ func Export(d Data, passphrase string) ([]byte, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	nonceSalt := make([]byte, 4)
-	if _, err := rand.Read(nonceSalt); err != nil {
+	nonce := make([]byte, nonceLen)
+	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	nonce := make([]byte, nonceLen)
-	copy(nonce, nonceSalt)
-	binary.BigEndian.PutUint64(nonce[4:], 0)
 
 	key := auth.KDF(passphrase, salt)
 	gcm, err := newGCM(key)

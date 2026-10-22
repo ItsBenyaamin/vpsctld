@@ -25,6 +25,12 @@ func sampleData() Data {
 }
 
 // Round-trip with nested profiles+sessions preserves every field.
+func TestExportRejectsEmptyPassphrase(t *testing.T) {
+	if _, err := Export(sampleData(), ""); err == nil {
+		t.Fatal("empty export passphrase accepted")
+	}
+}
+
 func TestExportRoundTrip(t *testing.T) {
 	in := sampleData()
 	blob, err := Export(in, "export-pass")

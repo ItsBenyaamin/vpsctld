@@ -27,6 +27,15 @@ const (
 	nonceLen  = 12
 )
 
+// ValidatePassword rejects the empty passphrase shared by Create, re-key and
+// export. Open deliberately returns ErrWrongPassword for an empty attempt.
+func ValidatePassword(password string) error {
+	if password == "" {
+		return errors.New("empty password")
+	}
+	return nil
+}
+
 var (
 	ErrExists        = errors.New("vault already exists")
 	ErrWrongPassword = errors.New("wrong password")
@@ -40,21 +49,22 @@ var (
 // Store is an open, locked vault. The inter-process lockfile is held from
 // Create/Open until Close; Save is mutex-guarded for intra-process use.
 type Store struct {
-	mu        sync.Mutex
-	path      string
-	key       []byte // 32B Argon2id key (zeroed on Close)
-	gcm       cipher.AEAD
-	salt      []byte
-	nonceSalt []byte // 4B per-file random, never rotates
-	bcHash    []byte
-	counter   uint64
-	data      Data
-	closed    bool
+	mu     sync.Mutex
+	path   string
+	key    []byte // 32B Argon2id key (zeroed on Close)
+	gcm    cipher.AEAD
+	salt   []byte
+	bcHash []byte
+	data   Data
+	closed bool
 }
 
 // Create makes a new vault at path (fails ErrExists if present) and returns
 // it locked. bcrypt cost 12; file written 0600 (spec §6.1).
 func Create(path, password string) (*Store, error) {
+	if err := ValidatePassword(password); err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(path); err == nil {
 		return nil, ErrExists
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -77,11 +87,7 @@ func Create(path, password string) (*Store, error) {
 		}
 	}()
 	s.salt = make([]byte, saltLen)
-	s.nonceSalt = make([]byte, 4)
 	if _, err = rand.Read(s.salt); err != nil {
-		return nil, err
-	}
-	if _, err = rand.Read(s.nonceSalt); err != nil {
 		return nil, err
 	}
 	if s.bcHash, err = bcrypt.GenerateFromPassword(bcryptInput(password), bcryptCst); err != nil {
@@ -144,13 +150,11 @@ func Open(path, password string) (*Store, error) {
 		return nil, ErrCorrupted
 	}
 	s := &Store{
-		path:      path,
-		salt:      salt,
-		bcHash:    bcHash,
-		key:       key,
-		gcm:       gcm,
-		nonceSalt: append([]byte(nil), nonce[:4]...),
-		counter:   binary.BigEndian.Uint64(nonce[4:]),
+		path:   path,
+		salt:   salt,
+		bcHash: bcHash,
+		key:    key,
+		gcm:    gcm,
 	}
 	if err := json.Unmarshal(pt, &s.data); err != nil {
 		zero(key)
@@ -172,15 +176,11 @@ func (s *Store) ChangePassword(newPass string) error {
 	if s.closed {
 		return ErrClosed
 	}
-	if newPass == "" {
-		return errors.New("empty password")
-	}
-	salt := make([]byte, saltLen)
-	nonceSalt := make([]byte, 4)
-	if _, err := rand.Read(salt); err != nil {
+	if err := ValidatePassword(newPass); err != nil {
 		return err
 	}
-	if _, err := rand.Read(nonceSalt); err != nil {
+	salt := make([]byte, saltLen)
+	if _, err := rand.Read(salt); err != nil {
 		return err
 	}
 	bcHash, err := bcrypt.GenerateFromPassword(bcryptInput(newPass), bcryptCst)
@@ -194,13 +194,13 @@ func (s *Store) ChangePassword(newPass string) error {
 		return err
 	}
 	zero(s.key)
-	s.salt, s.bcHash, s.nonceSalt, s.key, s.gcm = salt, bcHash, nonceSalt, key, gcm
+	s.salt, s.bcHash, s.key, s.gcm = salt, bcHash, key, gcm
 	return s.writeLocked()
 }
 
 // Save atomically rewrites the vault (temp file + rename, no .tmp left
-// behind). The GCM nonce is per-file random salt ‖ ever-incrementing counter
-// (spec §4.9) — never reused, no birthday risk on unbounded saves.
+// behind). Each save samples a fresh 96-bit random GCM nonce, so restoring or
+// copying an older vault file cannot make later saves reuse a nonce.
 func (s *Store) Save() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -231,10 +231,10 @@ func (s *Store) writeLocked() error {
 	if err != nil {
 		return err
 	}
-	s.counter++
 	nonce := make([]byte, nonceLen)
-	copy(nonce, s.nonceSalt)
-	binary.BigEndian.PutUint64(nonce[4:], s.counter)
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
 	ct := s.gcm.Seal(nil, nonce, pt, nil)
 	buf := make([]byte, 0, 4+1+saltLen+2+len(s.bcHash)+nonceLen+len(ct))
 	buf = append(buf, magic...)

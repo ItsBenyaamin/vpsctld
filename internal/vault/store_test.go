@@ -252,9 +252,9 @@ func TestBcryptCostIs12(t *testing.T) {
 	}
 }
 
-// Nonce = 4B per-file salt ‖ u64 counter (spec §4.9): two saves of the same
-// store must never reuse a nonce, and the counter must survive reopen.
-func TestNonceCounterNeverReuses(t *testing.T) {
+// Every save samples a fresh nonce; reopening (or rolling the file back)
+// must never repeat one.
+func TestNonceFreshOnEverySave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "vault.vpv")
 	s, err := Create(path, "pw")
 	if err != nil {
@@ -283,11 +283,7 @@ func TestNonceCounterNeverReuses(t *testing.T) {
 		}
 		seen[string(n)] = true
 	}
-	// Reopen: counter continues, does not restart at 1.
-	if err := s.Save(); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	before := nonces()
+	// Reopen: a fresh nonce, not a resumed counter value.
 	s.Close()
 	s2, err := Open(path, "pw")
 	if err != nil {
@@ -297,9 +293,15 @@ func TestNonceCounterNeverReuses(t *testing.T) {
 	if err := s2.Save(); err != nil {
 		t.Fatalf("Save after reopen: %v", err)
 	}
-	after := nonces()
-	if bytes.Equal(before, after) {
-		t.Fatal("counter restarted after reopen — nonce would be reused")
+	n := nonces()
+	if seen[string(n)] {
+		t.Fatal("nonce reused after reopen")
+	}
+}
+
+func TestEmptyVaultPasswordRejected(t *testing.T) {
+	if _, err := Create(filepath.Join(t.TempDir(), "vault.vpv"), ""); err == nil {
+		t.Fatal("empty vault password accepted")
 	}
 }
 
