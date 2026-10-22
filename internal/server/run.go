@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -32,7 +33,27 @@ func exitCodeFromWait(err error) int {
 // Every response frame is recorded for §5.9 replay, and exactly one TypeExit
 // is written — even when the command cannot start (spec §5.7).
 func (c *Core) run(cc connCtx) error {
-	cmd := exec.CommandContext(cc.ctx, "/bin/bash", "-c", cc.h.Cmd)
+	// A run session never consumes stdin, so without this watcher a client
+	// that disappears leaves a silent command running forever. Any read
+	// error means the peer is gone; cancel kills the process.
+	rctx, cancel := context.WithCancel(cc.ctx)
+	defer cancel()
+	// respConn (HTTP one-shot) is write-only: its Read is immediate EOF, so a
+	// watcher there would kill every command. Those requests carry their own
+	// cancellation instead.
+	if _, writeOnly := cc.rw.(*respConn); !writeOnly {
+		go func() {
+			var b [512]byte
+			for {
+				if _, err := cc.rw.Read(b[:]); err != nil {
+					cancel()
+					return
+				}
+			}
+		}()
+	}
+
+	cmd := exec.CommandContext(rctx, "/bin/bash", "-c", cc.h.Cmd)
 	// ssh parity: remote commands inherit the client's TERM (colors).
 	if cc.h.Term != "" {
 		cmd.Env = append(os.Environ(), "TERM="+cc.h.Term)

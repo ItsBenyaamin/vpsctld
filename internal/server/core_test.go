@@ -488,3 +488,23 @@ func TestCloseOnIdlePrefersTransportHook(t *testing.T) {
 		t.Fatalf("idle close used Close=%v hook=%v, want hook only", p.closed, p.idle)
 	}
 }
+
+func TestRunDiesWhenClientDisconnects(t *testing.T) {
+	c, dev := testCore(t)
+	cli, done := startConn(c, ConnMeta{NeedsChallenge: true, PeerSerial: dev.Serial, PeerPub: dev.TlsPub})
+	challenge(t, cli)
+	hello(t, cli, protocol.Hello{Session: "run", OpID: hexOpID(t), Cmd: "sleep 30"})
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeAck {
+		t.Fatalf("want Ack, got %#02x", typ)
+	}
+	start := time.Now()
+	_ = cli.Close()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("run session survived client disconnect")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("disconnect teardown took %v", d)
+	}
+}
