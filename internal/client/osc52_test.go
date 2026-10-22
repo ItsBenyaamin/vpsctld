@@ -27,6 +27,16 @@ func TestOSCFilterStripsPrivateModeCSI(t *testing.T) {
 		{"t\x1b]0;evil title\x07t", "tt"},
 		// OSC 8 hyperlink dropped
 		{"h\x1b]8;;http://evil\x07click\x1b]8;;\x07h", "hclickh"},
+		// DCS / APC / PM / SOS strings dropped whole
+		{"a\x1bP+q544e\x1b\\b", "ab"},
+		{"a\x1b_Gi=1;AAAA\x1b\\b", "ab"},
+		{"a\x1b^private\x1b\\b", "ab"},
+		{"a\x1bXstart\x1b\\b", "ab"},
+		// 8-bit C1 forms cannot bypass the filter
+		{"a\u009d0;title\u009cb", "ab"},
+		{"a\u0090dcs\u009cb", "ab"},
+		{"a\u009b?1049hb", "ab"},
+		{"a\u009b31mred", "a\x1b[31mred"},
 	}
 
 	for _, tc := range cases {

@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"vpscontroller/internal/config"
+	"vpscontroller/internal/display"
 	"vpscontroller/internal/vault"
 )
 
@@ -101,7 +102,7 @@ func (m *model) profileInner() string {
 		return out
 	}
 	row := func(label, value string) string {
-		return labelStyle.Render(fmt.Sprintf("%-14s", label)) + valueStyle.Render(value) + "\n"
+		return labelStyle.Render(fmt.Sprintf("%-14s", label)) + valueStyle.Render(display.Text(value)) + "\n"
 	}
 	out += row("Name", p.Name)
 	out += row("Host", orDash(p.Host)+"  "+dimStyle.Render("(cert identity)"))
@@ -109,11 +110,12 @@ func (m *model) profileInner() string {
 	out += "\n"
 	var b strings.Builder
 	for i, e := range profileFields {
-		line := fmt.Sprintf("%-14s%s", e.label, editValue(p, i))
+		value := display.Text(editValue(p, i))
+		line := fmt.Sprintf("%-14s%s", e.label, value)
 		if i == m.settings.profile.cursor {
 			b.WriteString(selStyle.Render("> "+line) + "\n")
 		} else {
-			b.WriteString("  " + labelStyle.Render(fmt.Sprintf("%-14s", e.label)) + valueStyle.Render(editValue(p, i)) + "\n")
+			b.WriteString("  " + labelStyle.Render(fmt.Sprintf("%-14s", e.label)) + valueStyle.Render(value) + "\n")
 		}
 	}
 	out += b.String()

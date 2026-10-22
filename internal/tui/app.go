@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"vpscontroller/internal/auth"
+	"vpscontroller/internal/display"
 	"vpscontroller/internal/vault"
 )
 
@@ -380,7 +381,7 @@ func (m *model) View() string {
 	}
 	// Inline error (never the status bar).
 	if m.pageErr != "" {
-		content += "\n\n" + errStyle.Render(m.pageErr)
+		content += "\n\n" + errStyle.Render(display.Text(m.pageErr))
 	}
 	return m.layout(content)
 }
@@ -534,7 +535,7 @@ func (m *model) statusBar() string {
 	}
 	s := fmt.Sprintf("%s · %s · vault unlocked", name, focus)
 	if m.notice != "" {
-		s += "  |  " + m.notice
+		s += "  |  " + display.Text(m.notice)
 	}
 	return m.statusBarWidth(s)
 }

@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"vpscontroller/internal/display"
 )
 
 // selectState is a vertical selectable list (up/down/enter) shared by the
@@ -24,6 +26,7 @@ func (s selectState) inner() string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(s.title) + "\n\n")
 	for i, opt := range s.options {
+		opt = display.Text(opt)
 		if i == s.cursor {
 			b.WriteString(selStyle.Render("> "+opt) + "\n")
 		} else {

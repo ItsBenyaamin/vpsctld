@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"vpscontroller/internal/display"
 	"vpscontroller/internal/vault"
 )
 
@@ -46,9 +47,10 @@ func (s sessionsState) view(m *model) string {
 		b.WriteString(dimStyle.Render("(no sessions)") + "\n")
 	}
 	for i, r := range recs {
-		line := fmt.Sprintf("  %s  [%s]  %s", r.Name, r.Kind, r.UpdatedAt.Format("2006-01-02 15:04"))
+		name, kind := display.Text(r.Name), display.Text(r.Kind)
+		line := fmt.Sprintf("  %s  [%s]  %s", name, kind, r.UpdatedAt.Format("2006-01-02 15:04"))
 		if i == s.cursor {
-			line = selStyle.Render("> " + r.Name + "  [" + r.Kind + "]  " + r.UpdatedAt.Format("2006-01-02 15:04"))
+			line = selStyle.Render("> " + name + "  [" + kind + "]  " + r.UpdatedAt.Format("2006-01-02 15:04"))
 		}
 		b.WriteString(line + "\n")
 	}

@@ -4,9 +4,10 @@ package client
 // stream on every output path (spec §4.14), and — for output that does not
 // drive a live PTY — terminal mode reconfiguration as well (M-2):
 //
-//   - OSC sequences (ESC ] … BEL/ST): every OSC is dropped on every path,
+//   - OSC, DCS, APC, PM and SOS strings are dropped on every path,
 //     including OSC 52 clipboard writes, OSC 0/2 title rewrites, and OSC 8
-//     hyperlink injection.
+//     hyperlink injection. The C1 forms (0x90/0x98/0x9b/0x9d/0x9e/0x9f) are
+//     handled too, so an 8-bit control cannot bypass the filter.
 //   - DEC private-mode CSI toggles (ESC [ ? … h|l): dropped whole for non-PTY
 //     output (`run` results, recorded transcripts) — bracketed paste, focus
 //     reporting, alt-screen and flow-control modes belong to the local
@@ -75,7 +76,34 @@ const (
 	csiGround    // saw ESC [ — deciding whether it is a private-mode toggle
 	csiPrivate   // inside ESC [ ? <digits>, awaiting the final byte
 	csiSGR       // sgrOnly: inside ESC [ <params>, awaiting final byte
+	utf8C1Lead   // saw 0xC2 — possible UTF-8 encoding of a C1 control
+	oscC1Lead    // saw 0xC2 inside a control string — possible UTF-8 ST
 )
+
+// c1 handles one C1 control byte (raw or the low byte of a UTF-8 C2 pair).
+// CSI is reconstructed for live PTY/TUI modes; strings are swallowed.
+func (f *oscFilter) c1(b byte, out *[]byte) {
+	switch b {
+	case 0x9b: // CSI
+		if f.allowPrivateMode {
+			*out = append(*out, 0x1b, '[')
+			f.state = oscGround
+		} else if f.sgrOnly {
+			f.csiBuf = f.csiBuf[:0]
+			f.state = csiSGR
+		} else {
+			f.state = csiGround
+		}
+	case 0x9d: // OSC
+		f.state = oscBody
+	case 0x90, 0x98, 0x9e, 0x9f: // DCS / SOS / PM / APC
+		f.state = oscBody
+	case 0x9c: // ST on its own — nothing to terminate
+		f.state = oscGround
+	default: // other C1 controls
+		f.state = oscGround
+	}
+}
 
 func (f *oscFilter) filter(p []byte) []byte {
 	var out []byte
@@ -87,16 +115,33 @@ func (f *oscFilter) filter(p []byte) []byte {
 		}
 		switch f.state {
 		case oscGround:
-			if b == 0x1b {
+			switch {
+			case b == 0x1b:
 				f.state = oscEsc
-				continue
+			case b == 0xc2: // UTF-8 lead for U+0080..U+009F
+				f.state = utf8C1Lead
+			case b >= 0x80 && b <= 0x9f: // raw C1 control
+				f.c1(b, &out)
+			default:
+				out = append(out, b)
 			}
-			out = append(out, b)
+			continue
+		case utf8C1Lead:
+			if b >= 0x80 && b <= 0x9f {
+				f.c1(b, &out)
+			} else {
+				out = append(out, 0xc2, b)
+				f.state = oscGround
+			}
+			continue
 		case oscEsc:
 			switch b {
 			case ']':
 				f.state = oscBody
 				continue // ESC ] emitted never — start of OSC
+			case 'P', 'X', '^', '_': // DCS / SOS / PM / APC
+				f.state = oscBody
+				continue
 			case '[':
 				if f.allowPrivateMode {
 					// Live PTY (M-2): reconstruct the held ESC [ and let
@@ -120,10 +165,18 @@ func (f *oscFilter) filter(p []byte) []byte {
 			}
 		case oscBody:
 			switch b {
-			case 0x07: // BEL terminator
+			case 0x07, 0x9c: // BEL / C1 ST terminator
 				f.state = oscGround
 			case 0x1b:
 				f.state = oscEscInBody
+			case 0xc2: // possible UTF-8 C1 ST (U+009C)
+				f.state = oscC1Lead
+			}
+		case oscC1Lead:
+			if b == 0x9c {
+				f.state = oscGround
+			} else {
+				f.state = oscBody
 			}
 		case oscEscInBody:
 			if b == '\\' { // ST (ESC \) terminates
