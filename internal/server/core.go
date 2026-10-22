@@ -195,8 +195,9 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 	setDeadline(dl, time.Now().Add(time.Duration(c.cfg.HandshakeSec)*time.Second))
 
 	// 2. transport auth proof
+	var nonce []byte
 	if meta.NeedsChallenge {
-		nonce := make([]byte, 32)
+		nonce = make([]byte, 32)
 		if _, err := rand.Read(nonce); err != nil {
 			return err
 		}
@@ -235,7 +236,7 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 	setDeadline(dl, time.Time{})
 	fw.armIdle(rw, time.Duration(c.cfg.IdleSec)*time.Second)
 
-	return c.serveAfterHello(connCtx{ctx: ctx, fw: fw, rw: rw, h: h}, meta, nil)
+	return c.serveAfterHello(connCtx{ctx: ctx, fw: fw, rw: rw, h: h, nonce: nonce}, meta, nil)
 }
 
 // connCtx is the per-connection bundle every post-Hello handler needs.
@@ -245,6 +246,7 @@ type connCtx struct {
 	rw    io.ReadWriteCloser
 	entry *opEntry
 	h     protocol.Hello
+	nonce []byte
 }
 
 // serveAfterHello is everything ServeConn does after the Hello frame —
@@ -265,6 +267,14 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 	// gate (bootstrap: no cert exists yet) and the session slot (bounded:
 	// one CSR, one response — spec §5.3, §5.10)
 	if h.Session == "enroll" {
+		// HTTP enrollment carries no challenge nonce; refuse it rather than
+		// accept an unbound proof.
+		if len(cc.nonce) == 0 || !auth.VerifyEnrollProof(c.verifier, cc.nonce, &h) {
+			_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
+			log.Printf("authentication failed from %s: enrollment proof mismatch", meta.ClientIP)
+			c.authFail(meta.ClientIP)
+			return errAuthFailed
+		}
 		return c.handleEnroll(cc.fw, h, meta.ClientIP)
 	}
 

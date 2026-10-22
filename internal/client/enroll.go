@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"vpscontroller/internal/auth"
 	"vpscontroller/internal/pki"
 	"vpscontroller/internal/protocol"
 )
@@ -114,7 +115,8 @@ func enrollVia(ctx context.Context, o EnrollOptions, dial func(context.Context) 
 		}
 	}
 	w := protocol.NewFrameWriter(rw)
-	if err := doChallenge(rw, w, o.Verifier); err != nil {
+	nonce, err := doChallengeNonce(rw, w, o.Verifier)
+	if err != nil {
 		return nil, err
 	}
 	op, err := freshOpID()
@@ -129,6 +131,7 @@ func enrollVia(ctx context.Context, o EnrollOptions, dial func(context.Context) 
 		NoisePub:   noisePubOf(o.NoisePriv),
 		DeviceName: o.DeviceName,
 	}
+	hello.Proof = auth.EnrollProof(o.Verifier, nonce, &hello)
 	if err := w.JSON(protocol.TypeHello, hello); err != nil {
 		return nil, err
 	}

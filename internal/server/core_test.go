@@ -107,8 +107,9 @@ func readFrameT(t *testing.T, cli net.Conn) (protocol.Type, []byte) {
 	return typ, payload
 }
 
-// challenge performs the server Challenge → Response round.
-func challenge(t *testing.T, cli net.Conn) {
+// challenge performs the server Challenge → Response round and returns the
+// nonce so enrollment tests can bind their Hello proof to it.
+func challenge(t *testing.T, cli net.Conn) []byte {
 	t.Helper()
 	typ, nonce := readFrameT(t, cli)
 	if typ != protocol.TypeChallenge || len(nonce) != 32 {
@@ -119,6 +120,7 @@ func challenge(t *testing.T, cli net.Conn) {
 		t.Fatalf("response: %v", err)
 	}
 	_ = cli.SetDeadline(time.Time{})
+	return nonce
 }
 
 // hello writes a Hello, defaulting Ts to now unless the test set one.
@@ -242,7 +244,8 @@ func TestDuplicateOpIDNeverReexecutes(t *testing.T) {
 // persisted under the config lock (C3) and mirrored into the snapshot.
 func TestEnrollSignsCSRAndAddsDevice(t *testing.T) {
 	c, _ := enrollCore(t)
-	cli, _ := startConn(c, ConnMeta{PassphraseOK: true})
+	cli, _ := startConn(c, ConnMeta{NeedsChallenge: true})
+	nonce := challenge(t, cli)
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -255,10 +258,12 @@ func TestEnrollSignsCSRAndAddsDevice(t *testing.T) {
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
 	noisePub := bytes.Repeat([]byte{9}, 32)
 
-	hello(t, cli, protocol.Hello{
+	h := protocol.Hello{
 		Session: "enroll", OpID: hexOpID(t),
 		CSR: csrPEM, NoisePub: noisePub, DeviceName: "laptop",
-	})
+	}
+	h.Proof = auth.EnrollProof(testVerifier, nonce, &h)
+	hello(t, cli, h)
 	typ, out := readFrameT(t, cli)
 	if typ != protocol.TypeStdout || !bytes.Contains(out, []byte("BEGIN CERTIFICATE")) {
 		t.Fatalf("want cert stdout, got %#02x %s", typ, out)
@@ -351,7 +356,8 @@ func TestEnrollBypassesSessionCap(t *testing.T) {
 	defer func() { _ = shell.Close(); <-shellDone }()
 
 	// Enroll must succeed anyway — never "server busy".
-	cli, _ := startConn(c, ConnMeta{PassphraseOK: true})
+	cli, _ := startConn(c, ConnMeta{NeedsChallenge: true})
+	nonce := challenge(t, cli)
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -360,12 +366,14 @@ func TestEnrollBypassesSessionCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hello(t, cli, protocol.Hello{
+	h := protocol.Hello{
 		Session: "enroll", OpID: hexOpID(t),
 		CSR:        pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}),
 		NoisePub:   bytes.Repeat([]byte{9}, 32),
 		DeviceName: "laptop-while-busy",
-	})
+	}
+	h.Proof = auth.EnrollProof(testVerifier, nonce, &h)
+	hello(t, cli, h)
 	typ, out := readFrameT(t, cli)
 	if typ != protocol.TypeStdout || !bytes.Contains(out, []byte("BEGIN CERTIFICATE")) {
 		t.Fatalf("enroll while busy: want cert stdout, got %#02x %s", typ, out)

@@ -20,30 +20,37 @@ var ErrServerBusy = errors.New("server busy — another session is active")
 // connection: read Challenge(32-byte nonce), answer HMAC(verifier, nonce).
 // A rejected response (TypeError) surfaces as the stable auth message.
 func doChallenge(rw io.Reader, w *protocol.FrameWriter, verifier []byte) error {
+	_, err := doChallengeNonce(rw, w, verifier)
+	return err
+}
+
+// doChallengeNonce is doChallenge plus the nonce, for callers that must bind
+// later material (enrollment) to this exact challenge.
+func doChallengeNonce(rw io.Reader, w *protocol.FrameWriter, verifier []byte) ([]byte, error) {
 	typ, nonce, err := protocol.ReadFrame(rw)
 	if err != nil {
 		debugf("challenge read failed: %v", err)
 		// no frame at all is transport-class (server dropped us — throttle,
 		// restart, censorship), never an auth verdict: it must fail over
-		return fmt.Errorf("waiting for server: %w", err)
+		return nil, fmt.Errorf("waiting for server: %w", err)
 	}
 	debugf("challenge frame type=%#x len=%d", byte(typ), len(nonce))
 	if typ == protocol.TypeError {
 		debugf("challenge wire error: %.200q", nonce)
-		return &wireVerdict{mapWireError(nonce)}
+		return nil, &wireVerdict{mapWireError(nonce)}
 	}
 	if typ != protocol.TypeChallenge || len(nonce) != 32 {
-		return errors.New("authentication rejected by server")
+		return nil, errors.New("authentication rejected by server")
 	}
 	resp := auth.Response(verifier, nonce)
 	// Logged so a server-side "hmac mismatch want=… got=…" can be compared
 	// value-for-value against what this client actually sent.
 	debugf("challenge nonce=%x response=%x", nonce, resp)
 	if err := w.Write(protocol.TypeResponse, resp); err != nil {
-		return err
+		return nil, err
 	}
 	debugf("challenge response written (%dB)", 32)
-	return nil
+	return nonce, nil
 }
 
 // mapWireError converts the server's stable error payload (spec §7) into the

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"testing"
 	"time"
+
+	"vpscontroller/internal/protocol"
 )
 
 func TestKDFDeterministicAndDistinct(t *testing.T) {
@@ -77,6 +79,38 @@ func TestThrottleWindowExpiry(t *testing.T) {
 	time.Sleep(40 * time.Millisecond)
 	if !th.Allow("1.2.3.4") {
 		t.Fatal("window did not expire")
+	}
+}
+
+func TestEnrollProofBindsHelloMaterial(t *testing.T) {
+	key := KDF("secret", []byte("salt"))
+	nonce := bytes.Repeat([]byte{7}, 32)
+	hello := protocol.Hello{
+		Session:    "enroll",
+		CSR:        []byte("csr"),
+		NoisePub:   bytes.Repeat([]byte{9}, 32),
+		DeviceName: "laptop",
+	}
+	hello.Proof = EnrollProof(key, nonce, &hello)
+	if !VerifyEnrollProof(key, nonce, &hello) {
+		t.Fatal("valid proof rejected")
+	}
+	for name, mutate := range map[string]func(*protocol.Hello){
+		"csr":   func(h *protocol.Hello) { h.CSR = []byte("other") },
+		"noise": func(h *protocol.Hello) { h.NoisePub = bytes.Repeat([]byte{8}, 32) },
+		"name":  func(h *protocol.Hello) { h.DeviceName = "other" },
+		"proof": func(h *protocol.Hello) { h.Proof = make([]byte, 32) },
+		"nonce": func(h *protocol.Hello) {},
+	} {
+		got := hello
+		mutate(&got)
+		n := nonce
+		if name == "nonce" {
+			n = bytes.Repeat([]byte{6}, 32)
+		}
+		if VerifyEnrollProof(key, n, &got) {
+			t.Fatalf("%s mutation accepted", name)
+		}
 	}
 }
 
