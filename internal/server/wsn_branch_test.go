@@ -75,6 +75,9 @@ func wsnSession(
 	if err := protocol.WriteFrame(stream, protocol.TypeResponse, auth.Response(verifier, nonce)); err != nil {
 		t.Fatalf("response frame: %v", err)
 	}
+	if hello.Session == "enroll" {
+		hello.Proof = auth.EnrollProof(verifier, nonce, &hello)
+	}
 	if err := protocol.WriteJSON(stream, protocol.TypeHello, hello); err != nil {
 		t.Fatalf("hello frame: %v", err)
 	}
