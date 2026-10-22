@@ -537,7 +537,15 @@ func cmdExport(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if err := os.WriteFile(args[0], blob, 0o600); err != nil {
+	f, err := client.OpenPrivateFile(args[0], os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return fail(err)
+	}
+	if _, err := f.Write(blob); err != nil {
+		_ = f.Close()
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
 		return fail(err)
 	}
 	fmt.Fprintf(stdout, "exported %s\n", args[0])

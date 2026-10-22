@@ -276,7 +276,7 @@ func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, loca
 		_ = conn.SetDeadline(time.Time{})
 	}
 
-	f, err := os.OpenFile(dest, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := OpenPrivateFile(dest, os.O_RDWR|os.O_CREATE)
 	if err != nil {
 		return err
 	}
