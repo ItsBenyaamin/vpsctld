@@ -51,7 +51,14 @@ func (c *Core) shell(cc connCtx) error {
 		shutdownProcessGroup(cmd, pumpDone)
 	}
 	_ = ptmx.Close()
-	return writeExit(fw, entry, exitCodeFromWait(cmd.Wait()))
+	waitDone := make(chan int, 1)
+	go func() { waitDone <- exitCodeFromWait(cmd.Wait()) }()
+	select {
+	case code := <-waitDone:
+		return writeExit(fw, entry, code)
+	case <-time.After(processShutdownGrace):
+		return writeExit(fw, entry, 137)
+	}
 }
 
 // pumpPTYToFrames streams PTY output as Stdout frames (the only direction
@@ -116,11 +123,16 @@ func pumpClientToPTY(ptmx *os.File, fw *frameWriter, rw io.Reader) <-chan struct
 	return clientLost
 }
 
+// processShutdownGrace bounds each shutdown stage: SIGHUP, SIGKILL, and the
+// final cmd.Wait. A stuck process must never hold the single session slot.
+const processShutdownGrace = 2 * time.Second
+
 // shutdownProcessGroup signals the whole process group (pty.Start makes bash
 // the group leader) and waits for the pump: the PTY read only returns EIO
 // once every slave holder is gone. SIGHUP first (bash resends it to its
-// jobs); SIGKILL if the pump is still stuck. Only this goroutine signals —
-// never after cmd.Wait freed the pid for reuse.
+// jobs); SIGKILL if the pump is still stuck, then give up after the second
+// grace period. Only this goroutine signals — never after cmd.Wait freed the
+// pid for reuse.
 func shutdownProcessGroup(cmd *exec.Cmd, pumpDone <-chan struct{}) {
 	if cmd.Process == nil {
 		return
@@ -129,8 +141,11 @@ func shutdownProcessGroup(cmd *exec.Cmd, pumpDone <-chan struct{}) {
 	_ = syscall.Kill(-pid, syscall.SIGHUP)
 	select {
 	case <-pumpDone:
-	case <-time.After(2 * time.Second):
+	case <-time.After(processShutdownGrace):
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		<-pumpDone
+		select {
+		case <-pumpDone:
+		case <-time.After(processShutdownGrace):
+		}
 	}
 }

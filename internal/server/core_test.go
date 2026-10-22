@@ -508,3 +508,19 @@ func TestRunDiesWhenClientDisconnects(t *testing.T) {
 		t.Fatalf("disconnect teardown took %v", d)
 	}
 }
+
+func TestShellShutsDownWhenClientDisconnects(t *testing.T) {
+	c, dev := testCore(t)
+	cli, done := startConn(c, ConnMeta{NeedsChallenge: true, PeerSerial: dev.Serial, PeerPub: dev.TlsPub})
+	challenge(t, cli)
+	hello(t, cli, protocol.Hello{Session: "shell", OpID: hexOpID(t), Cols: 80, Rows: 24})
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeAck {
+		t.Fatalf("want Ack, got %#02x", typ)
+	}
+	_ = cli.Close()
+	select {
+	case <-done:
+	case <-time.After(6 * time.Second):
+		t.Fatal("shell session survived client disconnect")
+	}
+}
