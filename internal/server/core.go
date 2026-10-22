@@ -399,6 +399,19 @@ func (c *Core) acquireSlot() (func(), bool) {
 
 type deadlineSetter interface{ SetDeadline(time.Time) error }
 
+type idleCloser interface{ CloseOnIdle() error }
+
+// closeOnIdle uses the transport's teardown hook when it has one: gRPC's
+// Close is intentionally a no-op so final frames can flush, so calling it
+// from the idle timer would leave the session alive forever.
+func closeOnIdle(c io.Closer) {
+	if ic, ok := c.(idleCloser); ok {
+		_ = ic.CloseOnIdle()
+		return
+	}
+	_ = c.Close()
+}
+
 // setDeadline is a no-op when the stream has no deadline support (spec §7
 // defines the handshake/idle windows in terms of them).
 func setDeadline(d deadlineSetter, t time.Time) {
@@ -462,7 +475,7 @@ func (f *frameWriter) armIdle(closer io.Closer, idle time.Duration) {
 	defer f.tmu.Unlock()
 	f.closer = closer
 	f.idle = idle
-	f.timer = time.AfterFunc(idle, func() { _ = closer.Close() })
+	f.timer = time.AfterFunc(idle, func() { closeOnIdle(closer) })
 }
 
 // touch resets the idle timer; lock-free so a blocked write can never stall

@@ -77,7 +77,9 @@ func (s *tunnelService) Session(stream tunnel.Tunnel_SessionServer) error {
 			return status.Error(codes.PermissionDenied, "unexpected metadata")
 		}
 	}
-	return s.core.ServeConn(s.ctx, newGRPCStreamConn(stream, s.conn), s.meta)
+	sctx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+	return s.core.ServeConn(sctx, newGRPCStreamConn(stream, s.conn, cancel), s.meta)
 }
 
 // gsStream is the subset of grpc's client and server streams both wrappers
@@ -94,13 +96,14 @@ type gsStream interface {
 // the mux TLS connection; client side has no raw conn — the session context
 // bounds every read.
 type grpcStreamConn struct {
-	ss  gsStream
-	raw net.Conn
-	buf []byte
+	ss     gsStream
+	raw    net.Conn
+	cancel context.CancelFunc
+	buf    []byte
 }
 
-func newGRPCStreamConn(ss gsStream, raw net.Conn) *grpcStreamConn {
-	return &grpcStreamConn{ss: ss, raw: raw}
+func newGRPCStreamConn(ss gsStream, raw net.Conn, cancel context.CancelFunc) *grpcStreamConn {
+	return &grpcStreamConn{ss: ss, raw: raw, cancel: cancel}
 }
 
 func (g *grpcStreamConn) Read(p []byte) (int, error) {
@@ -134,6 +137,19 @@ func (g *grpcStreamConn) Write(p []byte) (int, error) {
 // Close is a no-op server side: returning from the RPC closes the stream.
 // (No closeSend — the server has none.)
 func (g *grpcStreamConn) Close() error { return nil }
+
+// CloseOnIdle tears down the idle session now. Close stays a no-op so the
+// final frames can flush; the idle path instead cancels the stream and drops
+// the mux connection, which unblocks RecvMsg in the session loop.
+func (g *grpcStreamConn) CloseOnIdle() error {
+	if g.cancel != nil {
+		g.cancel()
+	}
+	if g.raw != nil {
+		return g.raw.Close()
+	}
+	return nil
+}
 
 // ponytail: client-side deadlines are no-ops — the DialGRPC/test context
 // bounds every read; server side forwards to the mux TLS conn, which is where

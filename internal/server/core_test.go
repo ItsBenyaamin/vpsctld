@@ -473,3 +473,18 @@ func TestServeConnShellPTY(t *testing.T) {
 		t.Fatalf("ServeConn: %v", err)
 	}
 }
+
+type idleProbe struct {
+	closed, idle bool
+}
+
+func (p *idleProbe) Close() error       { p.closed = true; return nil }
+func (p *idleProbe) CloseOnIdle() error { p.idle = true; return nil }
+
+func TestCloseOnIdlePrefersTransportHook(t *testing.T) {
+	p := &idleProbe{}
+	closeOnIdle(p)
+	if p.closed || !p.idle {
+		t.Fatalf("idle close used Close=%v hook=%v, want hook only", p.closed, p.idle)
+	}
+}
