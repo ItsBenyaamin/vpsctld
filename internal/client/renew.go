@@ -2,8 +2,13 @@ package client
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"vpscontroller/internal/protocol"
@@ -51,14 +56,56 @@ func RenewCert(ctx context.Context, p vault.Profile, verifier []byte) ([]byte, e
 		case protocol.TypeStdout:
 			certPEM = append(certPEM, payload...)
 		case protocol.TypeExit:
-			if len(certPEM) > 0 {
-				return certPEM, nil
+			if len(certPEM) == 0 {
+				return nil, errors.New("cannot renew — server returned no certificate")
 			}
-			return nil, errors.New("cannot renew — server returned no certificate")
+			if err := verifyRenewedCert(certPEM, p.DeviceKey, p.AuthorizedSerial); err != nil {
+				return nil, err
+			}
+			return certPEM, nil
 		case protocol.TypeError:
 			return nil, mapWireError(payload)
 		}
 	}
+}
+
+// verifyRenewedCert rejects a renewal response that does not preserve the
+// device key and allowlisted serial (H5). TLS to the server is already
+// authenticated, so this catches a buggy or compromised responder before the
+// profile stores a certificate that can never authenticate.
+func verifyRenewedCert(certPEM, keyPEM []byte, serialHex string) error {
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return errors.New("renewal returned an invalid certificate")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return fmt.Errorf("renewal returned an invalid certificate: %w", err)
+	}
+	keyBlock, _ := pem.Decode(keyPEM)
+	if keyBlock == nil {
+		return errors.New("stored device key is not PEM")
+	}
+	k, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
+	if err != nil {
+		return fmt.Errorf("stored device key: %w", err)
+	}
+	priv, ok := k.(ed25519.PrivateKey)
+	if !ok {
+		return errors.New("stored device key is not ed25519")
+	}
+	pub, ok := cert.PublicKey.(ed25519.PublicKey)
+	if !ok || !priv.Public().(ed25519.PublicKey).Equal(pub) {
+		return errors.New("renewal returned a certificate for a different key")
+	}
+	got, err := certSerialHex(certPEM)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(serialHex) == "" || !strings.EqualFold(got, serialHex) {
+		return errors.New("renewal returned a certificate with a different serial")
+	}
+	return nil
 }
 
 // Run executes cmd with auto-failover and pre-Ack retries (spec §6.3).
