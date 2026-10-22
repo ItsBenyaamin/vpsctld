@@ -374,6 +374,22 @@ func signedTLSListener(t *testing.T) (port int, goodCA, wrongCA []byte) {
 	return ln.Addr().(*net.TCPAddr).Port, caPEM, wrongPEM
 }
 
+// A direct-domain profile must not trust public roots just because the dial
+// target is a DNS name; only ReverseProxy profiles opt into the system pool.
+func TestTrustSystemOnlyForReverseProxy(t *testing.T) {
+	p := vault.Profile{Host: "vpn.example.com", IP: "203.0.113.10"}
+	if trustSystemFor(p, p.Host) {
+		t.Fatal("direct-domain profile must pin only the enrolled CA")
+	}
+	p.ReverseProxy = true
+	if !trustSystemFor(p, p.Host) {
+		t.Fatal("reverse-proxy profile must accept the public front cert")
+	}
+	if trustSystemFor(p, p.IP) {
+		t.Fatal("IP leg must always stay pinned-only")
+	}
+}
+
 // Trust matrix: the pin is authoritative in both modes (pinned CA accepted,
 // foreign CA rejected — the system pool must not weaken identity), and
 // trustSystem additionally merges the OS roots so a proxy's publicly-

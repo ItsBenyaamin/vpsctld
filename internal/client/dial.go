@@ -125,11 +125,16 @@ func dialPort(p vault.Profile, addr string) int {
 }
 
 // isDomainDial reports whether we are dialing the enrolled DOMAIN rather
-// than the bare IP. The domain may sit behind a TLS-terminating proxy
-// (Cloudflare edge serving a publicly-trusted cert), so its leg verifies
-// against the system roots PLUS the pinned CA; the IP leg stays pinned-only.
+// than the bare IP.
 func isDomainDial(p vault.Profile, addr string) bool {
 	return p.Host != "" && p.Host != p.IP && addr == p.Host
+}
+
+// trustSystemFor widens the TLS pool to public roots only when the profile
+// actually says a reverse proxy fronts the domain. Direct-domain profiles
+// stay pinned to ServerVerifyCA even though they dial a DNS name.
+func trustSystemFor(p vault.Profile, addr string) bool {
+	return p.ReverseProxy && isDomainDial(p, addr)
 }
 
 // dialServerName is the name the server cert is verified against for addr.
@@ -180,7 +185,7 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 			port:        dialPort(p, addr),
 			verifyCA:    p.ServerVerifyCA,
 			cert:        &cert,
-			trustSystem: isDomainDial(p, addr),
+			trustSystem: trustSystemFor(p, addr),
 		})
 	})
 }
@@ -272,7 +277,7 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 			serverName:  identity,
 			port:        port,
 			verifyCA:    e.ServerVerifyCA,
-			trustSystem: isDomainDial(eph, addr),
+			trustSystem: trustSystemFor(eph, addr),
 		})
 		if err == nil {
 			debugf("enroll dial %s:%d ok", addr, port)

@@ -33,7 +33,7 @@ func DialWSN(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 			path:        p.WSPathOrDefault(),
 			identity:    p.IdentityHost(),
 			verifyCA:    p.ServerVerifyCA,
-			trustSystem: isDomain,
+			trustSystem: trustSystemFor(p, addr),
 			static:      static,
 			serverPub:   serverPub,
 		})
@@ -62,7 +62,7 @@ func DialWSNEnroll(ctx context.Context, e *pki.EnrollFile, noisePriv []byte) (io
 			path:        e.EffectiveWSPath(),
 			identity:    identity,
 			verifyCA:    e.ServerVerifyCA,
-			trustSystem: isDomain,
+			trustSystem: trustSystemFor(p, addr),
 			static:      static,
 			serverPub:   serverPub,
 		})
