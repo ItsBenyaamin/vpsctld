@@ -181,7 +181,11 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 	_ = conn.SetDeadline(time.Now().Add(handshakeWindow))
 
 	br := bufio.NewReader(conn)
-	remote := probePROXY(br, conn) // loopback nginx only — never forwarded headers
+	// PROXY v2 is honoured only for loopback peers AND when this server is
+	// configured to sit behind a reverse proxy. Elsewhere a local process
+	// could spoof any client address for throttle/cap accounting.
+	allowPROXY := c.cfg != nil && c.cfg.ReverseProxy
+	remote := probePROXY(br, conn, allowPROXY)
 	if remote != host {
 		// PROXY-derived client: every downstream accounting key (throttle,
 		// ConnMeta.ClientIP) must see the real client, not the local proxy
@@ -372,11 +376,11 @@ func (c *Core) acquireHandshake() (func(), bool) {
 	}
 }
 
-// probePROXY consumes a PROXY protocol v2 header when — and only when — it
-// arrives from loopback (nginx on the same host, spec §5.5). The socket
-// address is authoritative everywhere else; forwarded headers on the public
-// socket are never trusted.
-func probePROXY(br *bufio.Reader, conn net.Conn) string {
+// probePROXY consumes a PROXY protocol v2 header when allowed, it arrives
+// from loopback, and the server is configured for a reverse proxy (nginx on
+// the same host, spec §5.5). The socket address is authoritative everywhere
+// else; forwarded headers on the public socket are never trusted.
+func probePROXY(br *bufio.Reader, conn net.Conn, allow bool) string {
 	socketHost := func() string {
 		host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
 		if err != nil {
@@ -384,7 +388,7 @@ func probePROXY(br *bufio.Reader, conn net.Conn) string {
 		}
 		return host
 	}
-	if !isLoopback(socketHost()) {
+	if !allow || !isLoopback(socketHost()) {
 		return socketHost()
 	}
 	// Only a PROXY v2 header can begin with \r — a TLS/HTTP/garbage client
@@ -414,9 +418,9 @@ func probePROXY(br *bufio.Reader, conn net.Conn) string {
 		return socketHost()
 	}
 	switch {
-	case full[13]>>4 == 2 && total >= 16+12: // TCP/IPv4: src(4) dst(4) ports(4)
+	case full[13]>>4 == 1 && total >= 16+12: // AF_INET: src(4) dst(4) ports(4)
 		return net.IP(full[16:20]).String()
-	case full[13]>>4 == 3 && total >= 16+36: // TCP/IPv6: src(16) dst(16) ports(4)
+	case full[13]>>4 == 2 && total >= 16+36: // AF_INET6: src(16) dst(16) ports(4)
 		return net.IP(full[16:32]).String()
 	}
 	return socketHost()

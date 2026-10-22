@@ -12,6 +12,8 @@ import (
 	"math/big"
 	"os"
 	"time"
+
+	"vpscontroller/internal/config"
 )
 
 // EnrollFile is the PUBLIC bootstrap file (spec §5.3). It contains no
@@ -61,6 +63,11 @@ func ReadEnrollFile(path string) (*EnrollFile, error) {
 	}
 	if e.Version != 1 {
 		return nil, errors.New("unsupported enrollment file version")
+	}
+	if e.WSPath != "" {
+		if err := config.ValidateWSPath(e.WSPath); err != nil {
+			return nil, fmt.Errorf("enrollment file: %w", err)
+		}
 	}
 	return &e, nil
 }

@@ -200,6 +200,12 @@ func TestEnrollFileVersionReject(t *testing.T) {
 	if err != nil || e.Host != "h" {
 		t.Fatalf("%+v %v", e, err)
 	}
+	if err := WriteEnrollFile(p, EnrollFile{Version: 1, Host: "h", WSPath: "ws"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadEnrollFile(p); err == nil || !strings.Contains(err.Error(), "ws path") {
+		t.Fatalf("invalid ws path: %v", err)
+	}
 }
 
 func TestRenewRollsServerCertOnly(t *testing.T) {
