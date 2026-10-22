@@ -29,7 +29,12 @@ import (
 
 // httpClient skips proxy env vars (a stray http_proxy must not see or
 // rewrite sealed bodies) and inherits ctx deadlines.
-var httpClient = &http.Client{Transport: &http.Transport{DisableCompression: true}}
+var httpClient = &http.Client{
+	Transport: &http.Transport{DisableCompression: true},
+	// A redirect would replay a sealed one-shot body to a different origin
+	// (and its Host header), so surface 3xx as a wire error instead.
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // BuildHTTPBody builds one one-shot request body from a Hello. Every call
 // generates a fresh ephemeral — never resend identical msg1 bytes (spec
