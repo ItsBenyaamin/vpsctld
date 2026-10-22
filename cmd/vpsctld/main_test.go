@@ -192,6 +192,9 @@ func TestRevokeRenewEnrollment(t *testing.T) {
 	if len(cfg.Authorized) != 1 || cfg.Authorized[0].Name != "dev2" {
 		t.Fatalf("allowlist after revoke = %+v", cfg.Authorized)
 	}
+	if !cfg.EnrollmentClosed {
+		t.Fatal("revoke must close the enrollment window")
+	}
 
 	crtPath := filepath.Join(dir, "keys", "server.crt")
 	before, err := os.ReadFile(crtPath)

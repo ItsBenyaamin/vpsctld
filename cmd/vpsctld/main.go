@@ -327,10 +327,16 @@ func cmdRevoke(args []string, stdout io.Writer) error {
 	if *name == "" {
 		return errors.New("revoke requires --name <device>")
 	}
-	if err := config.Modify(*dataDir, func(s *config.Server) error { return s.Revoke(*name) }); err != nil {
+	if err := config.Modify(*dataDir, func(s *config.Server) error {
+		if err := s.Revoke(*name); err != nil {
+			return err
+		}
+		s.EnrollmentClosed = true
+		return nil
+	}); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "revoked %s (effective at the device's next connection)\n", *name)
+	fmt.Fprintf(stdout, "revoked %s; enrollment closed (effective at the device's next connection)\n", *name)
 	return nil
 }
 

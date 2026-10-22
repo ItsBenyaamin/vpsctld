@@ -67,8 +67,13 @@ func (c *Core) handleEnroll(fw *frameWriter, h protocol.Hello, clientIP string) 
 		NoisePub: append([]byte(nil), h.NoisePub...),
 	}
 	// AddDevice rejects same-name-different-key ("device name already
-	// enrolled", M4) inside the exclusive config lock (C3).
+	// enrolled", M4) inside the exclusive config lock (C3). Re-check the
+	// window under that same lock: revoke closes enrollment concurrently,
+	// and the earlier load must not win a TOCTOU race.
 	if err := config.Modify(c.dataDir, func(s *config.Server) error {
+		if s.EnrollmentClosed {
+			return errEnrollClosed
+		}
 		return s.AddDevice(dev)
 	}); err != nil {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: err.Error()})
