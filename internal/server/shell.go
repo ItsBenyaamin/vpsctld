@@ -2,7 +2,6 @@ package server
 
 import (
 	"encoding/json"
-	"io"
 	"os"
 	"os/exec"
 	"syscall"
@@ -19,35 +18,29 @@ import (
 // alone never wakes a blocking read on the non-pollable master fd — that
 // leaked the session slot). Kill-on-idle and the idle arm are unchanged.
 func (c *Core) shell(cc connCtx) error {
-	fw, rw, entry, h := cc.fw, cc.rw, cc.entry, cc.h
-	rows, cols := uint16(h.Rows), uint16(h.Cols)
+	s := newSession(cc)
+	rows, cols := uint16(s.h.Rows), uint16(s.h.Cols)
 	if rows == 0 {
 		rows = 24
 	}
 	if cols == 0 {
 		cols = 80
 	}
-	cmd := exec.Command("/bin/bash")
-	// ssh parity: the client's TERM reaches the remote environment —
-	// without it `clear` fails and every program drops colors.
-	if h.Term != "" {
-		cmd.Env = append(os.Environ(), "TERM="+h.Term)
-	}
+	cmd := s.command(s.ctx, "/bin/bash")
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: rows, Cols: cols})
 	if err != nil {
-		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "cannot start shell"})
-		return writeExit(fw, entry, 127)
+		return s.fail("cannot start shell", 127)
 	}
 	defer func() { _ = ptmx.Close() }()
 
-	pumpDone := pumpPTYToFrames(ptmx, fw, entry)
-	clientLost := pumpClientToPTY(ptmx, fw, rw)
+	pumpDone := pumpPTYToFrames(ptmx, s.fw, s.entry)
+	clientLost := pumpClientToPTY(s, ptmx)
 
 	select {
 	case <-pumpDone: // bash exited
 	case <-clientLost:
 		shutdownProcessGroup(cmd, pumpDone)
-	case <-cc.ctx.Done(): // connection torn down
+	case <-s.ctx.Done(): // connection torn down
 		shutdownProcessGroup(cmd, pumpDone)
 	}
 	_ = ptmx.Close()
@@ -55,9 +48,9 @@ func (c *Core) shell(cc connCtx) error {
 	go func() { waitDone <- exitCodeFromWait(cmd.Wait()) }()
 	select {
 	case code := <-waitDone:
-		return writeExit(fw, entry, code)
+		return writeExit(s.fw, s.entry, code)
 	case <-time.After(processShutdownGrace):
-		return writeExit(fw, entry, 137)
+		return writeExit(s.fw, s.entry, 137)
 	}
 }
 
@@ -92,12 +85,11 @@ func pumpPTYToFrames(ptmx *os.File, fw *frameWriter, entry *opEntry) <-chan stru
 // pumpClientToPTY feeds client frames into the PTY; a lost client (or a
 // broken PTY write) closes the returned channel, waking shell to signal the
 // tree down.
-func pumpClientToPTY(ptmx *os.File, fw *frameWriter, rw io.Reader) <-chan struct{} {
+func pumpClientToPTY(s session, ptmx *os.File) <-chan struct{} {
 	clientLost := make(chan struct{})
 	go func() {
 		for {
-			typ, payload, err := protocol.ReadFrame(rw)
-			fw.touch()
+			typ, payload, err := s.readFrame()
 			if err != nil {
 				close(clientLost)
 				_ = ptmx.Close()
@@ -116,7 +108,7 @@ func pumpClientToPTY(ptmx *os.File, fw *frameWriter, rw io.Reader) <-chan struct
 					_ = pty.Setsize(ptmx, &pty.Winsize{Rows: uint16(rs.Rows), Cols: uint16(rs.Cols)})
 				}
 			case protocol.TypePing:
-				_ = fw.write(protocol.TypePong, nil)
+				_ = s.fw.write(protocol.TypePong, nil)
 			}
 		}
 	}()

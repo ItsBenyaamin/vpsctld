@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"os/exec"
 
 	"vpscontroller/internal/protocol"
@@ -33,39 +32,21 @@ func exitCodeFromWait(err error) int {
 // Every response frame is recorded for §5.9 replay, and exactly one TypeExit
 // is written — even when the command cannot start (spec §5.7).
 func (c *Core) run(cc connCtx) error {
-	// A run session never consumes stdin, so without this watcher a client
-	// that disappears leaves a silent command running forever. Any read
-	// error means the peer is gone; cancel kills the process.
-	rctx, cancel := context.WithCancel(cc.ctx)
+	s := newSession(cc)
+	// A run session never consumes stdin, so the loss watcher kills the
+	// command when the client disappears (session.go).
+	rctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
-	// respConn (HTTP one-shot) is write-only: its Read is immediate EOF, so a
-	// watcher there would kill every command. Those requests carry their own
-	// cancellation instead.
-	if _, writeOnly := cc.rw.(*respConn); !writeOnly {
-		go func() {
-			var b [512]byte
-			for {
-				if _, err := cc.rw.Read(b[:]); err != nil {
-					cancel()
-					return
-				}
-			}
-		}()
-	}
+	s.watchLoss(cancel)
 
-	cmd := exec.CommandContext(rctx, "/bin/bash", "-c", cc.h.Cmd)
-	// ssh parity: remote commands inherit the client's TERM (colors).
-	if cc.h.Term != "" {
-		cmd.Env = append(os.Environ(), "TERM="+cc.h.Term)
-	}
-	sink := &frameSink{fw: cc.fw, entry: cc.entry}
+	cmd := s.command(rctx, "/bin/bash", "-c", s.h.Cmd)
+	sink := &frameSink{fw: s.fw, entry: s.entry}
 	cmd.Stdout = sink
 	cmd.Stderr = sink // identical writer → os/exec serializes both streams
 	if err := cmd.Start(); err != nil {
-		_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "cannot start command"})
-		return writeExit(cc.fw, cc.entry, 127)
+		return s.fail("cannot start command", 127)
 	}
-	return writeExit(cc.fw, cc.entry, exitCodeFromWait(cmd.Wait()))
+	return writeExit(s.fw, s.entry, exitCodeFromWait(cmd.Wait()))
 }
 
 // frameSink turns command output into Stdout frames, writing each frame to
