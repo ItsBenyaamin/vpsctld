@@ -45,125 +45,6 @@ func firstNonEmpty(vs ...string) string {
 	return ""
 }
 
-// dialTargets returns the addresses to try for a profile, in order.
-// Two pin styles, deliberately different:
-//   - connect PARAM non-empty ("domain"/"ip"): reorder preference, BOTH
-//     addresses kept — enroll/setup show and try a fallback (wsn design §3).
-//   - p.Connect FIELD set (pair-walk attempt pin): exactly that address —
-//     the other address is the NEXT GROUP in the failover walk, not an
-//     in-dial fallback.
-//
-// No pin (auto) prefers the domain when the server is reverse-proxied and
-// the IP otherwise.
-func dialTargets(p vault.Profile, connect string) []string {
-	var domain, ip string
-	if p.Host != "" && p.Host != p.IP {
-		domain = p.Host
-	}
-	if p.IP != "" && p.IP != p.Host {
-		ip = p.IP
-	}
-	if connect == "" {
-		// Field pin: hard single address for this pair attempt.
-		switch p.Connect {
-		case "domain":
-			if domain != "" {
-				return []string{domain}
-			}
-		case "ip":
-			if ip != "" {
-				return []string{ip}
-			}
-		}
-	}
-	// Auto or param pin: reverse proxy means the domain is reachable
-	// through nginx; otherwise prefer the direct IP. A param pin inverts
-	// the preference but keeps the other address as fallback.
-	preferDomain := p.ReverseProxy
-	switch connect {
-	case "domain":
-		preferDomain = true
-	case "ip":
-		preferDomain = false
-	}
-	var order []string
-	if preferDomain {
-		if domain != "" {
-			order = append(order, domain)
-		}
-		if ip != "" {
-			order = append(order, ip)
-		}
-	} else {
-		if ip != "" {
-			order = append(order, ip)
-		}
-		if domain != "" {
-			order = append(order, domain)
-		}
-	}
-	// Neither distinct address resolved (host == ip, or only one known):
-	// fall back to the identity host so we always have somewhere to dial.
-	if len(order) == 0 {
-		if h := p.IdentityHost(); h != "" {
-			order = append(order, h)
-		}
-	}
-	return order
-}
-
-// dialPort is the TCP port to dial for addr (the one-number port model):
-// the reverse-proxied DOMAIN dials 443 — the proxy's standard port — and
-// every other address dials the app port. A profile whose host is its own IP
-// (or has no distinct domain) never gets the 443 shortcut: there is no proxy
-// in front of a bare address.
-func dialPort(p vault.Profile, addr string) int {
-	if p.ReverseProxy && addr == p.Host && p.Host != p.IP {
-		return 443
-	}
-	return p.Port
-}
-
-// isDomainDial reports whether we are dialing the enrolled DOMAIN rather
-// than the bare IP.
-func isDomainDial(p vault.Profile, addr string) bool {
-	return p.Host != "" && p.Host != p.IP && addr == p.Host
-}
-
-// trustSystemFor widens the TLS pool to public roots only when the profile
-// actually says a reverse proxy fronts the domain. Direct-domain profiles
-// stay pinned to ServerVerifyCA even though they dial a DNS name.
-func trustSystemFor(p vault.Profile, addr string) bool {
-	return p.ReverseProxy && isDomainDial(p, addr)
-}
-
-// dialServerName is the name the server cert is verified against for addr.
-// The IP leg verifies the IP SAN and omits SNI: some paths (and one user's
-// new provider) drop a domain SNI sent to a non-standard port. The cert
-// carries both SANs under the same pinned CA, so this does not loosen
-// identity — only which SAN we match.
-func dialServerName(p vault.Profile, addr string) string {
-	if addr == p.IP && p.IP != "" && p.IP != p.Host {
-		return p.IP
-	}
-	return p.IdentityHost()
-}
-
-// v4Addr rewrites a hostname to its first A record so a broken v6 route
-// (e.g. a local tunnel hijacking ::/0 and RST-ing) cannot blackhole the
-// dial; IP literals and names without an A record pass through. TLS
-// identity is unaffected: ServerName already carries the cert identity.
-func v4Addr(host string) string {
-	if net.ParseIP(host) != nil {
-		return host
-	}
-	ips, err := net.DefaultResolver.LookupIP(context.Background(), "ip4", host)
-	if err != nil || len(ips) == 0 {
-		return host
-	}
-	return ips[0].String()
-}
-
 // Dial opens a mTLS connection to the profile and writes the branch magic.
 // Identity failures wrap ErrServerIdentity. It tries the preferred address
 // first, then the other (see dialTargets).
@@ -179,13 +60,14 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
 	return dialAddrs(ctx, p, connect, func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
+		lg := legFor(p, addr)
 		return dialTLS(ctx, tlsDialOptions{
-			address:     addr,
-			serverName:  dialServerName(p, addr),
-			port:        dialPort(p, addr),
+			address:     lg.Addr,
+			serverName:  lg.ServerName,
+			port:        lg.Port,
 			verifyCA:    p.ServerVerifyCA,
 			cert:        &cert,
-			trustSystem: trustSystemFor(p, addr),
+			trustSystem: lg.TrustSystem,
 		})
 	})
 }
@@ -270,14 +152,19 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 	var identityOnDomain bool
 	var domainIdentityFailed bool // sticky: set on any domain identity failure
 	for _, addr := range targets {
-		port := dialPort(eph, addr)
-		debugf("enroll dial %s:%d identity=%s", addr, port, identity)
+		lg := legFor(eph, addr)
+		// The enroll file's cert identity is the enrolled host when it has
+		// one (both legs verify the same name) — override the leg's per-address
+		// choice, which exists for profile dials that match SAN to address.
+		lg.ServerName = identity
+		port := lg.Port
+		debugf("enroll dial %s:%d identity=%s", lg.Addr, port, identity)
 		c, err := dialTLS(ctx, tlsDialOptions{
-			address:     addr,
-			serverName:  identity,
-			port:        port,
+			address:     lg.Addr,
+			serverName:  lg.ServerName,
+			port:        lg.Port,
 			verifyCA:    e.ServerVerifyCA,
-			trustSystem: trustSystemFor(eph, addr),
+			trustSystem: lg.TrustSystem,
 		})
 		if err == nil {
 			debugf("enroll dial %s:%d ok", addr, port)

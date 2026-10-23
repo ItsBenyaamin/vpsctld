@@ -48,89 +48,6 @@ func failoverOrder(pinned string) []string {
 	return append([]string(nil), canonicalProtos...)
 }
 
-// dialPair is one (address, protocol) attempt in the failover walk: the
-// chosen address is tried with every protocol first, then the other
-// address with every protocol.
-type dialPair struct {
-	Addr  string
-	Proto string
-	// onlyAfterProxyDenied marks the wsn carriage appended after a pinned
-	// ws/grpc domain attempt: it runs only when that attempt was refused
-	// with a proxy 403 (Cloudflare's edge), never otherwise.
-	onlyAfterProxyDenied bool
-}
-
-// dialPairs builds the ordered attempt list: every protocol on the
-// preferred address, then every protocol on the fallback address.
-// connect reorders the address groups (chosen first) but keeps both —
-// the other address is the next GROUP, not an in-dial fallback.
-// filter (nil = none) drops protocols from both groups (shell: no http).
-// A reverse-proxy front terminates HTTP(S) only (wss→ws, grpc, wsn on
-// 80/443): raw tcp on the public name cannot traverse it, so the domain
-// group skips tcp whenever the IP group exists to carry it — paying a
-// full CF timeout on every command for a leg that can never win.
-// ponytail: a front that DOES proxy raw tcp (nginx stream on 443) loses
-// the domain-tcp leg here; add a per-profile knob if that ever appears.
-// Audit M-1: on a reverse-proxy profile the proxied-domain leg tries wsn
-// FIRST (unpinned walks) — whatever terminates TLS there (a deliberate
-// nginx front, or an attacker with a publicly-trusted cert for the
-// domain) can read the ws/grpc TLS-carried sessions, but the Noise IK
-// handshake in wsn authenticates the server static end-to-end, so its
-// frames are opaque to the front. The TLS transports stay behind it as
-// fallbacks; the IP leg is unchanged (pinned-CA TLS, no front).
-func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto string) bool) []dialPair {
-	protos := failoverOrder(pinnedProto)
-	if filter != nil {
-		kept := protos[:0:0]
-		for _, proto := range protos {
-			if filter(proto) {
-				kept = append(kept, proto)
-			}
-		}
-		protos = kept
-	}
-	addrs := dialTargets(p, connect)
-	pairs := make([]dialPair, 0, len(addrs)*len(protos))
-	for _, addr := range addrs {
-		proxiedDomain := isDomainDial(p, addr)
-		hasIP := p.IP != "" && p.IP != p.Host
-		skipTCP := p.ReverseProxy && pinnedProto != "tcp" && proxiedDomain && hasIP
-		legProtos := protos
-		if p.ReverseProxy && pinnedProto == "" && proxiedDomain {
-			legProtos = wsnFirst(protos)
-		}
-		for _, proto := range legProtos {
-			if skipTCP && proto == "tcp" {
-				continue
-			}
-			pairs = append(pairs, dialPair{Addr: addr, Proto: proto})
-			// Pinned ws/grpc on a proxied domain: a CF edge 403 means the
-			// upgrade never reaches the server. Retry the same address as
-			// wsn (Noise rides inside the frames, so the edge is just a
-			// pipe) — the "pinned" promise is the stream, not one carriage.
-			if (pinnedProto == "ws" || pinnedProto == "grpc") && proxiedDomain {
-				pairs = append(pairs, dialPair{Addr: addr, Proto: "wsn", onlyAfterProxyDenied: true})
-			}
-		}
-	}
-	return pairs
-}
-
-// wsnFirst moves wsn to the front of an unpinned protocol list (audit
-// M-1 — proxied-domain leg). No-op when wsn is absent.
-func wsnFirst(protos []string) []string {
-	for i, proto := range protos {
-		if proto == "wsn" {
-			out := make([]string, 0, len(protos))
-			out = append(out, protos[i])
-			out = append(out, protos[:i]...)
-			out = append(out, protos[i+1:]...)
-			return out
-		}
-	}
-	return protos
-}
-
 // isDefinitive reports whether err belongs to the no-failover class:
 // identity, auth, busy, protocol refusals, and ack-gated run failures
 // (spec §6.3 — identical on every transport).
@@ -198,7 +115,7 @@ func promoteLastGood(p vault.Profile, pairs []dialPair) []dialPair {
 	// Audit M-1: on a reverse-proxy profile a TLS-carried domain success is
 	// not promoted — re-routing every later command through the front would
 	// re-expose those sessions to it. wsn-first stays the default there.
-	if p.ReverseProxy && good.Proto != "wsn" && good.Addr == p.Host && p.Host != p.IP {
+	if p.ReverseProxy && good.Proto != "wsn" && isDomainDial(p, good.Addr) {
 		return pairs
 	}
 	for i, pr := range pairs {

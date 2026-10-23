@@ -28,12 +28,12 @@ func DialWSN(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 	var serverPub [32]byte
 	copy(serverPub[:], p.NoiseServerPub)
 	return dialAddrs(ctx, p, "", func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
-		isDomain := isDomainDial(p, addr)
-		return dialWSNClear(ctx, addr, wsnAttempts(p.Port, isDomain), wsnDialOptions{
+		lg := legFor(p, addr)
+		return dialWSNClear(ctx, lg.Addr, wsnAttempts(p.Port, lg.Proxied), wsnDialOptions{
 			path:        p.WSPathOrDefault(),
-			identity:    p.IdentityHost(),
+			identity:    lg.ServerName,
 			verifyCA:    p.ServerVerifyCA,
-			trustSystem: trustSystemFor(p, addr),
+			trustSystem: lg.TrustSystem,
 			static:      static,
 			serverPub:   serverPub,
 		})
@@ -57,12 +57,15 @@ func DialWSNEnroll(ctx context.Context, e *pki.EnrollFile, noisePriv []byte) (io
 		identity = e.IP
 	}
 	return dialAddrs(ctx, p, "", func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
-		isDomain := isDomainDial(p, addr)
-		return dialWSNClear(ctx, addr, wsnAttempts(e.Port, isDomain), wsnDialOptions{
+		lg := legFor(p, addr)
+		// The enroll file's cert identity is the enrolled host when it has
+		// one — same override as the TLS enroll path in dial.go.
+		lg.ServerName = identity
+		return dialWSNClear(ctx, lg.Addr, wsnAttempts(e.Port, lg.Proxied), wsnDialOptions{
 			path:        e.EffectiveWSPath(),
-			identity:    identity,
+			identity:    lg.ServerName,
 			verifyCA:    e.ServerVerifyCA,
-			trustSystem: trustSystemFor(p, addr),
+			trustSystem: lg.TrustSystem,
 			static:      static,
 			serverPub:   serverPub,
 		})
