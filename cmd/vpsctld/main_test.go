@@ -326,22 +326,21 @@ func TestServerInsecureVerifier(t *testing.T) {
 	}
 }
 
-// swapLifecycleHooks points unitPath/systemctl/pkill at test doubles and
-// records every call, in order.
+// swapLifecycleHooks points unitPath/systemctl/killForeground at test doubles
+// and records every call, in order.
 func swapLifecycleHooks(t *testing.T, unit string) *[][]string {
 	t.Helper()
-	oldPath, oldSys, oldKill := unitPath, systemctl, pkill
+	oldPath, oldSys, oldKill := unitPath, systemctl, killForeground
 	var calls [][]string
 	unitPath = unit
 	systemctl = func(args ...string) error {
 		calls = append(calls, append([]string{"systemctl"}, args...))
 		return nil
 	}
-	pkill = func(args ...string) error {
-		calls = append(calls, append([]string{"pkill"}, args...))
-		return nil
+	killForeground = func(io.Writer) {
+		calls = append(calls, []string{"killForeground"})
 	}
-	t.Cleanup(func() { unitPath, systemctl, pkill = oldPath, oldSys, oldKill })
+	t.Cleanup(func() { unitPath, systemctl, killForeground = oldPath, oldSys, oldKill })
 	return &calls
 }
 
@@ -358,7 +357,7 @@ func TestStop(t *testing.T) {
 	}
 	if len(*calls) != 2 ||
 		strings.Join((*calls)[0], " ") != "systemctl disable --now vpsctld" ||
-		strings.Join((*calls)[1], " ") != "pkill -x vpsctld" {
+		strings.Join((*calls)[1], " ") != "killForeground" {
 		t.Errorf("calls = %v", *calls)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "config.json")); err != nil {
@@ -386,7 +385,19 @@ func TestPurgeCancel(t *testing.T) {
 		t.Errorf("purge must keep the unit on cancel: %v", err)
 	}
 	if len(*calls) != 0 {
-		t.Errorf("cancelled purge must not call systemctl/pkill: %v", *calls)
+		t.Errorf("cancelled purge must not call systemctl/killForeground: %v", *calls)
+	}
+}
+
+// TestServerPIDsExcludesSelf: the teardown command must never signal its own
+// pid, or purge kills itself before removing anything.
+func TestServerPIDsExcludesSelf(t *testing.T) {
+	got := serverPIDs([]byte("12\n34\n"), 34)
+	if len(got) != 1 || got[0] != 12 {
+		t.Fatalf("serverPIDs = %v, want [12]", got)
+	}
+	if got := serverPIDs([]byte("34\n"), 34); len(got) != 0 {
+		t.Fatalf("self-only pgrep must yield no pids, got %v", got)
 	}
 }
 

@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 
 	"vpscontroller/internal/config"
@@ -23,18 +25,61 @@ import (
 
 const version = "0.1.0"
 
-// Swappable for tests: where the unit lands and how systemctl/pkill are
-// invoked.
+// Swappable for tests: where the unit lands and how systemctl/pgrep/kill
+// are invoked.
 var (
 	unitPath  = "/etc/systemd/system/vpsctld.service"
 	systemctl = func(args ...string) error {
 		return exec.Command("systemctl", args...).Run()
 	}
-	pkill = func(args ...string) error {
-		return exec.Command("pkill", args...).Run()
+	pgrep = func(pattern string) ([]byte, error) {
+		return exec.Command("pgrep", "-x", pattern).Output()
+	}
+	killPID = func(pid int) error {
+		return syscall.Kill(pid, syscall.SIGTERM)
 	}
 	executable = os.Executable
+	// killForeground is the whole "stop hand-started vpsctld" step, swapped
+	// in tests.
+	killForeground = stopForegroundVpsctld
 )
+
+// stopForegroundVpsctld SIGTERMs hand-started `vpsctld server` processes.
+// It deliberately does NOT use `pkill -x vpsctld`: this very command is named
+// vpsctld, so pkill would SIGTERM the purge/uninstall/stop process before it
+// removes the unit or the data directory (observed as exit 143 with the data
+// dir left behind).
+func stopForegroundVpsctld(stdout io.Writer) {
+	out, err := pgrep("vpsctld")
+	if err != nil {
+		fmt.Fprintln(stdout, "no foreground vpsctld server process")
+		return
+	}
+	pids := serverPIDs(out, os.Getpid())
+	if len(pids) == 0 {
+		fmt.Fprintln(stdout, "no foreground vpsctld server process")
+		return
+	}
+	for _, pid := range pids {
+		if err := killPID(pid); err != nil {
+			fmt.Fprintf(stdout, "could not stop foreground vpsctld (pid %d): %v\n", pid, err)
+		}
+	}
+	fmt.Fprintln(stdout, "killed foreground vpsctld server process")
+}
+
+// serverPIDs parses pgrep output and drops self, so a teardown command never
+// kills the process doing the teardown.
+func serverPIDs(out []byte, self int) []int {
+	var pids []int
+	for _, field := range strings.Fields(string(out)) {
+		pid, err := strconv.Atoi(field)
+		if err == nil && pid > 0 && pid != self {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
 
 func main() {
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
@@ -477,11 +522,9 @@ func stopDaemon(stdout io.Writer) {
 	// -x matches the process NAME exactly (audit L-3): a `-f` full-command
 	// pattern would kill as root any unrelated process whose command line
 	// merely contains the words "vpsctld server" (an editor, grep, tail).
-	if err := pkill("-x", "vpsctld"); err != nil {
-		fmt.Fprintln(stdout, "no foreground vpsctld server process")
-	} else {
-		fmt.Fprintln(stdout, "killed foreground vpsctld server process")
-	}
+	// The helper excludes this process — pkill -x vpsctld would match the
+	// command doing the teardown.
+	killForeground(stdout)
 }
 
 // removeUnit drops the systemd unit (if present) and reloads the manager.
