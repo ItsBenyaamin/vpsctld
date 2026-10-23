@@ -174,7 +174,13 @@ With `--reverse-proxy`:
 - the **IP** still dials `--port` directly,
 - the client prefers the **domain**,
 - raw `tcp` is skipped on the domain when an IP fallback exists, because an
-  HTTP(S) proxy cannot carry a raw TCP stream.
+  HTTP(S) proxy cannot carry a raw TCP stream,
+- the domain walk tries **`wsn` first**: whatever terminates TLS in front
+  (a deliberate nginx/Cloudflare front, or anyone holding a
+  publicly-trusted certificate for the domain) can read the TLS-carried
+  `ws`/`grpc` sessions, but `wsn`'s Noise handshake authenticates the
+  server key end-to-end — the front only relays opaque frames. The TLS
+  transports remain as fallbacks behind it.
 
 That is all `--reverse-proxy` does. It changes the client's dial plan; it
 does not configure nginx, terminate TLS, or alter what the server accepts.

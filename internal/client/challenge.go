@@ -43,9 +43,8 @@ func doChallengeNonce(rw io.Reader, w *protocol.FrameWriter, verifier []byte) ([
 		return nil, errors.New("authentication rejected by server")
 	}
 	resp := auth.Response(verifier, nonce)
-	// Logged so a server-side "hmac mismatch want=… got=…" can be compared
-	// value-for-value against what this client actually sent.
-	debugf("challenge nonce=%x response=%x", nonce, resp)
+	// Length only: the verifier-derived value itself is never logged (audit
+	// L-1) — a debug log must not become an oracle for the response bytes.
 	if err := w.Write(protocol.TypeResponse, resp); err != nil {
 		return nil, err
 	}

@@ -265,7 +265,24 @@ func (m *model) startServe() (tea.Model, tea.Cmd) {
 		m.pageErr = err.Error()
 		return m, nil
 	}
-	l, err := net.Listen("tcp", ":0")
+	// Bind to a specific LAN address, never all interfaces (audit L-2): a
+	// catch-all listener exposes the pairing endpoint on every network the
+	// machine has, including ones the printed addresses never mention. The
+	// bound address is the only printed address; loopback is the last
+	// resort (same-machine pairing) if the LAN IP cannot be bound.
+	bindIP := ""
+	for _, ip := range client.LanIPs() {
+		bindIP = ip
+		break
+	}
+	if bindIP == "" {
+		bindIP = "127.0.0.1"
+	}
+	l, err := net.Listen("tcp", net.JoinHostPort(bindIP, "0"))
+	if err != nil && bindIP != "127.0.0.1" {
+		bindIP = "127.0.0.1"
+		l, err = net.Listen("tcp", net.JoinHostPort(bindIP, "0"))
+	}
 	if err != nil {
 		m.pageErr = err.Error()
 		return m, nil
@@ -274,15 +291,7 @@ func (m *model) startServe() (tea.Model, tea.Cmd) {
 	m.sync.serveCode = code
 	m.sync.listener = l
 	m.sync.expiresAt = time.Now().Add(5 * time.Minute)
-	var addrs []string
-	_, port, _ := net.SplitHostPort(l.Addr().String())
-	for _, ip := range client.LanIPs() {
-		addrs = append(addrs, net.JoinHostPort(ip, port))
-	}
-	if len(addrs) == 0 {
-		addrs = append(addrs, l.Addr().String())
-	}
-	m.sync.addrs = addrs
+	m.sync.addrs = []string{l.Addr().String()}
 	data := m.store.Data().Clone()
 	lsn := l
 	ch := m.waiting

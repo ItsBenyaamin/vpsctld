@@ -71,6 +71,13 @@ type dialPair struct {
 // full CF timeout on every command for a leg that can never win.
 // ponytail: a front that DOES proxy raw tcp (nginx stream on 443) loses
 // the domain-tcp leg here; add a per-profile knob if that ever appears.
+// Audit M-1: on a reverse-proxy profile the proxied-domain leg tries wsn
+// FIRST (unpinned walks) — whatever terminates TLS there (a deliberate
+// nginx front, or an attacker with a publicly-trusted cert for the
+// domain) can read the ws/grpc TLS-carried sessions, but the Noise IK
+// handshake in wsn authenticates the server static end-to-end, so its
+// frames are opaque to the front. The TLS transports stay behind it as
+// fallbacks; the IP leg is unchanged (pinned-CA TLS, no front).
 func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto string) bool) []dialPair {
 	protos := failoverOrder(pinnedProto)
 	if filter != nil {
@@ -88,7 +95,11 @@ func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto s
 		proxiedDomain := isDomainDial(p, addr)
 		hasIP := p.IP != "" && p.IP != p.Host
 		skipTCP := p.ReverseProxy && pinnedProto != "tcp" && proxiedDomain && hasIP
-		for _, proto := range protos {
+		legProtos := protos
+		if p.ReverseProxy && pinnedProto == "" && proxiedDomain {
+			legProtos = wsnFirst(protos)
+		}
+		for _, proto := range legProtos {
 			if skipTCP && proto == "tcp" {
 				continue
 			}
@@ -103,6 +114,21 @@ func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto s
 		}
 	}
 	return pairs
+}
+
+// wsnFirst moves wsn to the front of an unpinned protocol list (audit
+// M-1 — proxied-domain leg). No-op when wsn is absent.
+func wsnFirst(protos []string) []string {
+	for i, proto := range protos {
+		if proto == "wsn" {
+			out := make([]string, 0, len(protos))
+			out = append(out, protos[i])
+			out = append(out, protos[:i]...)
+			out = append(out, protos[i+1:]...)
+			return out
+		}
+	}
+	return protos
 }
 
 // isDefinitive reports whether err belongs to the no-failover class:
@@ -167,6 +193,12 @@ func promoteLastGood(p vault.Profile, pairs []dialPair) []dialPair {
 	}
 	good, ok := v.(dialPair)
 	if !ok || len(pairs) == 0 || pairs[0] == good {
+		return pairs
+	}
+	// Audit M-1: on a reverse-proxy profile a TLS-carried domain success is
+	// not promoted — re-routing every later command through the front would
+	// re-expose those sessions to it. wsn-first stays the default there.
+	if p.ReverseProxy && good.Proto != "wsn" && good.Addr == p.Host && p.Host != p.IP {
 		return pairs
 	}
 	for i, pr := range pairs {

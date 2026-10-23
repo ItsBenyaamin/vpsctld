@@ -193,9 +193,10 @@ func parseHTTPPayload(transcript, plaintext, verifier []byte) (protocol.Hello, e
 		return zero, fmt.Errorf("%w: frame type=%#x, want response", errAuthFailed, byte(typ))
 	}
 	if !auth.Verify(verifier, transcript, mac) {
-		want := auth.Response(verifier, transcript)
-		return zero, fmt.Errorf("%w: hmac mismatch transcript=%x want=%x got=%x (len %d vs %d)",
-			errAuthFailed, transcript, want, mac, len(want), len(mac))
+		// The expected value is never logged (audit L-1): auth logs must
+		// not become an oracle for the verifier-derived HMAC.
+		return zero, fmt.Errorf("%w: hmac mismatch transcript=%x got=%x (len %d, want 32)",
+			errAuthFailed, transcript, mac, len(mac))
 	}
 	typ, helloJSON, err := protocol.ReadFrame(r)
 	if err != nil || typ != protocol.TypeHello {

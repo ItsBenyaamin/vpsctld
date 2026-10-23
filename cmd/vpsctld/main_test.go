@@ -358,7 +358,7 @@ func TestStop(t *testing.T) {
 	}
 	if len(*calls) != 2 ||
 		strings.Join((*calls)[0], " ") != "systemctl disable --now vpsctld" ||
-		strings.Join((*calls)[1], " ") != "pkill -f vpsctld server" {
+		strings.Join((*calls)[1], " ") != "pkill -x vpsctld" {
 		t.Errorf("calls = %v", *calls)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "config.json")); err != nil {

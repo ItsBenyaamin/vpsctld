@@ -50,9 +50,10 @@ func hostOf(addr string) string {
 
 // challengeWhy explains a failed challenge response for the auth log
 // (spec §8.7 — the reason never reaches the peer): a read error, a wrong
-// frame type, or the HMAC mismatch itself with nonce + expected + received
-// values hexed, so the operator can see exactly which side derived a
-// different verifier (client debug: VPSCTL_DEBUG=1 logs the same triple).
+// frame type, or the HMAC mismatch itself with nonce + received value
+// hexed. The EXPECTED response is deliberately never logged (audit L-1):
+// auth logs must not become an oracle for the verifier-derived value, and
+// lengths alone diagnose a wrong-length response.
 func challengeWhy(verifier, nonce []byte, typ protocol.Type, resp []byte, err error) string {
 	if err != nil {
 		return "read error: " + err.Error()
@@ -60,9 +61,8 @@ func challengeWhy(verifier, nonce []byte, typ protocol.Type, resp []byte, err er
 	if typ != protocol.TypeResponse {
 		return fmt.Sprintf("frame type=%#x, want response", byte(typ))
 	}
-	want := auth.Response(verifier, nonce)
-	return fmt.Sprintf("hmac mismatch nonce=%x want=%x got=%x (len %d vs %d)",
-		nonce, want, resp, len(want), len(resp))
+	return fmt.Sprintf("hmac mismatch nonce=%x got=%x (len %d, want 32)",
+		nonce, resp, len(resp))
 }
 
 var (

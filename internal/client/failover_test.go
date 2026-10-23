@@ -318,24 +318,50 @@ func TestWithFailoverSticksToLastGood(t *testing.T) {
 }
 
 // Reverse-proxy profiles skip tcp on the domain group — an HTTP(S) front
-// cannot carry raw tcp — while pinned tcp and the IP group keep it.
+// cannot carry raw tcp — while pinned tcp and the IP group keep it. The
+// domain group leads with wsn (audit M-1): a TLS-terminating front can
+// read the TLS-carried transports, but not the end-to-end Noise stream.
 func TestDialPairsReverseProxySkipsDomainTCP(t *testing.T) {
 	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1", ReverseProxy: true}
 	got := dialPairs(p, "", "", nil)
 	if len(got) != 9 { // 10 − domain tcp
 		t.Fatalf("len = %d, want 9", len(got))
 	}
-	if got[0].Addr != "h.example.com" || got[0].Proto != "ws" {
-		t.Fatalf("pairs[0] = %+v, want {h.example.com ws}", got[0])
+	if got[0].Addr != "h.example.com" || got[0].Proto != "wsn" {
+		t.Fatalf("pairs[0] = %+v, want {h.example.com wsn}", got[0])
+	}
+	// Unpinned domain leg order: wsn first, then the TLS fallbacks.
+	var domain []string
+	for _, pr := range got {
+		if pr.Addr == "h.example.com" {
+			domain = append(domain, pr.Proto)
+		}
+	}
+	wantDomain := []string{"wsn", "ws", "grpc", "http"}
+	if len(domain) != len(wantDomain) {
+		t.Fatalf("domain order = %v, want %v", domain, wantDomain)
+	}
+	for i := range wantDomain {
+		if domain[i] != wantDomain[i] {
+			t.Fatalf("domain order = %v, want %v", domain, wantDomain)
+		}
 	}
 	for _, pr := range got {
 		if pr.Addr == "h.example.com" && pr.Proto == "tcp" {
 			t.Fatal("domain tcp leaked into the walk")
 		}
 	}
+	// IP leg keeps the canonical ladder — pinned-CA TLS, no front.
+	if got[4].Addr != "10.0.0.1" || got[4].Proto != "tcp" {
+		t.Fatalf("pairs[4] = %+v, want IP group start with tcp", got[4])
+	}
 	// Pinned tcp still walks both addresses — the user asked for it.
 	if pinned := dialPairs(p, "tcp", "", nil); len(pinned) != 2 {
 		t.Fatalf("pinned pairs = %v, want 2 tcp pairs", pinned)
+	}
+	// Pinned ws keeps its ladder plus the proxy-denied wsn fallback.
+	if pinned := dialPairs(p, "ws", "", nil); len(pinned) != 3 || pinned[0].Proto != "ws" {
+		t.Fatalf("pinned ws pairs = %v", pinned)
 	}
 	// Domain-only reverse proxy: tcp is the only tcp path — keep it.
 	solo := dialPairs(vault.Profile{Host: "h.example.com", ReverseProxy: true}, "", "", nil)
@@ -363,5 +389,41 @@ func TestIsProxyDenied(t *testing.T) {
 		if isProxyDenied(errors.New(s)) {
 			t.Errorf("%q should not count as a proxy denial", s)
 		}
+	}
+}
+
+// Audit M-1: wsnFirst reorders only, and a TLS-carried domain pair is not
+// promoted over the wsn-first default on a reverse-proxy profile.
+func TestWsnFirstAndPromotionGuard(t *testing.T) {
+	in := []string{"tcp", "ws", "grpc", "wsn", "http"}
+	got := wsnFirst(in)
+	want := []string{"wsn", "tcp", "ws", "grpc", "http"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("wsnFirst = %v, want %v", got, want)
+		}
+	}
+	if out := wsnFirst([]string{"tcp", "ws"}); len(out) != 2 || out[0] != "tcp" {
+		t.Fatalf("wsnFirst without wsn = %v", out)
+	}
+
+	p := vault.Profile{ID: "m1", Host: "h.example.com", IP: "10.0.0.1", ReverseProxy: true}
+	pairs := dialPairs(p, "", "", notHTTP)
+	defer lastGood.Delete(p.ID)
+	// A remembered ws (TLS-carried) domain success is NOT promoted: it
+	// would re-route every later command through the front.
+	lastGood.Store(p.ID, dialPair{Addr: p.Host, Proto: "ws"})
+	if out := promoteLastGood(p, pairs); out[0].Proto != "wsn" || out[0].Addr != p.Host {
+		t.Fatalf("TLS domain pair promoted to %+v, want wsn-first kept", out[0])
+	}
+	// A wsn domain success IS promoted.
+	lastGood.Store(p.ID, dialPair{Addr: p.Host, Proto: "wsn"})
+	if out := promoteLastGood(p, pairs); out[0].Proto != "wsn" || out[0].Addr != p.Host {
+		t.Fatalf("wsn pair not promoted: %+v", out[0])
+	}
+	// The IP leg is unaffected: pinned-CA TLS carries no front.
+	lastGood.Store(p.ID, dialPair{Addr: p.IP, Proto: "tcp"})
+	if out := promoteLastGood(p, pairs); out[0].Proto != "tcp" || out[0].Addr != p.IP {
+		t.Fatalf("IP pair not promoted: %+v", out[0])
 	}
 }

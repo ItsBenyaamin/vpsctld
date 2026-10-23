@@ -474,7 +474,10 @@ func stopDaemon(stdout io.Writer) {
 	} else {
 		fmt.Fprintln(stdout, "stopped and disabled vpsctld.service")
 	}
-	if err := pkill("-f", "vpsctld server"); err != nil {
+	// -x matches the process NAME exactly (audit L-3): a `-f` full-command
+	// pattern would kill as root any unrelated process whose command line
+	// merely contains the words "vpsctld server" (an editor, grep, tail).
+	if err := pkill("-x", "vpsctld"); err != nil {
 		fmt.Fprintln(stdout, "no foreground vpsctld server process")
 	} else {
 		fmt.Fprintln(stdout, "killed foreground vpsctld server process")
