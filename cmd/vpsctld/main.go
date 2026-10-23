@@ -96,6 +96,10 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	bind := fs.String("bind", "0.0.0.0", "TCP mux bind address")
 	proto := fs.String("protocol", "tcp", "enrollment file's starting client preference (all five listen regardless)")
 	wsPath := fs.String("ws-path", "/ws", "WebSocket upgrade path (clients and any proxy must match)")
+	maxSessions := fs.Int("max-sessions", config.DefaultMaxSessions, "concurrent authenticated sessions server-wide")
+	maxConns := fs.Int("max-connections", config.DefaultMaxConnections, "concurrent pre-auth connections server-wide")
+	maxConnsPerIP := fs.Int("max-connections-per-ip", config.DefaultMaxConnectionsPerIP, "concurrent pre-auth connections per non-loopback IP")
+	maxHandshakes := fs.Int("max-handshakes", config.DefaultMaxHandshakes, "concurrent connections inside handshake/classification")
 	gen := fs.Bool("gen-passphrase", false, "generate a 24-char passphrase and print it once")
 	out := fs.String("out", "", "enrollment file path (default <data-dir>/client.enroll)")
 	force := fs.Bool("force", false, "overwrite an existing install")
@@ -106,6 +110,8 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		s, err := wizardInit(stdin, stdout, initSettings{
 			dataDir: *dataDir, host: *host, ip: *ip, reverseProxy: *reverseProxy,
 			port: *port, bind: *bind, wsPath: *wsPath,
+			maxSessions: *maxSessions, maxConns: *maxConns,
+			maxConnsPerIP: *maxConnsPerIP, maxHandshakes: *maxHandshakes,
 			protocol: *proto, genPass: *gen, out: *out, force: *force,
 		})
 		if err != nil {
@@ -113,7 +119,22 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		}
 		dataDir, host, ip, reverseProxy = &s.dataDir, &s.host, &s.ip, &s.reverseProxy
 		port, bind = &s.port, &s.bind
+		maxSessions, maxConns = &s.maxSessions, &s.maxConns
+		maxConnsPerIP, maxHandshakes = &s.maxConnsPerIP, &s.maxHandshakes
 		proto, wsPath, gen, out, force = &s.protocol, &s.wsPath, &s.genPass, &s.out, &s.force
+	}
+	for _, l := range []struct {
+		name string
+		v    int
+	}{
+		{"max-sessions", *maxSessions},
+		{"max-connections", *maxConns},
+		{"max-connections-per-ip", *maxConnsPerIP},
+		{"max-handshakes", *maxHandshakes},
+	} {
+		if l.v < 1 {
+			return fmt.Errorf("--%s must be positive", l.name)
+		}
 	}
 	if *host == "" && *ip == "" {
 		return errors.New("init requires a domain (--host) or a public IP (--ip)")
@@ -143,19 +164,23 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		passphrase = p1
 	}
 	return pki.Init(pki.InitOptions{
-		DataDir:         *dataDir,
-		Host:            *host,
-		IP:              *ip,
-		ReverseProxy:    *reverseProxy,
-		Bind:            *bind,
-		DefaultProtocol: *proto,
-		WSPath:          *wsPath,
-		Port:            *port,
-		Passphrase:      passphrase,
-		GenPassphrase:   *gen,
-		EnrollOut:       *out,
-		Force:           *force,
-		Out:             stdout,
+		DataDir:             *dataDir,
+		Host:                *host,
+		IP:                  *ip,
+		ReverseProxy:        *reverseProxy,
+		Bind:                *bind,
+		DefaultProtocol:     *proto,
+		WSPath:              *wsPath,
+		Port:                *port,
+		MaxSessions:         *maxSessions,
+		MaxConnections:      *maxConns,
+		MaxConnectionsPerIP: *maxConnsPerIP,
+		MaxHandshakes:       *maxHandshakes,
+		Passphrase:          passphrase,
+		GenPassphrase:       *gen,
+		EnrollOut:           *out,
+		Force:               *force,
+		Out:                 stdout,
 	})
 }
 
@@ -176,36 +201,74 @@ func cmdEnrollFile(args []string, stdout io.Writer) error {
 }
 
 // cmdConfig edits the server config in place. The daemon reads it at
-// startup, so the caller must restart it. The public enrollment file is
-// derived state: regenerate it so the next client setup carries the change.
+// startup, so the caller must restart it. A WebSocket path change is also
+// reflected in the public enrollment file, which clients must redistribute.
 func cmdConfig(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("config", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	dataDir := fs.String("data-dir", "/etc/vpsctld", "data directory")
-	wsPath := fs.String("ws-path", "", "WebSocket upgrade path (default /ws)")
+	wsPath := fs.String("ws-path", "", "WebSocket upgrade path")
+	maxSessions := fs.Int("max-sessions", 0, "concurrent authenticated sessions server-wide")
+	maxConns := fs.Int("max-connections", 0, "concurrent pre-auth connections server-wide")
+	maxConnsPerIP := fs.Int("max-connections-per-ip", 0, "concurrent pre-auth connections per non-loopback IP")
+	maxHandshakes := fs.Int("max-handshakes", 0, "concurrent connections inside handshake/classification")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *wsPath == "" {
-		return errors.New("config requires at least one setting (--ws-path)")
+	for _, l := range []struct {
+		name string
+		v    int
+	}{
+		{"max-sessions", *maxSessions},
+		{"max-connections", *maxConns},
+		{"max-connections-per-ip", *maxConnsPerIP},
+		{"max-handshakes", *maxHandshakes},
+	} {
+		if l.v < 0 {
+			return fmt.Errorf("--%s must be positive", l.name)
+		}
 	}
-	if err := config.ValidateWSPath(*wsPath); err != nil {
-		return fmt.Errorf("--ws-path: %w", err)
+	anyLimit := *maxSessions != 0 || *maxConns != 0 || *maxConnsPerIP != 0 || *maxHandshakes != 0
+	if *wsPath == "" && !anyLimit {
+		return errors.New("config requires at least one setting (--ws-path, --max-sessions, --max-connections, --max-connections-per-ip, --max-handshakes)")
+	}
+	if *wsPath != "" {
+		if err := config.ValidateWSPath(*wsPath); err != nil {
+			return fmt.Errorf("--ws-path: %w", err)
+		}
 	}
 	cfg, err := config.Load(*dataDir)
 	if err != nil {
 		return err
 	}
-	cfg.WSPath = *wsPath
+	if *wsPath != "" {
+		cfg.WSPath = *wsPath
+	}
+	if *maxSessions != 0 {
+		cfg.MaxSessions = *maxSessions
+	}
+	if *maxConns != 0 {
+		cfg.MaxConnections = *maxConns
+	}
+	if *maxConnsPerIP != 0 {
+		cfg.MaxConnectionsPerIP = *maxConnsPerIP
+	}
+	if *maxHandshakes != 0 {
+		cfg.MaxHandshakes = *maxHandshakes
+	}
 	if err := cfg.Save(*dataDir); err != nil {
 		return err
 	}
-	dest, err := writeEnrollFile(*dataDir, "")
-	if err != nil {
-		return err
+	if *wsPath != "" {
+		dest, err := writeEnrollFile(*dataDir, "")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "ws path set to %s\n", *wsPath)
+		fmt.Fprintf(stdout, "restart vpsctld to apply it, then redistribute %s (clients and any proxy must match)\n", dest)
+	} else {
+		fmt.Fprintln(stdout, "limits updated; restart vpsctld to apply them")
 	}
-	fmt.Fprintf(stdout, "ws path set to %s\n", *wsPath)
-	fmt.Fprintf(stdout, "restart vpsctld to apply it, then redistribute %s (clients and any proxy must match)\n", dest)
 	return nil
 }
 

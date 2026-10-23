@@ -23,16 +23,6 @@ import (
 type branchHandler func(c *Core, ctx context.Context, conn net.Conn, br *bufio.Reader) error
 
 const (
-	// H1/H4: caps on concurrently held connections (spec §5.10) — excess is
-	// closed immediately, before any crypto.
-	maxConnsGlobal = 128
-	maxConnsPerIP  = 4
-
-	// maxHandshakes bounds how many connections may be inside the
-	// classification/handshake window at once (spec §5.10): the 17th
-	// connection waits, then is dropped — it is limited, never wedged.
-	maxHandshakes = 16
-
 	// branchMagic is the raw-branch classifier written by the client
 	// immediately after the handshake (M5): the mux never guesses from the
 	// first byte whether to run TLS — a pre-classification probe sees only
@@ -326,13 +316,13 @@ func (a proxiedAddr) String() string  { return a.ip }
 func (c *Core) enterConn(host string) bool {
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
-	if c.total >= maxConnsGlobal {
+	if c.total >= c.cfg.MaxConnections {
 		return false
 	}
 	// Loopback is one shared key behind a same-host proxy: only the global
 	// cap applies (review Critical #1 — a per-IP cap there starves every
 	// legitimate client of the 4 slots).
-	if !isLoopback(host) && c.conns[host] >= maxConnsPerIP {
+	if !isLoopback(host) && c.conns[host] >= c.cfg.MaxConnectionsPerIP {
 		return false
 	}
 	c.total++

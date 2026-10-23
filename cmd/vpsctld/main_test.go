@@ -448,6 +448,75 @@ func TestUninstallRemovesBinary(t *testing.T) {
 	}
 }
 
+// TestInitLimits: init flags reach config.json.
+func TestInitLimits(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	var out bytes.Buffer
+	if err := run([]string{
+		"init", "--data-dir", dir, "--host", "127.0.0.1", "--gen-passphrase",
+		"--max-sessions", "2", "--max-connections", "64",
+		"--max-connections-per-ip", "8", "--max-handshakes", "32",
+	}, &bytes.Buffer{}, &out); err != nil {
+		t.Fatalf("init: %v\n%s", err, out.String())
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxSessions != 2 || cfg.MaxConnections != 64 ||
+		cfg.MaxConnectionsPerIP != 8 || cfg.MaxHandshakes != 32 {
+		t.Fatalf("limits = %d/%d/%d/%d", cfg.MaxSessions, cfg.MaxConnections,
+			cfg.MaxConnectionsPerIP, cfg.MaxHandshakes)
+	}
+	if err := run([]string{
+		"init", "--data-dir", filepath.Join(t.TempDir(), "bad"), "--host", "127.0.0.1",
+		"--gen-passphrase", "--max-connections", "0",
+	}, &bytes.Buffer{}, io.Discard); err == nil || !strings.Contains(err.Error(), "--max-connections must be positive") {
+		t.Fatalf("zero limit err = %v", err)
+	}
+}
+
+// TestConfigLimits: config updates limits without a ws-path and does not
+// require regenerating the enrollment file.
+func TestConfigLimits(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	initRun(t, dir)
+	before, err := os.ReadFile(filepath.Join(dir, "client.enroll"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{
+		"config", "--data-dir", dir, "--max-sessions", "3",
+		"--max-connections", "32", "--max-connections-per-ip", "6",
+		"--max-handshakes", "12",
+	}, &bytes.Buffer{}, io.Discard); err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxSessions != 3 || cfg.MaxConnections != 32 ||
+		cfg.MaxConnectionsPerIP != 6 || cfg.MaxHandshakes != 12 {
+		t.Fatalf("limits = %d/%d/%d/%d", cfg.MaxSessions, cfg.MaxConnections,
+			cfg.MaxConnectionsPerIP, cfg.MaxHandshakes)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "client.enroll"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("limits update must not regenerate client.enroll")
+	}
+	if err := run([]string{"config", "--data-dir", dir, "--max-handshakes", "-1"},
+		&bytes.Buffer{}, io.Discard); err == nil || !strings.Contains(err.Error(), "--max-handshakes must be positive") {
+		t.Fatalf("negative limit err = %v", err)
+	}
+	if err := run([]string{"config", "--data-dir", dir}, &bytes.Buffer{}, io.Discard); err == nil {
+		t.Fatal("config with no settings must be refused")
+	}
+}
+
 // TestConfigWSPath: config edits the stored path and regenerates the public
 // enrollment file; invalid paths are refused.
 func TestConfigWSPath(t *testing.T) {

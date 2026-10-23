@@ -392,7 +392,7 @@ func TestMuxClosedEnrollmentRejected(t *testing.T) {
 func TestMuxHandshakeWindowCapsAt16(t *testing.T) {
 	f := startMux(t)
 	var held []net.Conn
-	for i := 1; i <= maxHandshakes; i++ {
+	for i := 1; i <= config.DefaultMaxHandshakes; i++ {
 		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, byte(i))}}
 		c, err := d.Dial("tcp", f.addr)
 		if err != nil {
@@ -407,11 +407,11 @@ func TestMuxHandshakeWindowCapsAt16(t *testing.T) {
 	}()
 
 	deadline := time.Now().Add(3 * time.Second)
-	for f.core.handshakePeak() < maxHandshakes && time.Now().Before(deadline) {
+	for f.core.handshakePeak() < config.DefaultMaxHandshakes && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := f.core.handshakePeak(); got != maxHandshakes {
-		t.Fatalf("handshakePeak = %d, want %d", got, maxHandshakes)
+	if got := f.core.handshakePeak(); got != config.DefaultMaxHandshakes {
+		t.Fatalf("handshakePeak = %d, want %d", got, config.DefaultMaxHandshakes)
 	}
 
 	// 17th: semaphore full → dropped immediately, never wedged.

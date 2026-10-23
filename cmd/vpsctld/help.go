@@ -28,16 +28,21 @@ SETUP (run as root on the server)
   init          Create the data directory, CA, server certificate, Noise
                 key, verifier, config, and the public client.enroll file.
                 Refuses to overwrite without --force. --ws-path sets the
-                WebSocket upgrade path (default /ws).
+                WebSocket upgrade path (default /ws). --max-sessions,
+                --max-connections, --max-connections-per-ip, and
+                --max-handshakes set the server limits (defaults 1, 128,
+                4, 16).
 
   install       Write the systemd unit and enable --now the daemon.
 
   server        Run the daemon in the foreground (systemd does this for
                 you after ` + "`install`" + `).
 
-  config        Edit config.json in place (currently --ws-path), regenerate
-                client.enroll, and remind you to restart. The daemon reads
-                the config at startup; clients and any proxy must match.
+  config        Edit config.json in place (--ws-path and the four
+                --max-* limits), and remind you to restart. A WebSocket
+                path change also regenerates client.enroll; limits do not
+                affect clients. The daemon reads the config at startup;
+                clients and any proxy must match the path.
 
   enroll-file   Re-emit client.enroll from the stored config and keys.
                 Run this after renew or an address change.
@@ -90,6 +95,17 @@ ADDRESS MODEL
   When an enroll file carries both addresses, vpsctl setup asks which
   one to dial instead of assuming — a domain that resolves elsewhere
   fails as a cert identity error and never falls back to the IP.
+
+LIMITS
+  max_sessions          authenticated sessions server-wide (default 1)
+  max_connections       pre-auth connections server-wide (default 128)
+  max_connections_per_ip  pre-auth connections per non-loopback IP
+                        (default 4; loopback shares one bucket)
+  max_handshakes        concurrent classification/handshake windows
+                        (default 16)
+
+  Limits apply after a daemon restart. Change them with init flags or
+  ` + "`vpsctld config --max-sessions 2`" + `.
 
 EXAMPLES
   vpsctld init --host edge.example.com --ip 203.0.113.7 --reverse-proxy

@@ -103,6 +103,21 @@ func askPort(br *bufio.Reader, out io.Writer, label string, def, lo int) (int, e
 	}
 }
 
+// askLimit reads a positive integer limit, looping until it parses.
+func askLimit(br *bufio.Reader, out io.Writer, label string, def int) (int, error) {
+	for {
+		ans, err := askLine(br, out, label, strconv.Itoa(def))
+		if err != nil {
+			return 0, err
+		}
+		n, err := strconv.Atoi(ans)
+		if err == nil && n > 0 {
+			return n, nil
+		}
+		fmt.Fprintln(out, promptStyle.Render("  please enter a positive integer"))
+	}
+}
+
 // askIP reads a public IP address, looping until it parses. Empty is allowed
 // only when optional — a reverse-proxy-only setup has no direct dial IP.
 func askIP(br *bufio.Reader, out io.Writer, label string, optional bool) (string, error) {
@@ -128,17 +143,21 @@ func askIP(br *bufio.Reader, out io.Writer, label string, optional bool) (string
 // initSettings is every knob `vpsctld init` accepts. The wizard fills the
 // same struct the flag parser produces, so both paths share one Init call.
 type initSettings struct {
-	dataDir      string
-	host         string
-	ip           string
-	reverseProxy bool
-	port         int
-	bind         string
-	wsPath       string
-	protocol     string
-	genPass      bool
-	out          string
-	force        bool
+	dataDir       string
+	host          string
+	ip            string
+	reverseProxy  bool
+	port          int
+	bind          string
+	wsPath        string
+	maxSessions   int
+	maxConns      int
+	maxConnsPerIP int
+	maxHandshakes int
+	protocol      string
+	genPass       bool
+	out           string
+	force         bool
 }
 
 // wizardInit walks the operator through every setting in order, showing the
@@ -174,6 +193,18 @@ func wizardInit(stdin io.Reader, out io.Writer, s initSettings) (initSettings, e
 		return s, err
 	}
 	if s.wsPath, err = askLine(br, out, "websocket upgrade path", s.wsPath); err != nil {
+		return s, err
+	}
+	if s.maxSessions, err = askLimit(br, out, "max concurrent sessions", s.maxSessions); err != nil {
+		return s, err
+	}
+	if s.maxConns, err = askLimit(br, out, "max concurrent connections", s.maxConns); err != nil {
+		return s, err
+	}
+	if s.maxConnsPerIP, err = askLimit(br, out, "max concurrent connections per IP", s.maxConnsPerIP); err != nil {
+		return s, err
+	}
+	if s.maxHandshakes, err = askLimit(br, out, "max concurrent handshakes", s.maxHandshakes); err != nil {
 		return s, err
 	}
 	if s.protocol, err = askLine(br, out, "starting protocol (tcp/ws/grpc/wsn/http)", s.protocol); err != nil {

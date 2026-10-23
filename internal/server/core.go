@@ -111,20 +111,17 @@ type Core struct {
 // NewCore builds the daemon core. verifier is the pre-derived 32-byte
 // Argon2id output (config.LoadVerifier / auth.KDF in tests).
 func NewCore(cfg *config.Server, verifier []byte, dataDir string) *Core {
-	max := cfg.MaxSessions
-	if max <= 0 {
-		max = 1
-	}
+	cfg.ApplyDefaults()
 	return &Core{
 		cfg:      cfg,
 		verifier: verifier,
 		dataDir:  dataDir,
 		ops:      newOpCache(),
-		slots:    make(chan struct{}, max),
+		slots:    make(chan struct{}, cfg.MaxSessions),
 		throttle: auth.NewThrottle(5, time.Minute),
 		budget:   auth.NewBudget(30, time.Minute),
 		conns:    make(map[string]int),
-		hsSem:    make(chan struct{}, maxHandshakes),
+		hsSem:    make(chan struct{}, cfg.MaxHandshakes),
 		seen:     newSeenCache(1024, 2*time.Minute),
 	}
 }

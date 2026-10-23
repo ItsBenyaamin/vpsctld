@@ -50,12 +50,46 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.DefaultProtocol != "tcp" || s.Port != 443 ||
-		s.Bind != "0.0.0.0" || s.HandshakeSec != 5 || s.IdleSec != 600 || s.MaxSessions != 1 ||
+		s.Bind != "0.0.0.0" || s.HandshakeSec != 5 || s.IdleSec != 600 ||
+		s.MaxSessions != DefaultMaxSessions || s.MaxConnections != DefaultMaxConnections ||
+		s.MaxConnectionsPerIP != DefaultMaxConnectionsPerIP || s.MaxHandshakes != DefaultMaxHandshakes ||
 		s.MaxTransferBytes != 10<<30 {
 		t.Fatalf("defaults: %+v", s)
 	}
 	if s.EnrollmentClosed {
 		t.Fatal("enrollment must default to open")
+	}
+}
+
+func TestCustomLimitsRoundTrip(t *testing.T) {
+	dir := initDir(t)
+	s := &Server{Host: "h", MaxSessions: 2, MaxConnections: 64,
+		MaxConnectionsPerIP: 8, MaxHandshakes: 32}
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MaxSessions != 2 || got.MaxConnections != 64 ||
+		got.MaxConnectionsPerIP != 8 || got.MaxHandshakes != 32 {
+		t.Fatalf("limits: %+v", got)
+	}
+}
+
+func TestNegativeLimitsRejected(t *testing.T) {
+	dir := initDir(t)
+	if err := (&Server{Host: "h", MaxConnections: -1}).Save(dir); err == nil ||
+		!strings.Contains(err.Error(), "max_connections must be positive") {
+		t.Fatalf("Save got %v", err)
+	}
+	b := []byte(`{"host":"h","max_handshakes":-1}`)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "max_handshakes must be positive") {
+		t.Fatalf("Load got %v", err)
 	}
 }
 

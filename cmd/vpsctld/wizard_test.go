@@ -16,9 +16,9 @@ import (
 // that: whatever the flag defaults are must be what gets written.
 func TestInitInteractiveDefaults(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
-	// 10 prompts in order: data dir, domain, ip, reverse-proxy, port, bind,
-	// protocol, gen-passphrase, out, force — then the passphrase pair
-	// (which --gen-passphrase skips).
+	// 15 prompts in order: data dir, domain, ip, reverse-proxy, port, bind,
+	// ws path, four limits, protocol, gen-passphrase, out, force — then the
+	// passphrase pair (which --gen-passphrase skips).
 	in := strings.NewReader(strings.Repeat("\n", 16))
 	var out bytes.Buffer
 	if err := run([]string{
@@ -38,6 +38,13 @@ func TestInitInteractiveDefaults(t *testing.T) {
 	}
 	if cfg.Bind != "0.0.0.0" {
 		t.Errorf("bind = %q, want 0.0.0.0", cfg.Bind)
+	}
+	if cfg.MaxSessions != config.DefaultMaxSessions ||
+		cfg.MaxConnections != config.DefaultMaxConnections ||
+		cfg.MaxConnectionsPerIP != config.DefaultMaxConnectionsPerIP ||
+		cfg.MaxHandshakes != config.DefaultMaxHandshakes {
+		t.Errorf("limits = %d/%d/%d/%d, want defaults", cfg.MaxSessions,
+			cfg.MaxConnections, cfg.MaxConnectionsPerIP, cfg.MaxHandshakes)
 	}
 }
 

@@ -88,6 +88,28 @@ func enrollCore(t *testing.T) (*Core, config.Device) {
 	return NewCore(cfg, testVerifier, dir), existing
 }
 
+func TestCoreUsesConfiguredLimits(t *testing.T) {
+	cfg := &config.Server{
+		MaxSessions: 2, MaxConnections: 3, MaxConnectionsPerIP: 1, MaxHandshakes: 2,
+	}
+	c := NewCore(cfg, testVerifier, t.TempDir())
+	if cap(c.slots) != 2 || cap(c.hsSem) != 2 {
+		t.Fatalf("slots=%d hsSem=%d, want 2/2", cap(c.slots), cap(c.hsSem))
+	}
+	if !c.enterConn("198.51.100.1") {
+		t.Fatal("first connection refused")
+	}
+	if c.enterConn("198.51.100.1") {
+		t.Fatal("per-IP cap not enforced")
+	}
+	if !c.enterConn("198.51.100.2") || !c.enterConn("198.51.100.3") {
+		t.Fatal("global cap refused below its limit")
+	}
+	if c.enterConn("198.51.100.4") {
+		t.Fatal("global cap not enforced")
+	}
+}
+
 // startConn runs ServeConn against one end of a net.Pipe.
 func startConn(c *Core, meta ConnMeta) (cli net.Conn, done chan error) {
 	srv, cli := net.Pipe()

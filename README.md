@@ -59,6 +59,10 @@ sudo vpsctld init \
 | `--bind` | Bind address. Default `0.0.0.0`. Use `127.0.0.1` only when a local proxy is the sole entrance. |
 | `--reverse-proxy` | Dial metadata for clients: "the domain lives behind a proxy on 443". See section 5. |
 | `--ws-path` | WebSocket upgrade path. Default `/ws`. Must match the path your proxy forwards. |
+| `--max-sessions` | Concurrent authenticated sessions server-wide. Default `1`. |
+| `--max-connections` | Concurrent pre-auth connections server-wide. Default `128`. |
+| `--max-connections-per-ip` | Concurrent pre-auth connections per non-loopback IP. Default `4` (loopback shares one bucket). |
+| `--max-handshakes` | Concurrent connections inside classification/handshake. Default `16`. |
 | `--protocol` | Which transport clients try first. All five listen regardless. Default `tcp`. |
 | `--gen-passphrase` | Generate and print a 24-character connection passphrase once (otherwise `init` prompts for one; minimum 16 characters). |
 | `-i` | Interactive: prompt for every setting instead of flags. |
@@ -321,6 +325,7 @@ sudo vpsctld renew --host new.example.com --ip 203.0.113.9
 sudo vpsctld revoke --name laptop     # effective on that device's next connection
 sudo vpsctld enrollment open|closed   # enrollment window
 sudo vpsctld config --ws-path /new    # restart, then redistribute enroll
+sudo vpsctld config --max-sessions 2  # limits apply after restart
 sudo vpsctld stop                     # disable the unit, kill foreground daemon
 sudo vpsctld purge                    # stop + delete unit and /etc/vpsctld (confirms)
 sudo vpsctld uninstall                # purge + delete the binary (confirms)
@@ -368,7 +373,9 @@ a leaked pairing code as full compromise of every enrolled device.
   and the connection passphrase.
 - Device certificates are pinned. A revoked device is rejected at its next
   connection without restarting the daemon.
-- Pre-auth connections are capped; there is exactly one session slot.
+- Pre-auth connections and handshakes are capped, and there is one session
+  slot by default. All four limits are configurable with `init --max-*` or
+  `config --max-*`; changes take effect after a daemon restart.
 - Nothing listens on UDP. Only the single configured TCP port is opened.
 - A reverse proxy can terminate TLS, but `wsn` keeps identity end-to-end;
   the proxy never holds a key that can impersonate the server.

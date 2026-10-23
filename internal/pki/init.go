@@ -21,19 +21,23 @@ import (
 
 // InitOptions configures Init (plan Task 4).
 type InitOptions struct {
-	DataDir         string
-	Host            string
-	IP              string // public IP (direct dial, no reverse proxy)
-	ReverseProxy    bool   // domain is reachable through nginx/etc
-	Bind            string
-	DefaultProtocol string
-	WSPath          string
-	Port            int
-	Passphrase      string
-	GenPassphrase   bool
-	EnrollOut       string
-	Force           bool
-	Out             io.Writer // defaults to os.Stdout
+	DataDir             string
+	Host                string
+	IP                  string // public IP (direct dial, no reverse proxy)
+	ReverseProxy        bool   // domain is reachable through nginx/etc
+	Bind                string
+	DefaultProtocol     string
+	WSPath              string
+	Port                int
+	MaxSessions         int
+	MaxConnections      int
+	MaxConnectionsPerIP int
+	MaxHandshakes       int
+	Passphrase          string
+	GenPassphrase       bool
+	EnrollOut           string
+	Force               bool
+	Out                 io.Writer // defaults to os.Stdout
 }
 
 // alphabet is the generator's base32 alphabet (≈120 bits over 24 chars).
@@ -215,15 +219,19 @@ func persistInit(o InitOptions, passphrase string, m *initMaterial) (string, err
 		}
 
 		s := &config.Server{
-			Host:            o.Host,
-			IP:              o.IP,
-			ReverseProxy:    o.ReverseProxy,
-			Bind:            o.Bind,
-			DefaultProtocol: o.DefaultProtocol,
-			WSPath:          o.WSPath,
-			Port:            o.Port,
-			Salt:            m.salt,
-			Authorized:      []config.Device{},
+			Host:                o.Host,
+			IP:                  o.IP,
+			ReverseProxy:        o.ReverseProxy,
+			Bind:                o.Bind,
+			DefaultProtocol:     o.DefaultProtocol,
+			WSPath:              o.WSPath,
+			Port:                o.Port,
+			MaxSessions:         o.MaxSessions,
+			MaxConnections:      o.MaxConnections,
+			MaxConnectionsPerIP: o.MaxConnectionsPerIP,
+			MaxHandshakes:       o.MaxHandshakes,
+			Salt:                m.salt,
+			Authorized:          []config.Device{},
 		}
 		if err := s.Save(o.DataDir); err != nil {
 			return err

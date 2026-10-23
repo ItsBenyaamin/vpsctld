@@ -11,6 +11,14 @@ import (
 	"time"
 )
 
+// Default connection/session limits, used when config.json omits them.
+const (
+	DefaultMaxSessions         = 1
+	DefaultMaxConnections      = 128
+	DefaultMaxConnectionsPerIP = 4
+	DefaultMaxHandshakes       = 16
+)
+
 // Device is one enrolled client identity (public material only — spec §4).
 type Device struct {
 	Name       string    `json:"name"`
@@ -22,20 +30,23 @@ type Device struct {
 
 // Server is the non-secret server config (config.json).
 type Server struct {
-	Host             string   `json:"host"`
-	IP               string   `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
-	ReverseProxy     bool     `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
-	Bind             string   `json:"bind"`
-	DefaultProtocol  string   `json:"default_protocol"`
-	WSPath           string   `json:"ws_path,omitempty"` // WebSocket upgrade path (default /ws)
-	Port             int      `json:"port"`              // app port: TCP mux bind + the port clients dial
-	Salt             []byte   `json:"salt"`
-	HandshakeSec     int      `json:"handshake_sec"`
-	IdleSec          int      `json:"idle_sec"`
-	MaxSessions      int      `json:"max_sessions"`
-	MaxTransferBytes int64    `json:"max_transfer_bytes"`
-	EnrollmentClosed bool     `json:"enrollment_closed"` // H2 window
-	Authorized       []Device `json:"authorized"`
+	Host                string   `json:"host"`
+	IP                  string   `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
+	ReverseProxy        bool     `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
+	Bind                string   `json:"bind"`
+	DefaultProtocol     string   `json:"default_protocol"`
+	WSPath              string   `json:"ws_path,omitempty"` // WebSocket upgrade path (default /ws)
+	Port                int      `json:"port"`              // app port: TCP mux bind + the port clients dial
+	Salt                []byte   `json:"salt"`
+	HandshakeSec        int      `json:"handshake_sec"`
+	IdleSec             int      `json:"idle_sec"`
+	MaxSessions         int      `json:"max_sessions"`
+	MaxConnections      int      `json:"max_connections"`
+	MaxConnectionsPerIP int      `json:"max_connections_per_ip"`
+	MaxHandshakes       int      `json:"max_handshakes"`
+	MaxTransferBytes    int64    `json:"max_transfer_bytes"`
+	EnrollmentClosed    bool     `json:"enrollment_closed"` // H2 window
+	Authorized          []Device `json:"authorized"`
 }
 
 func configPath(dir string) string { return filepath.Join(dir, "config.json") }
@@ -56,7 +67,10 @@ func Load(dir string) (*Server, error) {
 	if err := json.Unmarshal(b, &s); err != nil {
 		return nil, fmt.Errorf("config corrupt: %w", err)
 	}
-	s.applyDefaults()
+	s.ApplyDefaults()
+	if err := s.validateLimits(); err != nil {
+		return nil, err
+	}
 	return &s, nil
 }
 
@@ -71,11 +85,15 @@ func loadNoPerms(dir string) (*Server, error) {
 	if err := json.Unmarshal(b, &s); err != nil {
 		return nil, err
 	}
-	s.applyDefaults()
+	s.ApplyDefaults()
+	if err := s.validateLimits(); err != nil {
+		return nil, err
+	}
 	return &s, nil
 }
 
-func (s *Server) applyDefaults() {
+// ApplyDefaults fills omitted values with their historical defaults.
+func (s *Server) ApplyDefaults() {
 	if s.DefaultProtocol == "" {
 		s.DefaultProtocol = "tcp"
 	}
@@ -95,11 +113,37 @@ func (s *Server) applyDefaults() {
 		s.IdleSec = 600
 	}
 	if s.MaxSessions == 0 {
-		s.MaxSessions = 1
+		s.MaxSessions = DefaultMaxSessions
+	}
+	if s.MaxConnections == 0 {
+		s.MaxConnections = DefaultMaxConnections
+	}
+	if s.MaxConnectionsPerIP == 0 {
+		s.MaxConnectionsPerIP = DefaultMaxConnectionsPerIP
+	}
+	if s.MaxHandshakes == 0 {
+		s.MaxHandshakes = DefaultMaxHandshakes
 	}
 	if s.MaxTransferBytes == 0 {
 		s.MaxTransferBytes = 10 << 30
 	}
+}
+
+func (s *Server) validateLimits() error {
+	for _, f := range []struct {
+		name string
+		v    int
+	}{
+		{"max_sessions", s.MaxSessions},
+		{"max_connections", s.MaxConnections},
+		{"max_connections_per_ip", s.MaxConnectionsPerIP},
+		{"max_handshakes", s.MaxHandshakes},
+	} {
+		if f.v < 1 {
+			return fmt.Errorf("%s must be positive", f.name)
+		}
+	}
+	return nil
 }
 
 // ValidateWSPath enforces the one shape the server branches, the cleartext
@@ -119,7 +163,10 @@ func ValidateWSPath(p string) error {
 
 // Save writes config.json atomically (temp + rename), mode 0600.
 func (s *Server) Save(dir string) error {
-	s.applyDefaults()
+	s.ApplyDefaults()
+	if err := s.validateLimits(); err != nil {
+		return err
+	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
