@@ -94,6 +94,23 @@ func TestMergeTable(t *testing.T) {
 		}
 	})
 
+	t.Run("command union and tombstone", func(t *testing.T) {
+		cmd := func(id string, upd time.Time, deleted bool) vault.Command {
+			return vault.Command{ID: id, Name: id, UpdatedAt: upd, Deleted: deleted}
+		}
+		a := vault.Data{Commands: []vault.Command{cmd("c1", now, false), cmd("c2", now, false)}}
+		b := vault.Data{Commands: []vault.Command{cmd("c2", now.Add(time.Minute), true), cmd("c3", now, false)}}
+		m := Merge(a, b, now)
+		if len(m.Commands) != 3 {
+			t.Fatalf("want 3 commands, got %d: %+v", len(m.Commands), m.Commands)
+		}
+		for _, c := range m.Commands {
+			if c.ID == "c2" && !c.Deleted {
+				t.Fatalf("newer tombstone must win: %+v", c)
+			}
+		}
+	})
+
 	t.Run("settings later wins", func(t *testing.T) {
 		a := vault.Data{Settings: vault.Settings{DownloadDir: "/a", UpdatedAt: now}}
 		b := vault.Data{Settings: vault.Settings{DownloadDir: "/b", UpdatedAt: now.Add(-time.Hour)}}
@@ -105,6 +122,32 @@ func TestMergeTable(t *testing.T) {
 			t.Fatalf("want b's newer settings, got %q", got)
 		}
 	})
+}
+
+func TestDiffOfCommands(t *testing.T) {
+	now := time.Now()
+	local := &vault.Data{Commands: []vault.Command{
+		{ID: "c1", Name: "restart", UpdatedAt: now},
+		{ID: "c2", Name: "gone", Deleted: true, UpdatedAt: now},
+	}}
+	remote := &vault.Data{Commands: []vault.Command{
+		{ID: "c1", Name: "restart", UpdatedAt: now.Add(time.Minute)},
+		{ID: "c2", Name: "gone", UpdatedAt: now},
+		{ID: "c3", Name: "logs", UpdatedAt: now},
+	}}
+	d := DiffOf(local, remote)
+	if d.CommandsAdded != 1 || d.CommandsUpdated != 1 {
+		t.Fatalf("diff = %+v", d)
+	}
+	found := false
+	for _, detail := range d.Details {
+		if detail == "command added: logs" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("details missing command added: %v", d.Details)
+	}
 }
 
 func TestSyncHappyPath(t *testing.T) {

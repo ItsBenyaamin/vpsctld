@@ -152,6 +152,19 @@ vpsctl get --profile laptop /var/log/syslog ./syslog
 - `put`/`get` verify SHA-256 on both ends; an interrupted upload resumes
   from `.part`.
 
+### Saved commands
+
+The TUI can store command templates (sidebar **Commands**, digit `3`), global
+or pinned to one profile. `{name}` marks an argument — one prompt per unique
+name, in first-appearance order — and `{{`/`}}` are literal braces. Values
+are shell-single-quoted, so spaces, quotes, `$()`, and globs stay literal.
+
+Inside an open **Run** or **Shell** session, `Ctrl+P` opens a picker of the
+commands for the current profile. In a live shell the picker is drawn by the
+client on the real terminal; it is meant for use at the shell prompt, since
+remote output is hidden while it is open. `Ctrl+P` is always captured by the
+client in a TUI shell session (the CLI `vpsctl shell` leaves it untouched).
+
 Exit codes are stable: `2` unreachable or busy, `3` authentication/identity,
 `4` file too large, `5` command ran but the connection dropped.
 

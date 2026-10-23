@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"vpscontroller/internal/protocol"
+	"vpscontroller/internal/shellpalette"
 )
 
 // Ctrl+] must stop the session as a clean detach (errDetach) — never a
@@ -22,7 +23,7 @@ func TestRunShellPumpsDetach(t *testing.T) {
 	stdinCh <- []byte{detachByte}
 	done := make(chan struct{})
 	defer close(done)
-	_, err := runShellPumps(c1, stdinCh, done, nil, io.Discard)
+	_, err := runShellPumps(c1, stdinCh, done, nil, io.Discard, nil, nil)
 	if err != errDetach {
 		t.Fatalf("err = %v, want errDetach", err)
 	}
@@ -108,12 +109,70 @@ func TestRunShellPumpsWritesOut(t *testing.T) {
 	var buf bytes.Buffer
 	stdinCh := make(chan []byte)
 	done := make(chan struct{})
-	code, err := runShellPumps(c1, stdinCh, done, nil, &buf)
+	code, err := runShellPumps(c1, stdinCh, done, nil, &buf, nil, nil)
 	close(done)
 	if err != nil || code != 3 {
 		t.Fatalf("code=%d err=%v, want 3/nil", code, err)
 	}
 	if got := buf.String(); got != "hello\n" {
 		t.Fatalf("out = %q, want %q", got, "hello\n")
+	}
+}
+
+// Ctrl+P inside a live shell opens the palette and injects the expanded
+// command as one Stdin frame; bytes before Ctrl+P are forwarded first.
+func TestRunShellPumpsPalette(t *testing.T) {
+	old := paletteWriter
+	paletteWriter = io.Discard
+	t.Cleanup(func() { paletteWriter = old })
+
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+	type frame struct {
+		typ protocol.Type
+		val string
+	}
+	frames := make(chan frame, 4)
+	go func() {
+		fw := protocol.NewFrameWriter(c2)
+		for {
+			typ, payload, err := protocol.ReadFrame(c2)
+			if err != nil {
+				return
+			}
+			frames <- frame{typ, string(payload)}
+			if typ == protocol.TypeStdin && string(payload) == "echo 'x'\n" {
+				_ = fw.JSON(protocol.TypeExit, protocol.ExitMsg{Code: 0})
+				_ = c2.Close()
+				return
+			}
+		}
+	}()
+
+	stdinCh := make(chan []byte, 4)
+	stdinCh <- []byte{'a', paletteByte}
+	stdinCh <- []byte("\r")
+	stdinCh <- []byte("x\r")
+	done := make(chan struct{})
+	cfg := &shellpalette.Config{Items: []shellpalette.Item{{Name: "e", Cmd: "echo {v}"}}}
+	code, err := runShellPumps(c1, stdinCh, done, nil, io.Discard, nil, cfg)
+	close(done)
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	var got []string
+	for i := 0; i < 2; i++ {
+		select {
+		case f := <-frames:
+			if f.typ != protocol.TypeStdin {
+				t.Fatalf("frame type = %d, want stdin", f.typ)
+			}
+			got = append(got, f.val)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for stdin frames")
+		}
+	}
+	if got[0] != "a" || got[1] != "echo 'x'\n" {
+		t.Fatalf("stdin frames = %q", got)
 	}
 }

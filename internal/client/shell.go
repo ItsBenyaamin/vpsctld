@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/term"
 
 	"vpscontroller/internal/protocol"
+	"vpscontroller/internal/shellpalette"
 	"vpscontroller/internal/vault"
 )
 
@@ -23,21 +25,27 @@ import (
 // closing an ssh connection — the caller returns to its prompt (spec §4.9).
 const detachByte = 0x1d
 
+// paletteByte is Ctrl+P: intercepted only when a palette config is set, so
+// the CLI shell keeps passing it through to the remote.
+const paletteByte = 0x10
+
 // errDetach surfaces a Ctrl+] detach up through the pumps. shellLoop
 // treats it as a clean stop — never a reconnect.
 var errDetach = errors.New("detached")
 
 // ShellHooks are shellLoop's extension points: pinned transport, the
 // keystroke clock that gates reconnects, the TUI's reconnect notice, an
-// optional renderer for retry notices (spec §6.3), and an optional tee
-// that receives the same filtered stream written to stdout (the TUI's
-// transcript recorder).
+// optional renderer for retry notices (spec §6.3), an optional tee that
+// receives the same filtered stream written to stdout (the TUI's
+// transcript recorder), and an optional Ctrl+P command palette (set only
+// by the TUI; a nil Palette leaves Ctrl+P for the remote, as ssh does).
 type ShellHooks struct {
 	Pinned      string
 	LastInput   func() time.Time
 	OnReconnect func(attempt int)
 	Notice      func(msg string)
 	Tee         io.Writer
+	Palette     *shellpalette.Config
 }
 
 // Shell runs the interactive PTY session (spec §5.7, §6.3): auto-failover
@@ -109,6 +117,43 @@ func startStdinPump(onLocal func()) (<-chan []byte, func()) {
 	return ch, stop
 }
 
+// stdinKeys adapts the long-lived stdin channel to shellpalette.Keys. It
+// never reads ahead, so leftover bytes can be forwarded after the palette.
+type stdinKeys struct {
+	ch      <-chan []byte
+	pending []byte
+}
+
+func (k *stdinKeys) Next() (byte, error) {
+	for len(k.pending) == 0 {
+		data, ok := <-k.ch
+		if !ok {
+			return 0, io.EOF
+		}
+		k.pending = data
+	}
+	b := k.pending[0]
+	k.pending = k.pending[1:]
+	return b, nil
+}
+
+func (k *stdinKeys) NextTimeout(d time.Duration) (byte, bool) {
+	if len(k.pending) == 0 {
+		select {
+		case data, ok := <-k.ch:
+			if !ok {
+				return 0, false
+			}
+			k.pending = data
+		case <-time.After(d):
+			return 0, false
+		}
+	}
+	b := k.pending[0]
+	k.pending = k.pending[1:]
+	return b, true
+}
+
 // winchC returns the SIGWINCH source. Tests swap it for a fake channel.
 var winchC = func() <-chan os.Signal {
 	ch := make(chan os.Signal, 1)
@@ -118,6 +163,9 @@ var winchC = func() <-chan os.Signal {
 
 // termSize reads the terminal size — a seam for tests.
 var termSize = term.GetSize
+
+// paletteWriter is where the Ctrl+P palette draws (stdout in real use).
+var paletteWriter io.Writer = os.Stdout
 
 // watchResize forwards terminal resizes to the remote PTY (ssh parity):
 // every SIGWINCH → a TypeResize frame with the current size. FrameWriter
@@ -138,14 +186,16 @@ func watchResize(sig <-chan os.Signal, fw *protocol.FrameWriter, fd int, done <-
 }
 
 // runShellPumps is the live shell session after Ack: raw mode, the stdin
-// consumer (Ctrl+] detach), the resize watcher, and the filtered output
-// loop. stdinCh is the long-lived pump from shellLoop; done is closed by
-// the caller when this connection ends so the consumers stop before a
-// reconnect's new pump starts (no two consumers racing for the same
-// bytes). onLocal (nil-safe) fires on every local keystroke — shellLoop's
-// idle-detach clock (spec §6.3). out is where remote output lands (nil =
-// os.Stdout); the TUI passes a tee for its transcript recorder.
-func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan struct{}, onLocal func(), out io.Writer) (int, error) {
+// consumer (Ctrl+] detach, Ctrl+P palette), the resize watcher, and the
+// filtered output loop. stdinCh is the long-lived pump from shellLoop; done
+// is closed by the caller when this connection ends so the consumers stop
+// before a reconnect's new pump starts (no two consumers racing for the
+// same bytes). onLocal (nil-safe) fires on every local keystroke —
+// shellLoop's idle-detach clock (spec §6.3). out is where remote output
+// lands (nil = os.Stdout); tee additionally receives the same bytes (the
+// TUI's transcript recorder) even while the palette owns the screen;
+// palette nil leaves Ctrl+P alone for the remote.
+func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan struct{}, onLocal func(), out io.Writer, tee io.Writer, palette *shellpalette.Config) (int, error) {
 	fw := protocol.NewFrameWriter(rw)
 	if out == nil {
 		out = os.Stdout
@@ -165,10 +215,14 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 	// detach from a transport loss.
 	detached := make(chan struct{})
 
-	// stdin consumer: local input → Stdin frames; Ctrl+] detaches. Stops
-	// on done (connection over) or write failure — the producer keeps
-	// running for the next connection.
+	// stdin consumer: local input → Stdin frames; Ctrl+] detaches and
+	// Ctrl+P opens the command palette (when the TUI configured one). The
+	// palette reads keys from the same channel, so no second reader ever
+	// touches os.Stdin. Stops on done (connection over) or write failure —
+	// the producer keeps running for the next connection.
+	var paletteActive atomic.Bool
 	go func() {
+		keys := &stdinKeys{ch: stdinCh}
 		for {
 			select {
 			case <-done:
@@ -177,6 +231,7 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 				if !ok {
 					return
 				}
+				stop := false
 				for i, b := range data {
 					if b == detachByte {
 						if i > 0 {
@@ -186,6 +241,34 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 						_ = rw.Close()
 						return
 					}
+					if palette == nil || b != paletteByte {
+						continue
+					}
+					if i > 0 {
+						if err := fw.Write(protocol.TypeStdin, data[:i]); err != nil {
+							return
+						}
+					}
+					keys.pending = append([]byte(nil), data[i+1:]...)
+					paletteActive.Store(true)
+					line, ok := shellpalette.Run(palette, keys, paletteWriter)
+					paletteActive.Store(false)
+					if ok && line != "" {
+						if err := fw.Write(protocol.TypeStdin, []byte(line+"\n")); err != nil {
+							return
+						}
+					}
+					if len(keys.pending) > 0 {
+						if err := fw.Write(protocol.TypeStdin, keys.pending); err != nil {
+							return
+						}
+						keys.pending = nil
+					}
+					stop = true
+					break
+				}
+				if stop {
+					continue
 				}
 				if err := fw.Write(protocol.TypeStdin, data); err != nil {
 					return
@@ -219,8 +302,18 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 		}
 		switch typ {
 		case protocol.TypeStdout:
-			if _, err := out.Write(filter.filter(payload)); err != nil {
-				return 0, err
+			filtered := filter.filter(payload)
+			// The palette owns the screen while it is open; remote output
+			// still reaches the transcript tee.
+			if !paletteActive.Load() {
+				if _, err := out.Write(filtered); err != nil {
+					return 0, err
+				}
+			}
+			if tee != nil {
+				if _, err := tee.Write(filtered); err != nil {
+					return 0, err
+				}
 			}
 		case protocol.TypeExit:
 			var e protocol.ExitMsg

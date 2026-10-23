@@ -90,6 +90,19 @@ type SessionRec struct {
 	TransferLog []string  `json:"transfer_log,omitempty"`
 }
 
+// Command is a saved command template. ProfileID empty means global; Deleted
+// is a tombstone so a LAN sync with a peer that still has the command cannot
+// resurrect it. Cmd uses {name} placeholders (internal/cmdtmpl).
+type Command struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Cmd       string    `json:"cmd"`
+	ProfileID string    `json:"profile_id,omitempty"`
+	Deleted   bool      `json:"deleted,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 // Settings are global client settings. UpdatedAt stamps the last change so
 // LAN sync can pick the newer side (spec §6.5); zero loses to any real time.
 type Settings struct {
@@ -102,6 +115,7 @@ type Settings struct {
 type Data struct {
 	Profiles []Profile    `json:"profiles"`
 	Sessions []SessionRec `json:"sessions"`
+	Commands []Command    `json:"commands"`
 	Settings Settings     `json:"settings"`
 }
 
@@ -112,6 +126,7 @@ func (d Data) Clone() Data {
 	out := Data{
 		Profiles: make([]Profile, len(d.Profiles)),
 		Sessions: make([]SessionRec, len(d.Sessions)),
+		Commands: append([]Command(nil), d.Commands...),
 		Settings: d.Settings,
 	}
 	for i, p := range d.Profiles {

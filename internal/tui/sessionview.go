@@ -15,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"vpscontroller/internal/client"
+	"vpscontroller/internal/shellpalette"
 	"vpscontroller/internal/vault"
 )
 
@@ -86,6 +87,9 @@ type sessionViewState struct {
 	busy       bool
 	pendingCmd string // run: command queued until the dial dialog finishes
 
+	// Ctrl+P command picker (run mode; nil = closed).
+	palette *runPaletteState
+
 	// Disconnect confirm (ctrl+c inside a session).
 	disconnectModal bool
 	disconnectSel   selectState
@@ -145,6 +149,9 @@ func (s *sessionViewState) header() string {
 func (s *sessionViewState) view(m *model) string {
 	if s.disconnectModal {
 		return m.dialog(s.disconnectSel.inner())
+	}
+	if s.palette != nil {
+		return s.palette.view(m)
 	}
 	switch s.dialPhase {
 	case dialAddr:
@@ -313,6 +320,13 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.view.disconnectModal {
 			return m.updateDisconnect(msg)
 		}
+		if m.view.palette != nil {
+			return m.updateRunPalette(msg)
+		}
+		if msg.Type == tea.KeyCtrlP && m.view.mode == svRun {
+			m.openRunPalette()
+			return m, nil
+		}
 		if m.view.dialPhase != dialNone {
 			return m.updateDial(msg)
 		}
@@ -349,18 +363,32 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 // (connect logs, then the command); run mode connects implicitly through
 // client.Run.
 func (m *model) submitREPL() (tea.Model, tea.Cmd) {
-	if m.view.busy || m.view.connState == connConnecting {
-		return m, nil
-	}
 	cmd := strings.TrimSpace(m.view.input.Value())
 	if cmd == "" {
+		return m, nil
+	}
+	return m.launchCommand(cmd, true)
+}
+
+// launchCommand executes one run command (typed or from Ctrl+P). clearInput
+// is false for the palette: the REPL line is untouched.
+func (m *model) launchCommand(cmd string, clearInput bool) (tea.Model, tea.Cmd) {
+	if m.view.busy || m.view.connState == connConnecting {
 		return m, nil
 	}
 	if _, ok := m.selectedProfile(); !ok {
 		m.pageErr = "no profile — enroll one first"
 		return m, nil
 	}
-	m.view.input.SetValue("")
+	if clearInput {
+		m.view.input.SetValue("")
+	}
+	// A dial dialog is already up: queue the command and let that flow
+	// connect and run it.
+	if m.view.dialPhase != dialNone {
+		m.view.pendingCmd = cmd
+		return m, nil
+	}
 	// Continue (opened from the sessions list) primes no dial dialogs —
 	// the first command opens them, then connects and runs.
 	if m.view.connect == "" && m.view.connState == connIdle {
@@ -489,6 +517,12 @@ func (m *model) beginHandover() (tea.Model, tea.Cmd) {
 	verifier := verifierFor(p)
 	pin := m.view.pin
 	epoch := m.view.epoch
+	palette := &shellpalette.Config{}
+	for _, c := range availableCommands(m.store.Data(), p.ID) {
+		palette.Items = append(palette.Items, shellpalette.Item{
+			Name: c.Name, Cmd: c.Cmd, Global: c.ProfileID == "",
+		})
+	}
 	if m.view.cancel != nil {
 		m.view.cancel()
 		m.view.cancel = nil
@@ -520,6 +554,7 @@ func (m *model) beginHandover() (tea.Model, tea.Cmd) {
 				buf.Write(b)
 				return len(b), nil
 			}),
+			Palette: palette,
 		})
 		ch <- handoverDoneMsg{epoch: epoch, idx: idx, code: code, err: err, transcript: buf.Bytes()}
 		return nil
@@ -669,6 +704,11 @@ func (m *model) endSessionView() {
 // sessionBack steps the session view back one phase; always handled —
 // dialogs step back, the REPL/replay exits the page.
 func (m *model) sessionBack() bool {
+	if m.view.palette != nil {
+		m.view.palette = nil
+		m.lastEsc = time.Time{}
+		return true
+	}
 	if m.view.disconnectModal {
 		m.view.disconnectModal = false
 		m.lastEsc = time.Time{} // closing a modal isn't a page step

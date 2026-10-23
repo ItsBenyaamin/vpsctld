@@ -87,6 +87,8 @@ type Diff struct {
 	ProfilesAdded   int
 	ProfilesUpdated int
 	SessionsAdded   int
+	CommandsAdded   int
+	CommandsUpdated int
 	Details         []string
 }
 
@@ -118,6 +120,33 @@ func DiffOf(local, remote *vault.Data) Diff {
 		if !locSess[s.ID] {
 			d.SessionsAdded++
 			d.Details = append(d.Details, "session added: "+s.Name)
+		}
+	}
+	locCmd := map[string]vault.Command{}
+	for _, c := range local.Commands {
+		locCmd[c.ID] = c
+	}
+	for _, c := range remote.Commands {
+		if c.Deleted {
+			continue
+		}
+		lc, ok := locCmd[c.ID]
+		if !ok {
+			d.CommandsAdded++
+			d.Details = append(d.Details, "command added: "+c.Name)
+			continue
+		}
+		if lc.Deleted {
+			// Only a newer remote edit resurrects a local tombstone.
+			if c.UpdatedAt.After(lc.UpdatedAt) {
+				d.CommandsAdded++
+				d.Details = append(d.Details, "command added: "+c.Name)
+			}
+			continue
+		}
+		if !c.UpdatedAt.Equal(lc.UpdatedAt) {
+			d.CommandsUpdated++
+			d.Details = append(d.Details, "command updated: "+c.Name)
 		}
 	}
 	return d
@@ -194,6 +223,21 @@ func Merge(a, b vault.Data, now time.Time) vault.Data {
 		} else {
 			cur.Transcript = s.Transcript
 			out.Sessions[i] = cur
+		}
+	}
+	cidx := map[string]int{}
+	out.Commands = append([]vault.Command{}, a.Commands...)
+	for i, c := range out.Commands {
+		cidx[c.ID] = i
+	}
+	for _, c := range b.Commands {
+		i, ok := cidx[c.ID]
+		if !ok {
+			out.Commands = append(out.Commands, c)
+			continue
+		}
+		if clampTime(c.UpdatedAt, now).After(clampTime(out.Commands[i].UpdatedAt, now)) {
+			out.Commands[i] = c
 		}
 	}
 	if clampTime(b.Settings.UpdatedAt, now).After(clampTime(a.Settings.UpdatedAt, now)) {

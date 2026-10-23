@@ -21,6 +21,7 @@ const (
 	pageProfiles
 	pageSessions
 	pageSessionView
+	pageCommands
 	pageFiles
 	pageSync
 	pageVault
@@ -52,6 +53,7 @@ var pageDefs = map[page]pageDef{
 			return false
 		}},
 	pageSessionView: {update: (*model).updateSessionView, view: func(m *model) string { return m.view.view(m) }, back: (*model).sessionBack},
+	pageCommands:    {update: (*model).updateCommands, view: func(m *model) string { return m.commands.view(m) }, back: (*model).commandsBack},
 	pageFiles:       {update: (*model).updateFiles, view: func(m *model) string { return m.files.view(m) }, back: (*model).filesBack},
 	pageSync:        {update: (*model).updateSync, view: func(m *model) string { return m.sync.view(m) }, back: (*model).syncBack},
 	pageVault:       {update: (*model).updateVault, view: func(m *model) string { return m.vaultPage.view(m) }, back: (*model).vaultBack},
@@ -68,11 +70,12 @@ type navItem struct {
 var navItems = []navItem{
 	{label: "New Shell", digit: '1'},
 	{label: "New Run", digit: '2'},
-	{label: "Files", digit: '3'},
-	{label: "Sessions", digit: '4'},
-	{label: "Sync", digit: '5'},
-	{label: "Settings", digit: '6'},
-	{label: "Quit", digit: '7'},
+	{label: "Commands", digit: '3'},
+	{label: "Files", digit: '4'},
+	{label: "Sessions", digit: '5'},
+	{label: "Sync", digit: '6'},
+	{label: "Settings", digit: '7'},
+	{label: "Quit", digit: '8'},
 }
 
 // model is the root TUI state (one page at a time, plan T20).
@@ -86,6 +89,7 @@ type model struct {
 	sessions       sessionsState
 	view           sessionViewState
 	files          filesState
+	commands       commandsState
 	sync           syncState
 	vaultPage      vaultState
 	settings       settingsState
@@ -271,6 +275,10 @@ func (m *model) updateGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	// ctrl+c dismisses it), else quit the app (standard terminal key —
 	// the *menu* Quit entry is the one that asks first, as a modal).
 	if msg.Type == tea.KeyCtrlC {
+		if m.page == pageSessionView && m.view.palette != nil {
+			m.view.palette = nil
+			return m, nil, true
+		}
 		if m.page == pageSessionView {
 			if m.view.disconnectModal {
 				m.view.disconnectModal = false
@@ -455,6 +463,10 @@ func (m *model) activateNav(idx int) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.beginSessionView(svRun)
+	case "Commands":
+		m.commands = commandsState{}
+		m.page = pageCommands
+		m.contentFocused = true
 	case "Files":
 		m.beginFiles()
 		m.page = pageFiles

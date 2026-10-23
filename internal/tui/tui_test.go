@@ -84,7 +84,7 @@ func TestNavSettingsThenEscBackHome(t *testing.T) {
 	path := newTestVault(t, nil)
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("6")
+	tm.Type("7")
 	waitFor(t, tm, "Download directory")
 	tm.Send(tea.KeyMsg{Type: tea.KeyEsc})
 	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
@@ -109,7 +109,7 @@ func TestSettingsDownloadDirSaves(t *testing.T) {
 	})
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("6")
+	tm.Type("7")
 	tm.Send(tea.KeyMsg{Type: tea.KeyDown})
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
 	waitFor(t, tm, "/tmp/dl")
@@ -125,7 +125,7 @@ func TestSettingsDownloadDirSaves(t *testing.T) {
 
 	tm2, _ := newTestModel(t, path)
 	boot(t, tm2)
-	tm2.Type("6")
+	tm2.Type("7")
 	tm2.Send(tea.KeyMsg{Type: tea.KeyDown})
 	tm2.Send(tea.KeyMsg{Type: tea.KeyEnter})
 	waitFor(t, tm2, "/tmp/newdl")
@@ -143,7 +143,7 @@ func TestSessionsListAndFilter(t *testing.T) {
 	})
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("4")
+	tm.Type("5")
 	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
 		return bytes.Contains(b, []byte("alpha-backup")) && bytes.Contains(b, []byte("beta-run"))
 	}, teatest.WithDuration(3*time.Second))
@@ -166,7 +166,7 @@ func TestSyncServeCodeFormat(t *testing.T) {
 	path := newTestVault(t, nil)
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("5")
+	tm.Type("6")
 	waitFor(t, tm, "Serve")
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // select Serve (default)
 	tm.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
@@ -388,9 +388,9 @@ func TestSelectStateMove(t *testing.T) {
 func TestQuitConfirmTransition(t *testing.T) {
 	m := newModel("unused.vps")
 	m.page = pageHome
-	m.sidebarCursor = 6 // Quit (no Home entry — digits stay 1–7)
+	m.sidebarCursor = 7 // Quit (no Home entry — digits stay 1–8)
 	m.contentFocused = false
-	nm, _ := m.activateNav(6)
+	nm, _ := m.activateNav(7)
 	m = nm.(*model)
 	if !m.quitConfirm {
 		t.Fatal("activateNav(Quit) should set quitConfirm")
@@ -409,8 +409,8 @@ func TestQuitConfirmTransition(t *testing.T) {
 func TestQuitConfirmModal(t *testing.T) {
 	m := newModel("unused.vps")
 	m.page = pageHome
-	m.sidebarCursor = 6 // Quit
-	nm, cmd := m.activateNav(6)
+	m.sidebarCursor = 7 // Quit
+	nm, cmd := m.activateNav(7)
 	m = nm.(*model)
 	if !m.quitConfirm {
 		t.Fatal("activateNav(Quit) should open the quit modal")
@@ -806,7 +806,7 @@ func TestSettingsProfileEditSaves(t *testing.T) {
 	})
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("6")                            // Settings
+	tm.Type("7")                            // Settings
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // Profile
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // IP (first field)
 	for i := 0; i < len("1.2.3.4"); i++ {

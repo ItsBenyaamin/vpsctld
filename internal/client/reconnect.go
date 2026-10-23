@@ -218,12 +218,6 @@ func notHTTP(proto string) bool { return proto != "http" }
 // cancelled context aborts the reconnect loop.
 func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks ShellHooks) (int, error) {
 	pairs := dialPairs(p, hooks.Pinned, "", notHTTP)
-	// Where remote output lands: stdout, teed to the caller's recorder
-	// when set (TUI handover keeps session history).
-	var out io.Writer = os.Stdout
-	if hooks.Tee != nil {
-		out = io.MultiWriter(os.Stdout, hooks.Tee)
-	}
 	// Keystroke clock: updated by the pumps; tests inject hooks.LastInput.
 	var lastLocal atomic.Int64
 	lastLocal.Store(time.Now().UnixNano())
@@ -247,7 +241,7 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 			// done stops this connection's stdin consumer before a
 			// reconnect's new pump starts — no two consumers racing.
 			done := make(chan struct{})
-			code, perr := runShellPumps(conn, stdinCh, done, onLocal, out)
+			code, perr := runShellPumps(conn, stdinCh, done, onLocal, os.Stdout, hooks.Tee, hooks.Palette)
 			close(done)
 			// Close our end now: a leaked-open conn keeps the server's
 			// session slot busy until GC, blocking the next shell.
