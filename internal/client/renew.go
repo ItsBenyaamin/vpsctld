@@ -7,9 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"net"
 	"strings"
-	"time"
 
 	"vpscontroller/internal/protocol"
 	"vpscontroller/internal/vault"
@@ -25,25 +23,13 @@ func RenewCert(ctx context.Context, p vault.Profile, verifier []byte) ([]byte, e
 		return nil, err
 	}
 	defer rw.Close()
-	// Bound the whole short exchange — challenge through cert response.
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	}
-	w := protocol.NewFrameWriter(rw)
-	if err := doChallenge(rw, w, verifier); err != nil {
-		return nil, err
-	}
-	op, err := freshOpID()
-	if err != nil {
-		return nil, err
-	}
 	csrPEM, err := renewCSR(p.DeviceKey, p.Name)
 	if err != nil {
 		return nil, err
 	}
-	if err := w.JSON(protocol.TypeHello, protocol.Hello{
-		Session: "renew", OpID: op, Ts: time.Now().Unix(), CSR: csrPEM,
-	}); err != nil {
+	// One bounded exchange, challenge through cert response — Open's deadline
+	// is never cleared because nothing here outlives it.
+	if _, err := Open(rw, verifier, protocol.Hello{Session: "renew", CSR: csrPEM}); err != nil {
 		return nil, err
 	}
 	var certPEM []byte

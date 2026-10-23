@@ -8,11 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"vpscontroller/internal/protocol"
 	"vpscontroller/internal/vault"
@@ -86,39 +84,19 @@ func awaitFileAck(r io.Reader) (off int64, done bool, err error) {
 
 // openFileSession dials, authenticates, and sends the transfer Hello. The
 // returned stop releases the ctx-close watcher; the caller still closes rw.
-func openFileSession(ctx context.Context, p vault.Profile, verifier []byte, hello protocol.Hello) (io.ReadWriteCloser, *protocol.FrameWriter, func(), error) {
+func openFileSession(ctx context.Context, p vault.Profile, verifier []byte, hello protocol.Hello) (io.ReadWriteCloser, *Session, func(), error) {
 	rw, err := dialFor(ctx, p)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	stop := connCloser(ctx, rw)
-	// Bound the challenge too — a silent server must fail, not hang.
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	}
-	fw := protocol.NewFrameWriter(rw)
-	if err := doChallenge(rw, fw, verifier); err != nil {
-		stop()
-		_ = rw.Close()
-		return nil, nil, nil, err
-	}
-	op, err := freshOpID()
+	s, err := Open(rw, verifier, hello)
 	if err != nil {
 		stop()
 		_ = rw.Close()
 		return nil, nil, nil, err
 	}
-	hello.OpID = op
-	hello.Ts = time.Now().Unix()
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	}
-	if err := fw.JSON(protocol.TypeHello, hello); err != nil {
-		stop()
-		_ = rw.Close()
-		return nil, nil, nil, err
-	}
-	return rw, fw, stop, nil
+	return rw, s, stop, nil
 }
 
 // Put streams localPath onto the remote path (spec §5.7). Resume is
@@ -144,7 +122,7 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 		return err
 	}
 
-	rw, fw, stop, err := openFileSession(ctx, p, verifier, protocol.Hello{
+	rw, s, stop, err := openFileSession(ctx, p, verifier, protocol.Hello{
 		Session: "put", Name: remotePath, Size: size, SHA256: wantSHA,
 	})
 	if err != nil {
@@ -155,7 +133,7 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 	if err := awaitAck(rw); err != nil {
 		return err
 	}
-	if err := fw.JSON(protocol.TypeFileOffer, protocol.Offer{
+	if err := s.WriteJSON(protocol.TypeFileOffer, protocol.Offer{
 		Name: remotePath, Size: size, SHA256: wantSHA, Offset: size,
 	}); err != nil {
 		return err
@@ -167,9 +145,7 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 	if alreadyDone {
 		return nil // duplicate replay: the transfer already completed
 	}
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Time{})
-	}
+	s.Clear()
 	if effective < 0 || effective > size {
 		return fmt.Errorf("invalid resume offset from server")
 	}
@@ -192,7 +168,7 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 		if _, err := io.ReadFull(src, buf[:n]); err != nil {
 			return err
 		}
-		if err := fw.Write(protocol.TypeFileChunk, protocol.EncodeChunk(off, buf[:n])); err != nil {
+		if err := s.WriteFrame(protocol.TypeFileChunk, protocol.EncodeChunk(off, buf[:n])); err != nil {
 			return err
 		}
 		off += n
@@ -200,7 +176,7 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 			progress(off, size)
 		}
 	}
-	if err := fw.JSON(protocol.TypeFileDone, protocol.FileDone{SHA256: wantSHA}); err != nil {
+	if err := s.WriteJSON(protocol.TypeFileDone, protocol.FileDone{SHA256: wantSHA}); err != nil {
 		return err
 	}
 	typ, payload, err := protocol.ReadFrame(rw)
@@ -228,7 +204,7 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 // an existing directory the server-offered filename is sanitized and joined
 // under it; a partial local file resumes the transfer from its size.
 func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, localPath string, progress Progress) error {
-	rw, fw, stop, err := openFileSession(ctx, p, verifier, protocol.Hello{
+	rw, s, stop, err := openFileSession(ctx, p, verifier, protocol.Hello{
 		Session: "get", Name: remotePath,
 	})
 	if err != nil {
@@ -269,12 +245,10 @@ func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, loca
 		}
 		partial = min(fi.Size(), offer.Size)
 	}
-	if err := fw.JSON(protocol.TypeFileAck, protocol.FileAck{Offset: partial}); err != nil {
+	if err := s.WriteJSON(protocol.TypeFileAck, protocol.FileAck{Offset: partial}); err != nil {
 		return err
 	}
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Time{})
-	}
+	s.Clear()
 
 	f, err := OpenPrivateFile(dest, os.O_RDWR|os.O_CREATE)
 	if err != nil {

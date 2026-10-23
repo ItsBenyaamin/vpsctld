@@ -97,25 +97,18 @@ func streamRunner(dial dialFn) runFn {
 			return 0, false, err
 		}
 		defer func() { _ = conn.Close() }()
-		// Bound challenge+ack; cleared before the long-lived stdout stream.
-		if nc, ok := conn.(net.Conn); ok {
-			_ = nc.SetDeadline(time.Now().Add(10 * time.Second))
-		}
-		fw := protocol.NewFrameWriter(conn)
-		if err := doChallenge(conn, fw, verifier); err != nil {
-			return 0, false, err
-		}
-		if err := fw.JSON(protocol.TypeHello, protocol.Hello{
-			Session: "run", OpID: opID, Ts: time.Now().Unix(), Cmd: cmd, Term: termEnv(),
-		}); err != nil {
+		// opID is pinned by the caller: one op_id spans every attempt and
+		// protocol so the server dedups re-execution (spec §5.9).
+		s, err := Open(conn, verifier, protocol.Hello{
+			Session: "run", OpID: opID, Cmd: cmd, Term: termEnv(),
+		})
+		if err != nil {
 			return 0, false, err
 		}
 		if err := awaitAck(conn); err != nil {
 			return 0, false, err
 		}
-		if nc, ok := conn.(net.Conn); ok {
-			_ = nc.SetDeadline(time.Time{})
-		}
+		s.Clear()
 		code, err := consumeRunFrames(conn, stdout)
 		return code, true, err
 	}
@@ -310,28 +303,12 @@ func openShell(ctx context.Context, p vault.Profile, verifier []byte, pairs []di
 		if err != nil {
 			return err
 		}
-		fw := protocol.NewFrameWriter(c)
-		// Bound challenge+ack; cleared before the interactive shell.
-		if nc, ok := c.(net.Conn); ok {
-			_ = nc.SetDeadline(time.Now().Add(10 * time.Second))
-		}
-		if err := doChallenge(c, fw, verifier); err != nil {
-			_ = c.Close()
-			return err
-		}
-		op, err := freshOpID()
-		if err != nil {
-			_ = c.Close()
-			return err
-		}
 		cols, rows := 80, 24
 		if wdt, hgt, err := term.GetSize(int(os.Stdin.Fd())); err == nil && wdt > 0 && hgt > 0 {
 			cols, rows = wdt, hgt
 		}
-		if err := fw.JSON(protocol.TypeHello, protocol.Hello{
-			Session: "shell", OpID: op, Ts: time.Now().Unix(), Cols: cols, Rows: rows,
-			Term: termEnv(),
-		}); err != nil {
+		s, err := Open(c, verifier, protocol.Hello{Session: "shell", Cols: cols, Rows: rows, Term: termEnv()})
+		if err != nil {
 			_ = c.Close()
 			return err
 		}
@@ -339,9 +316,7 @@ func openShell(ctx context.Context, p vault.Profile, verifier []byte, pairs []di
 			_ = c.Close()
 			return err
 		}
-		if nc, ok := c.(net.Conn); ok {
-			_ = nc.SetDeadline(time.Time{})
-		}
+		s.Clear()
 		conn = c
 		return nil
 	})

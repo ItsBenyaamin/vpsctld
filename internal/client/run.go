@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"time"
 
 	"vpscontroller/internal/protocol"
 	"vpscontroller/internal/vault"
@@ -24,35 +22,15 @@ func RunOnce(ctx context.Context, p vault.Profile, verifier []byte, cmd string, 
 		return 0, err
 	}
 	defer rw.Close()
-	// Bound the challenge round-trip too: a silent server on an established
-	// connection must fail the attempt, not hang the command (the ACK
-	// deadline below only started after the challenge before).
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	}
-	fw := protocol.NewFrameWriter(rw)
-	if err := doChallenge(rw, fw, verifier); err != nil {
-		return 0, err
-	}
-	op, err := freshOpID()
+	s, err := Open(rw, verifier, protocol.Hello{Session: "run", Cmd: cmd, Term: termEnv()})
 	if err != nil {
-		return 0, err
-	}
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	}
-	if err := fw.JSON(protocol.TypeHello, protocol.Hello{
-		Session: "run", OpID: op, Ts: time.Now().Unix(), Cmd: cmd, Term: termEnv(),
-	}); err != nil {
 		return 0, err
 	}
 	if err := awaitAck(rw); err != nil {
 		return 0, err
 	}
 	// execution imminent — clear the deadline; the server enforces idle.
-	if conn, ok := rw.(net.Conn); ok {
-		_ = conn.SetDeadline(time.Time{})
-	}
+	s.Clear()
 	return consumeRunFrames(rw, w)
 }
 
