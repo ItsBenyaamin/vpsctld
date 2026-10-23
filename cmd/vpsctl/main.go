@@ -192,6 +192,40 @@ func noticePrinter(stderr io.Writer) func(proto string, cause error, next string
 	}
 }
 
+// cmdSession is the per-command connection bundle: the resolved dial pins,
+// the unlocked store, the chosen profile, and its verifier — the preamble
+// every connecting command shared. The caller owns the store.
+type cmdSession struct {
+	connect  string
+	pin      string
+	store    *vault.Store
+	profile  vault.Profile
+	verifier []byte
+}
+
+// openSession resolves the dial pins (--connect/--protocol, prompted when
+// stdin is a TTY and the flag is empty — promptDial=false skips it, for
+// one-shot transfers and renew), unlocks the vault, and selects the
+// profile, deriving the verifier once per invocation (Argon2id, spec §6.2).
+func openSession(stdin io.Reader, stdout io.Writer, profileFlag, connect, pin string, promptDial bool) (*cmdSession, error) {
+	p := client.NewPrompter(stdin, stdout)
+	if promptDial {
+		var err error
+		connect, pin, err = dialPrompt(p, stdinIsTTY(stdin), connect, pin)
+		if err != nil {
+			return nil, err
+		}
+	}
+	s, prof, verifier, err := unlock(p, profileFlag, connect)
+	if err != nil {
+		return nil, err
+	}
+	return &cmdSession{connect: connect, pin: pin, store: s, profile: prof, verifier: verifier}, nil
+}
+
+// close releases the vault store — the one defer every command wrote.
+func (cs *cmdSession) close() { cs.store.Close() }
+
 func cmdSetup(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	fs.SetOutput(stdout)
@@ -322,19 +356,13 @@ func cmdShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if err := checkConnect(*connect); err != nil {
 		return 1, err
 	}
-	p := client.NewPrompter(stdin, stdout)
-	conn, prot, err := dialPrompt(p, stdinIsTTY(stdin), *connect, *pin)
+	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, true)
 	if err != nil {
 		return fail(err)
 	}
-	*connect, *pin = conn, prot
-	s, prof, verifier, err := unlock(p, *profile, *connect)
-	if err != nil {
-		return fail(err)
-	}
-	defer s.Close()
-	code, err := client.Shell(ctx, prof, verifier, client.ShellHooks{
-		Pinned: *pin,
+	defer cs.close()
+	code, err := client.Shell(ctx, cs.profile, cs.verifier, client.ShellHooks{
+		Pinned: cs.pin,
 		OnReconnect: func(attempt int) {
 			fmt.Fprintln(stderr, "— reconnected, new shell —")
 		},
@@ -364,25 +392,19 @@ func cmdRun(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	if len(cmdArgs) == 0 {
 		return 1, errors.New("usage: vpsctl run --profile <p> [--protocol X] -- cmd")
 	}
-	p := client.NewPrompter(stdin, stdout)
-	conn, prot, err := dialPrompt(p, stdinIsTTY(stdin), *connect, *pin)
+	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, true)
 	if err != nil {
 		return fail(err)
 	}
-	*connect, *pin = conn, prot
-	s, prof, verifier, err := unlock(p, *profile, *connect)
-	if err != nil {
-		return fail(err)
-	}
-	defer s.Close()
+	defer cs.close()
 	// Everything after -- joined: the server runs it via the remote shell
 	// (spec §6.2).
 	code, err := client.Run(ctx, client.RunOptions{
-		Profile:  prof,
-		Verifier: verifier,
+		Profile:  cs.profile,
+		Verifier: cs.verifier,
 		Cmd:      strings.Join(cmdArgs, " "),
 		Stdout:   stdout,
-		Pinned:   *pin,
+		Pinned:   cs.pin,
 		Notice:   noticePrinter(stderr),
 	})
 	if err != nil {
@@ -422,20 +444,21 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	if len(pos) == 0 || len(pos) > 2 {
 		return 1, fmt.Errorf("usage: vpsctl %s --profile <p> [--protocol X] <local> [remote] | <remote> [local]", name)
 	}
-	p := client.NewPrompter(stdin, stdout)
-	s, prof, verifier, err := unlock(p, *profile, *connect)
+	// One-shot transfers skip the interactive dial prompt (pipes and e2e
+	// stay prompt-free anyway).
+	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, false)
 	if err != nil {
 		return fail(err)
 	}
-	defer s.Close()
+	defer cs.close()
 	progress := func(done, total int64) {
 		fmt.Fprintf(stderr, "\r%d/%d bytes", done, total)
 	}
 	remote, local := transferArgs(isPut, pos)
 	if isPut {
-		err = client.Put(ctx, prof, verifier, local, remote, progress)
+		err = client.Put(ctx, cs.profile, cs.verifier, local, remote, progress)
 	} else {
-		err = client.Get(ctx, prof, verifier, remote, local, progress)
+		err = client.Get(ctx, cs.profile, cs.verifier, remote, local, progress)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr)
@@ -469,22 +492,21 @@ func cmdRenew(ctx context.Context, args []string, stdin io.Reader, stdout io.Wri
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	p := client.NewPrompter(stdin, stdout)
-	s, prof, verifier, err := unlock(p, *profile, "")
+	cs, err := openSession(stdin, stdout, *profile, "", "", false)
 	if err != nil {
 		return fail(err)
 	}
-	defer s.Close()
-	cert, err := client.RenewCert(ctx, prof, verifier)
+	defer cs.close()
+	cert, err := client.RenewCert(ctx, cs.profile, cs.verifier)
 	if err != nil {
 		return fail(err)
 	}
-	for i := range s.Data().Profiles {
-		if s.Data().Profiles[i].ID == prof.ID {
-			s.Data().Profiles[i].DeviceCert = cert
+	for i := range cs.store.Data().Profiles {
+		if cs.store.Data().Profiles[i].ID == cs.profile.ID {
+			cs.store.Data().Profiles[i].DeviceCert = cert
 		}
 	}
-	if err := s.Save(); err != nil {
+	if err := cs.store.Save(); err != nil {
 		return fail(err)
 	}
 	fmt.Fprintln(stdout, "certificate renewed (serial unchanged — allowlist intact)")
