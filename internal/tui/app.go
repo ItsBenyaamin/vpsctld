@@ -27,6 +27,37 @@ const (
 	pageSettings
 )
 
+// pageDef is one page's three hooks in one place: update routes keys and
+// async messages, view renders the content pane, back is the one-esc
+// step-back (nil = nothing to step back to — the first esc goes home).
+// Adding a page is one table row; nothing else in app.go enumerates pages.
+type pageDef struct {
+	update func(m *model, msg tea.Msg) (tea.Model, tea.Cmd)
+	view   func(m *model) string
+	back   func(m *model) bool
+}
+
+var pageDefs = map[page]pageDef{
+	pageBoot:     {update: (*model).updateBoot}, // boot renders outside the sidebar layout
+	pageHome:     {view: (*model).homeView},
+	pageProfiles: {update: (*model).updateProfiles, view: func(m *model) string { return m.profiles.view() }},
+	pageSessions: {update: (*model).updateSessions,
+		view: func(m *model) string { return m.sessions.view(m) },
+		back: func(m *model) bool {
+			if m.sessions.filtering {
+				m.sessions.filtering = false
+				m.sessions.input.SetValue("")
+				return true
+			}
+			return false
+		}},
+	pageSessionView: {update: (*model).updateSessionView, view: func(m *model) string { return m.view.view(m) }, back: (*model).sessionBack},
+	pageFiles:       {update: (*model).updateFiles, view: func(m *model) string { return m.files.view(m) }, back: (*model).filesBack},
+	pageSync:        {update: (*model).updateSync, view: func(m *model) string { return m.sync.view(m) }, back: (*model).syncBack},
+	pageVault:       {update: (*model).updateVault, view: func(m *model) string { return m.vaultPage.view(m) }, back: (*model).vaultBack},
+	pageSettings:    {update: (*model).updateSettings, view: (*model).settingsView, back: (*model).settingsBack},
+}
+
 // navItem is one sidebar entry — THE menu. digit is the sidebar-only
 // shortcut (0 = none). Home is not a menu item: it is the esc landing page.
 type navItem struct {
@@ -156,26 +187,11 @@ func (m *model) awaitMsg() tea.Cmd {
 type errMsg struct{ err error }
 
 // pageBack runs the page's one-step-back action (close filter, previous
-// wizard step, stop serving…). Returns false when the page has nothing to
-// step back to — the caller then exits the page.
+// wizard step, stop serving…) via its pageDef. Returns false when the page
+// has nothing to step back to — the caller then exits the page.
 func (m *model) pageBack() bool {
-	switch m.page {
-	case pageSessions:
-		if m.sessions.filtering {
-			m.sessions.filtering = false
-			m.sessions.input.SetValue("")
-			return true
-		}
-	case pageFiles:
-		return m.filesBack()
-	case pageVault:
-		return m.vaultBack()
-	case pageSync:
-		return m.syncBack()
-	case pageSettings:
-		return m.settingsBack()
-	case pageSessionView:
-		return m.sessionBack()
+	if def, ok := pageDefs[m.page]; ok && def.back != nil {
+		return def.back(m)
 	}
 	return false
 }
@@ -204,26 +220,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return mm, cmd
 		}
 	}
-	// Page routing.
-	switch m.page {
-	case pageBoot:
-		return m.updateBoot(msg)
-	case pageHome:
-		return m, nil
-	case pageProfiles:
-		return m.updateProfiles(msg)
-	case pageSessions:
-		return m.updateSessions(msg)
-	case pageSessionView:
-		return m.updateSessionView(msg)
-	case pageFiles:
-		return m.updateFiles(msg)
-	case pageSync:
-		return m.updateSync(msg)
-	case pageVault:
-		return m.updateVault(msg)
-	case pageSettings:
-		return m.updateSettings(msg)
+	// Page routing — one table (pageDefs); unknown pages are inert.
+	if def, ok := pageDefs[m.page]; ok && def.update != nil {
+		return def.update(m, msg)
 	}
 	return m, nil
 }
@@ -359,25 +358,11 @@ func (m *model) View() string {
 		return m.layout(m.dialog(m.quitSel.inner()))
 	}
 	var content string
-	switch m.page {
-	case pageHome:
-		content = m.homeView()
-	case pageProfiles:
-		content = m.profiles.view()
-	case pageSessions:
-		content = m.sessions.view(m)
-	case pageSessionView:
-		content = m.view.view(m)
-	case pageFiles:
-		content = m.files.view(m)
-	case pageSync:
-		content = m.sync.view(m)
-	case pageVault:
-		content = m.vaultPage.view(m)
-	case pageSettings:
-		content = m.settingsView()
-	default:
+	def, ok := pageDefs[m.page]
+	if !ok || def.view == nil {
 		content = "unknown page"
+	} else {
+		content = def.view(m)
 	}
 	// Inline error (never the status bar).
 	if m.pageErr != "" {
