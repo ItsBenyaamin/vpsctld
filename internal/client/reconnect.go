@@ -275,7 +275,7 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 		}
 		delay := backoff(attempt)
 		if hooks.Notice != nil {
-			hooks.Notice(fmt.Sprintf("cannot reach %s:%d (%v); retrying in %s",					p.DialHost(), dialHostLeg(p).Port, err, delay))
+			hooks.Notice(fmt.Sprintf("cannot reach %s:%d (%v); retrying in %s", p.DialHost(), dialHostLeg(p).Port, err, delay))
 		}
 		if !backoffWait(ctx, delay, stdinCh) {
 			return ExitCode(context.Canceled), context.Canceled
