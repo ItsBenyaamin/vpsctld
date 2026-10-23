@@ -132,7 +132,7 @@ func editValue(p vault.Profile, i int) string {
 	case 0:
 		return orDash(p.IP)
 	case 1:
-		return itoa(p.Port)
+		return strconv.Itoa(p.Port)
 	case 2:
 		return strconv.FormatBool(p.ReverseProxy)
 	case 3:
@@ -306,18 +306,6 @@ func (m *model) toggleProfileBool(i int) {
 			return
 		}
 	}
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	return string(b)
 }
 
 func orDash(s string) string {

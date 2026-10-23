@@ -143,7 +143,7 @@ func prepareDataDir(dataDir string) error {
 	if err := os.Chmod(dataDir, 0o700); err != nil {
 		return err
 	}
-	if err := checkOwner(dataDir); err != nil {
+	if err := config.CheckDataDirOwner(dataDir); err != nil {
 		return err
 	}
 	keysDir := filepath.Join(dataDir, "keys")
@@ -194,7 +194,7 @@ func persistInit(o InitOptions, passphrase string, m *initMaterial) (string, err
 	}
 	err := config.WithLock(o.DataDir, func() error {
 		k := func(name string) string { return filepath.Join(o.DataDir, "keys", name) }
-		if err := writeFile0600(k("ca.crt"), pemEncode(m.caCert)); err != nil {
+		if err := writeFile0600(k("ca.crt"), pemEncodeDER(m.caCert.Raw)); err != nil {
 			return err
 		}
 		caDER, err := x509PKCS8(m.caKey)
@@ -248,7 +248,7 @@ func persistInit(o InitOptions, passphrase string, m *initMaterial) (string, err
 			Port:           o.Port,
 			Protocol:       o.DefaultProtocol,
 			ServerNoisePub: m.noisePriv.PublicKey().Bytes(),
-			ServerVerifyCA: pemEncode(m.caCert),
+			ServerVerifyCA: pemEncodeDER(m.caCert.Raw),
 			Salt:           m.salt,
 		})
 	})
@@ -289,7 +289,7 @@ func Init(o InitOptions) error {
 		m.caKey[i] = 0
 	}
 
-	caPEM := pemEncode(m.caCert)
+	caPEM := pemEncodeDER(m.caCert.Raw)
 	fmt.Fprintf(out, "initialized %s\n\n", o.DataDir)
 	fmt.Fprintf(out, "enrollment file: %s\n", enrollOut)
 	fmt.Fprintf(out, "the enrollment file is PUBLIC — it contains no secrets; "+
@@ -300,8 +300,6 @@ func Init(o InitOptions) error {
 		"the file needs no confidentiality but must be authentic\n")
 	return nil
 }
-
-// checkOwner is platform-specific (owner_unix.go / owner_windows.go).
 
 func groupPassphrase(p string) string {
 	var b strings.Builder

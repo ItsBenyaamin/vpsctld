@@ -65,10 +65,7 @@ func TestVaultRoundTrip(t *testing.T) {
 	if _, err := os.Stat(path + ".tmp"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Save left a .tmp file: %v", err)
 	}
-	// Close removes the lock
-	if _, err := os.Stat(path + ".lock"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Close left the lockfile: %v", err)
-	}
+	// Close releases the lock (the lockfile itself may remain).
 
 	s2, err := Open(path, "correct horse battery staple")
 	if err != nil {
@@ -202,7 +199,7 @@ func TestPermsTooOpen(t *testing.T) {
 	}
 }
 
-func TestSecondOpenRejectedAndLockStaleBroken(t *testing.T) {
+func TestSecondOpenRejectedAndLeftoverLockIgnored(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "vault.vpv")
 	s, err := Create(path, "pw")
 	if err != nil {
@@ -214,14 +211,15 @@ func TestSecondOpenRejectedAndLockStaleBroken(t *testing.T) {
 	}
 	s.Close()
 
-	// Stale lock (dead PID) must be broken, not wedge the vault forever.
+	// A leftover lockfile with stale content must not wedge the vault:
+	// flock state, not file content, is authoritative.
 	if runtime.GOOS != "windows" {
 		if err := os.WriteFile(path+".lock", []byte("999999999\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		s2, err := Open(path, "pw")
 		if err != nil {
-			t.Fatalf("Open with stale lock: %v", err)
+			t.Fatalf("Open with leftover lockfile: %v", err)
 		}
 		s2.Close()
 	}

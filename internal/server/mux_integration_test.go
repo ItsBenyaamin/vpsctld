@@ -407,10 +407,10 @@ func TestMuxHandshakeWindowCapsAt16(t *testing.T) {
 	}()
 
 	deadline := time.Now().Add(3 * time.Second)
-	for f.core.handshakePeak() < config.DefaultMaxHandshakes && time.Now().Before(deadline) {
+	for f.core.hsPeak.Load() < config.DefaultMaxHandshakes && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := f.core.handshakePeak(); got != config.DefaultMaxHandshakes {
+	if got := f.core.hsPeak.Load(); got != config.DefaultMaxHandshakes {
 		t.Fatalf("handshakePeak = %d, want %d", got, config.DefaultMaxHandshakes)
 	}
 

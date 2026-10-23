@@ -23,15 +23,6 @@ package client
 // the terminal renders normally. The state machine persists across frames, so
 // a sequence split across Stdout chunks is still filtered; bytes held when the
 // stream ends are dropped rather than emitted.
-//
-// NewOSCFilter returns the strict filter (OSC + private-mode CSI stripped):
-// the `run` frame loops and other non-PTY output. The live shell builds
-// the PTY variant via newPTYFilter; the TUI REPL renders through
-// NewTUIFilter.
-func NewOSCFilter() func([]byte) []byte {
-	f := &oscFilter{}
-	return f.filter
-}
 
 // newPTYFilter returns the live-shell filter: OSC sequences are still
 // stripped (spec §4.14), but DEC private-mode CSI toggles pass through so

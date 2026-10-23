@@ -5,72 +5,31 @@ package vault
 import (
 	"errors"
 	"os"
-	"strconv"
-	"strings"
 	"syscall"
 )
 
-// acquireLock creates <vault>.lock with O_CREATE|O_EXCL containing our PID.
-// An existing lock held by a live process → ErrLocked; a stale lock (dead
-// PID) is broken and creation retried once.
-func acquireLock(vaultPath string) error {
-	lockPath := vaultPath + ".lock"
-	for attempt := 0; attempt < 2; attempt++ {
-		f, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err == nil {
-			_, werr := f.WriteString(strconv.Itoa(os.Getpid()) + "\n")
-			if cerr := f.Close(); werr == nil {
-				werr = cerr
-			}
-			if werr != nil {
-				_ = os.Remove(lockPath)
-				return werr
-			}
-			return nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		if !staleLock(lockPath) {
-			return ErrLocked
-		}
-		if err := os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+// acquireLock flocks <vault>.lock non-blocking. A held lock → ErrLocked;
+// the kernel drops it automatically when the owner dies, so no stale-PID
+// bookkeeping is needed.
+func acquireLock(vaultPath string) (*os.File, error) {
+	f, err := os.OpenFile(vaultPath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
 	}
-	return ErrLocked
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrLocked
+		}
+		return nil, err
+	}
+	return f, nil
 }
 
-// staleLock reports whether the lockfile's owner PID is dead (or unreadable).
-func staleLock(lockPath string) bool {
-	b, err := os.ReadFile(lockPath)
-	if err != nil {
-		return true // vanished mid-race: treat as breakable
+// releaseLock closes the fd, which releases the flock.
+func releaseLock(f *os.File) error {
+	if f == nil {
+		return nil
 	}
-	trimmed := strings.TrimSpace(string(b))
-	if trimmed == "" {
-		return true // crash mid-create: empty lock is breakable
-	}
-	pid, err := strconv.Atoi(trimmed)
-	if err != nil || pid <= 0 {
-		return false // garbage content: refuse to guess, keep the lock
-	}
-	err = syscall.Kill(pid, 0)
-	return errors.Is(err, syscall.ESRCH) // ESRCH: no such process
-}
-
-// releaseLock removes <vault>.lock if it is still ours.
-func releaseLock(vaultPath string) error {
-	lockPath := vaultPath + ".lock"
-	b, err := os.ReadFile(lockPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	if strings.TrimSpace(string(b)) != strconv.Itoa(os.Getpid()) {
-		return nil // someone else's lock (ours was broken) — leave it alone
-	}
-	return os.Remove(lockPath)
+	return f.Close()
 }

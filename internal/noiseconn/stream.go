@@ -80,12 +80,6 @@ func ClientStream(rw io.ReadWriter, clientStatic *noise.DHKey, serverStaticPub [
 	return clientStream(rw, rw, clientStatic, serverStaticPub, closer)
 }
 
-// ClientStreamSplit is ClientStream over split reader/writer — the HTTP
-// request/response body split (plan Task 13).
-func ClientStreamSplit(r io.Reader, w io.Writer, clientStatic *noise.DHKey, serverStaticPub [32]byte) (*Stream, []byte, error) {
-	return clientStream(r, w, clientStatic, serverStaticPub, nil)
-}
-
 func clientStream(r io.Reader, w io.Writer, clientStatic *noise.DHKey, serverStaticPub [32]byte, closer io.Closer) (*Stream, []byte, error) {
 	hs, err := noise.NewHandshakeState(newConfig(true, *clientStatic, serverStaticPub[:]))
 	if err != nil {
@@ -122,11 +116,6 @@ func clientStream(r io.Reader, w io.Writer, clientStatic *noise.DHKey, serverSta
 func ServerStream(rw io.ReadWriter, serverStatic *noise.DHKey) (*Stream, [32]byte, []byte, error) {
 	closer, _ := rw.(io.Closer)
 	return serverStream(rw, rw, serverStatic, closer)
-}
-
-// ServerStreamSplit is ServerStream over split reader/writer (plan Task 13).
-func ServerStreamSplit(r io.Reader, w io.Writer, serverStatic *noise.DHKey) (*Stream, [32]byte, []byte, error) {
-	return serverStream(r, w, serverStatic, nil)
 }
 
 func serverStream(r io.Reader, w io.Writer, serverStatic *noise.DHKey, closer io.Closer) (*Stream, [32]byte, []byte, error) {

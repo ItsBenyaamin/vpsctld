@@ -17,21 +17,12 @@ import (
 // transport failure, not a hang (spec §6.3). verifier is the pre-derived 32B
 // passphrase key (derived once at vault unlock — no Argon2 per connection).
 func RunOnce(ctx context.Context, p vault.Profile, verifier []byte, cmd string, w io.Writer) (int, error) {
-	rw, err := dialFor(ctx, p)
+	op, err := freshOpID()
 	if err != nil {
-		return 0, err
+		return 1, err
 	}
-	defer rw.Close()
-	s, err := Open(rw, verifier, protocol.Hello{Session: "run", Cmd: cmd, Term: termEnv()})
-	if err != nil {
-		return 0, err
-	}
-	if err := awaitAck(rw); err != nil {
-		return 0, err
-	}
-	// execution imminent — clear the deadline; the server enforces idle.
-	s.Clear()
-	return consumeRunFrames(rw, w)
+	code, _, err := streamRunner(dialFor)(ctx, p, verifier, op, cmd, w)
+	return code, err
 }
 
 // awaitAck reads the first frame after Hello: Ack → nil, Error → mapped

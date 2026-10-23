@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"runtime"
 )
 
 // Staging-open messages shared by both platform halves.
@@ -41,19 +40,4 @@ func openStagingFile(part string) (*os.File, int64, error) {
 		return nil, 0, errors.New(msgStagingRefused)
 	}
 	return f, fi.Size(), nil
-}
-
-// syncRenameDir fsyncs the directory receiving a rename so the dirent
-// update is durable (M-8). No-op on Windows: FlushFileBuffers on a directory
-// handle fails with ERROR_ACCESS_DENIED there (review #3).
-func syncRenameDir(dir string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
 }

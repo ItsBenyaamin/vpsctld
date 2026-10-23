@@ -420,7 +420,3 @@ func isLoopback(host string) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }
-
-// handshakePeak reports the observed max concurrent handshake-window
-// occupants — a test-visible H4 counter.
-func (c *Core) handshakePeak() int64 { return c.hsPeak.Load() }

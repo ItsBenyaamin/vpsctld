@@ -13,13 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"vpscontroller/internal/atomicfile"
 	"vpscontroller/internal/config"
 	"vpscontroller/internal/protocol"
 )
-
-// transferChunk is the FileChunk data payload the server streams (spec §5.6:
-// ≤64 KiB data + 8 B offset prefix stays inside the per-type cap).
-const transferChunk = 64 << 10
 
 // transferFail is the transfer refusal exit: the session's single Error
 // frame plus TypeExit(1) — a completed op (spec §5.7).
@@ -148,7 +145,7 @@ func (c *Core) finishPut(s session, f *os.File, target, claimed string) error {
 	}
 	// Dir fsync (M-8): make the rename durable — this is the emergency path
 	// used during disasters; "put ok" must survive a crash seconds later.
-	if err := syncRenameDir(filepath.Dir(target)); err != nil {
+	if err := atomicfile.SyncDir(filepath.Dir(target)); err != nil {
 		return s.transferFail("cannot write file")
 	}
 	return writeExit(s.fw, s.entry, 0)

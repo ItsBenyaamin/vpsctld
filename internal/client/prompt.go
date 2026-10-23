@@ -33,9 +33,6 @@ func NewPrompter(stdin io.Reader, stdout io.Writer) *Prompter {
 	return p
 }
 
-// Out is where prompts and notices are written.
-func (p *Prompter) Out() io.Writer { return p.w }
-
 // Line prints label and reads one echoed line.
 func (p *Prompter) Line(label string) (string, error) {
 	fmt.Fprint(p.w, label)

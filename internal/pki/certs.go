@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"vpscontroller/internal/atomicfile"
 )
 
 const (
@@ -22,23 +24,7 @@ const (
 )
 
 func writeFile0600(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
-}
-
-func pemEncode(cert *x509.Certificate) []byte {
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+	return atomicfile.Write(path, data, 0o600)
 }
 
 func pemEncodeKey(der []byte) []byte {
@@ -52,15 +38,7 @@ func pemEncodeDER(der []byte) []byte {
 
 // writeFile0644 writes a public (non-secret) file such as client.enroll.
 func writeFile0644(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return os.WriteFile(path, data, 0o644)
 }
 
 // pkixName builds the certificate subject for a device.
@@ -120,15 +98,6 @@ func sanSplit(host string, dns *[]string, ips *[]net.IP) {
 		return
 	}
 	*dns = append(*dns, host)
-}
-
-// hostSANs is the single-address case (kept for tests/callers with only a
-// domain or only an IP).
-func hostSANs(host string) ([]string, []net.IP) {
-	var dns []string
-	var ips []net.IP
-	sanSplit(host, &dns, &ips)
-	return dns, ips
 }
 
 // validateHost rejects a host that must never reach the server cert SAN.

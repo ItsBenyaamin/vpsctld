@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
+
+	"vpscontroller/internal/atomicfile"
 )
 
 // Default connection/session limits, used when config.json omits them.
@@ -184,7 +185,7 @@ func CheckPerms(dir string) error {
 	if st.Mode().Perm() != 0o700 {
 		return errors.New("dataDir permissions too open — must be 0700 root-owned")
 	}
-	if err := checkDataDirOwner(dir); err != nil {
+	if err := CheckDataDirOwner(dir); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(filepath.Join(dir, "keys"))
@@ -215,45 +216,5 @@ func CheckPerms(dir string) error {
 // crash right after the rename can lose the rename itself on ext4 delayed
 // allocation — for verifier/config this means a daemon that will not start.
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".tmp*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Chmod(mode); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	return syncDir(dir)
-}
-
-// syncDir opens the directory and fsyncs it, so the rename's dirent update
-// is durable. No-op on Windows: FlushFileBuffers on a directory handle fails
-// with ERROR_ACCESS_DENIED there (review #3).
-func syncDir(dir string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return atomicfile.Write(path, data, mode)
 }

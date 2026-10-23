@@ -255,7 +255,7 @@ func TestSplitStream(t *testing.T) {
 	}
 	resCh := make(chan res, 1)
 	go func() {
-		st, pub, hh, err := ServerStreamSplit(serverR, serverW, &sk)
+		st, pub, hh, err := serverStream(serverR, serverW, &sk, nil)
 		if err == nil {
 			buf := make([]byte, 4)
 			if _, rerr := io.ReadFull(st, buf); rerr == nil {
@@ -268,7 +268,7 @@ func TestSplitStream(t *testing.T) {
 		_ = serverW.Close()
 	}()
 
-	cst, clientHash, err := ClientStreamSplit(clientR, clientW, &ck, pub32(sk))
+	cst, clientHash, err := clientStream(clientR, clientW, &ck, pub32(sk), nil)
 	if err != nil {
 		t.Fatalf("client handshake: %v", err)
 	}

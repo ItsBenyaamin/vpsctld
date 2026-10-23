@@ -35,16 +35,6 @@ var ErrServerIdentity = errors.New("server identity check FAILED — wrong host 
 // (terminal).
 var ErrServerIdentityDomain = fmt.Errorf("identity check failed on the domain (a TLS-terminating proxy may be in front): %w", ErrServerIdentity)
 
-// firstNonEmpty returns the first non-empty argument.
-func firstNonEmpty(vs ...string) string {
-	for _, v := range vs {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
 // Dial opens a mTLS connection to the profile and writes the branch magic.
 // Identity failures wrap ErrServerIdentity. It tries the preferred address
 // first, then the other (see dialTargets).

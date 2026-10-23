@@ -9,7 +9,7 @@ import (
 // operator's terminal modes (M-2). ESC [ ? … h/l sequences are swallowed
 // whole; ordinary CSI (colors, cursor movement) still passes through.
 func TestOSCFilterStripsPrivateModeCSI(t *testing.T) {
-	f := NewOSCFilter()
+	f := (&oscFilter{}).filter
 	cases := []struct {
 		in, want string
 	}{
@@ -47,7 +47,7 @@ func TestOSCFilterStripsPrivateModeCSI(t *testing.T) {
 	}
 
 	// Split-across-chunks persistence: a private-mode sequence cut in half.
-	f2 := NewOSCFilter()
+	f2 := (&oscFilter{}).filter
 	got := string(f2([]byte("A\x1b[?2004"))) + string(f2([]byte("hB")))
 	if got != "AB" {
 		t.Errorf("private-mode CSI split across chunks = %q, want %q", got, "AB")
@@ -55,7 +55,7 @@ func TestOSCFilterStripsPrivateModeCSI(t *testing.T) {
 
 	// An abort mid-sequence (bare ESC) resyncs on the ESC, dropping only
 	// the incomplete toggle.
-	f3 := NewOSCFilter()
+	f3 := (&oscFilter{}).filter
 	got = string(f3([]byte("A\x1b[?2004\x1b[31mblue")))
 	if got != "A\x1b[31mblue" {
 		t.Errorf("aborted private-mode CSI = %q, want %q", got, "A\x1b[31mblue")
@@ -64,7 +64,7 @@ func TestOSCFilterStripsPrivateModeCSI(t *testing.T) {
 
 // TestOSCFilterPassthroughHonest ensures honest output is not mangled.
 func TestOSCFilterPassthroughHonest(t *testing.T) {
-	f := NewOSCFilter()
+	f := (&oscFilter{}).filter
 	in := []byte("uptime: 3 days\nload: 0.1 0.2 0.3\nplain ascii output\n")
 	if got := f(in); !bytes.Equal(got, in) {
 		t.Errorf("honest output mangled: %q → %q", in, got)

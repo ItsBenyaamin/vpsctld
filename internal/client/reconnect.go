@@ -116,15 +116,16 @@ func streamRunner(dial dialFn) runFn {
 
 // protoFns maps every protocol — including one-shot http — to its runner.
 // Tests swap entries to inject dead/live transports (plan T16).
-var protoFns = map[string]runFn{
-	"tcp":  streamRunner(protoDials["tcp"]),
-	"ws":   streamRunner(protoDials["ws"]),
-	"grpc": streamRunner(protoDials["grpc"]),
-	"wsn":  streamRunner(protoDials["wsn"]),
-	"http": func(ctx context.Context, p vault.Profile, verifier []byte, opID, cmd string, stdout io.Writer) (int, bool, error) {
+var protoFns = func() map[string]runFn {
+	m := make(map[string]runFn, len(protoDials)+1)
+	for name, dial := range protoDials {
+		m[name] = streamRunner(dial)
+	}
+	m["http"] = func(ctx context.Context, p vault.Profile, verifier []byte, opID, cmd string, stdout io.Writer) (int, bool, error) {
 		return runHTTPOp(ctx, p, verifier, opID, cmd, stdout)
-	},
-}
+	}
+	return m
+}()
 
 // RunOptions is one command attempt: the target profile and verifier,
 // the remote command, its stdout sink, and the failover controls.

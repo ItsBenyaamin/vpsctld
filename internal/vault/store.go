@@ -8,14 +8,12 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 	"sync"
 
 	"golang.org/x/crypto/bcrypt"
 
+	"vpscontroller/internal/atomicfile"
 	"vpscontroller/internal/auth"
 )
 
@@ -51,6 +49,7 @@ var (
 type Store struct {
 	mu     sync.Mutex
 	path   string
+	lock   *os.File
 	key    []byte // 32B Argon2id key (zeroed on Close)
 	gcm    cipher.AEAD
 	salt   []byte
@@ -70,20 +69,21 @@ func Create(path, password string) (*Store, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if err := acquireLock(path); err != nil {
+	lock, err := acquireLock(path)
+	if err != nil {
 		return nil, err
 	}
 	s := &Store{
 		path: path,
+		lock: lock,
 		data: Data{Profiles: []Profile{}, Sessions: []SessionRec{}},
 	}
-	var err error
 	ok := false
 	// Any failure after acquiring the lock must release it (and zero the key).
 	defer func() {
 		if !ok {
 			zero(s.key)
-			_ = releaseLock(path)
+			_ = releaseLock(s.lock)
 		}
 	}()
 	s.salt = make([]byte, saltLen)
@@ -126,13 +126,14 @@ func Open(path, password string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := acquireLock(path); err != nil {
+	lock, err := acquireLock(path)
+	if err != nil {
 		return nil, err
 	}
 	locked := true
 	defer func() {
 		if locked {
-			_ = releaseLock(path)
+			_ = releaseLock(lock)
 		}
 	}()
 	if bcrypt.CompareHashAndPassword(bcHash, bcryptInput(password)) != nil {
@@ -151,6 +152,7 @@ func Open(path, password string) (*Store, error) {
 	}
 	s := &Store{
 		path:   path,
+		lock:   lock,
 		salt:   salt,
 		bcHash: bcHash,
 		key:    key,
@@ -221,7 +223,8 @@ func (s *Store) Close() {
 	zero(s.key)
 	s.key = nil
 	s.gcm = nil
-	_ = releaseLock(s.path)
+	_ = releaseLock(s.lock)
+	s.lock = nil
 }
 
 // writeLocked seals the body and replaces the file. Caller holds s.mu (or
@@ -300,48 +303,7 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 // right after the rename can leave the vault zero-length or half-written on
 // ext4 — every profile lost, permanently, with no backup slot.
 func atomicWrite(path string, b []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("cannot enforce 0600: %w", err)
-	}
-	if err := syncTempFile(tmp); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return syncDir(filepath.Dir(path))
-}
-
-// syncTempFile fsyncs an already-closed file's contents.
-func syncTempFile(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return f.Sync()
-}
-
-// syncDir fsyncs a directory so a completed rename's dirent is durable.
-// No-op on Windows: FlushFileBuffers on a directory handle fails with
-// ERROR_ACCESS_DENIED there, which would fail every vault save (review #3).
-func syncDir(dir string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return atomicfile.Write(path, b, 0o600)
 }
 
 func zero(b []byte) {

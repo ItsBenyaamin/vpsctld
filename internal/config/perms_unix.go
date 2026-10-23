@@ -8,9 +8,9 @@ import (
 	"syscall"
 )
 
-// checkDataDirOwner refuses a non-root-owned data dir when running as root
+// CheckDataDirOwner refuses a non-root-owned data dir when running as root
 // (spec §5.2). No-op when not root: a non-root install owns its own dir.
-func checkDataDirOwner(dir string) error {
+func CheckDataDirOwner(dir string) error {
 	if os.Geteuid() != 0 {
 		return nil
 	}

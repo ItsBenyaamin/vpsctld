@@ -3,19 +3,8 @@ package main
 import (
 	"fmt"
 	"io"
-	"os"
-	"strings"
 
-	"github.com/charmbracelet/lipgloss"
-)
-
-// Help styling (design review 2026-10-11): bold for section headings, dim
-// for the command gloss. lipgloss prints plain text when stdout is not a
-// TTY or NO_COLOR is set, so this stays safe to pipe.
-var (
-	helpHead = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("255"))
-	helpFlag = lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
-	helpCode = lipgloss.NewStyle().Foreground(lipgloss.Color("78"))
+	"vpscontroller/internal/clihelp"
 )
 
 // usageText is the full `vpsctld --help` body.
@@ -137,54 +126,6 @@ EXAMPLES
 
 // printUsage writes the full help to w.
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, styledUsage(usageText))
-}
-
-// styledUsage applies the help palette. Split out so tests can assert on
-// the plain-text shape without depending on terminal colour.
-func styledUsage(s string) string {
-	if !termIsTTY(os.Stdout) {
-		return s
-	}
-	var b strings.Builder
-	for _, line := range strings.SplitAfter(s, "\n") {
-		switch {
-		case strings.HasPrefix(line, "USAGE"),
-			strings.HasPrefix(line, "SETUP"),
-			strings.HasPrefix(line, "LIFECYCLE"),
-			strings.HasPrefix(line, "ADDRESS MODEL"),
-			strings.HasPrefix(line, "EXAMPLES"):
-			b.WriteString(helpHead.Render(strings.TrimRight(line, "\n")) + "\n")
-		case strings.HasPrefix(line, "  "):
-			// Indented block: bold the first word (command or example), leave
-			// the rest plain so prose is not mangled.
-			body := strings.TrimRight(line[2:], "\n")
-			nl := "\n"
-			if !strings.HasSuffix(line, "\n") {
-				nl = ""
-			}
-			head, rest, found := strings.Cut(body, " ")
-			if found {
-				b.WriteString("  " + helpFlag.Render(head) + " " + rest + nl)
-			} else {
-				b.WriteString("  " + helpCode.Render(body) + nl)
-			}
-		default:
-			b.WriteString(line)
-		}
-	}
-	return b.String()
-}
-
-// termIsTTY reports whether w is a terminal.
-func termIsTTY(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return fi.Mode()&os.ModeCharDevice != 0
+	fmt.Fprint(w, clihelp.Render(usageText,
+		"USAGE", "SETUP", "LIFECYCLE", "ADDRESS MODEL", "EXAMPLES"))
 }
