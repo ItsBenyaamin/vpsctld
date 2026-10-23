@@ -15,7 +15,8 @@ USAGE
 
 SETUP (run as root on the server)
   init          Create the data directory, CA, server certificate, Noise
-                key, verifier, config, and the public client.enroll file.
+                key, verifier, config, and the client.enroll file,
+                encrypted with the connection passphrase.
                 Refuses to overwrite without --force. --ws-path sets the
                 WebSocket upgrade path (default /ws). --max-sessions,
                 --max-connections, --max-connections-per-ip, and
@@ -34,7 +35,8 @@ SETUP (run as root on the server)
                 clients and any proxy must match the path.
 
   enroll-file   Re-emit client.enroll from the stored config and keys.
-                Run this after renew or an address change.
+                Prompts for the connection passphrase, then encrypts the
+                file with it. Run this after renew or an address change.
 
 LIFECYCLE
   renew         Re-sign the server certificate (1 year) from the stored
@@ -52,9 +54,9 @@ LIFECYCLE
                 kill any leftover foreground ` + "`vpsctld server`" + ` process.
 
   purge         Stop the daemon, remove the unit and the data directory
-                (every server secret — CA, keys, config, client.enroll).
-                Asks for confirmation. The binary stays; use
-                uninstall to remove that too.
+                (every server secret — CA, keys, config — and the
+                encrypted client.enroll). Asks for confirmation. The
+                binary stays; use uninstall to remove that too.
 
   uninstall     purge, plus delete the vpsctld binary itself. Asks for
                 confirmation.
@@ -121,7 +123,8 @@ EXAMPLES
       enroll-file afterwards and hand the new file to clients.
 
   vpsctld enroll-file --out /tmp/client.enroll
-      Re-emit the public bootstrap file somewhere you can fetch it.
+      Re-emit the encrypted bootstrap file somewhere you can fetch it
+      (it prompts for the connection passphrase).
 `
 
 // printUsage writes the full help to w.

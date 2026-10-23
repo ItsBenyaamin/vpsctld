@@ -101,9 +101,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	case "init":
 		return cmdInit(args[1:], stdin, stdout)
 	case "enroll-file":
-		return cmdEnrollFile(args[1:], stdout)
+		return cmdEnrollFile(args[1:], stdin, stdout)
 	case "config":
-		return cmdConfig(args[1:], stdout)
+		return cmdConfig(args[1:], stdin, stdout)
 	case "install":
 		return cmdInstall(args[1:], stdout)
 	case "server":
@@ -229,7 +229,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	})
 }
 
-func cmdEnrollFile(args []string, stdout io.Writer) error {
+func cmdEnrollFile(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flag.NewFlagSet("enroll-file", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	dataDir := fs.String("data-dir", "/etc/vpsctld", "data directory")
@@ -237,18 +237,18 @@ func cmdEnrollFile(args []string, stdout io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	dest, err := writeEnrollFile(*dataDir, *out)
+	dest, err := writeEnrollFile(*dataDir, *out, stdin, stdout)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "wrote %s (public — verify its fingerprints during vpsctl setup, H3)\n", dest)
+	fmt.Fprintf(stdout, "wrote %s (encrypted with the connection passphrase — hand it to clients with the passphrase, and verify its fingerprints during vpsctl setup, H3)\n", dest)
 	return nil
 }
 
 // cmdConfig edits the server config in place. The daemon reads it at
 // startup, so the caller must restart it. A WebSocket path change is also
 // reflected in the public enrollment file, which clients must redistribute.
-func cmdConfig(args []string, stdout io.Writer) error {
+func cmdConfig(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flag.NewFlagSet("config", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	dataDir := fs.String("data-dir", "/etc/vpsctld", "data directory")
@@ -305,7 +305,7 @@ func cmdConfig(args []string, stdout io.Writer) error {
 		return err
 	}
 	if *wsPath != "" {
-		dest, err := writeEnrollFile(*dataDir, "")
+		dest, err := writeEnrollFile(*dataDir, "", stdin, stdout)
 		if err != nil {
 			return err
 		}
@@ -317,9 +317,10 @@ func cmdConfig(args []string, stdout io.Writer) error {
 	return nil
 }
 
-// writeEnrollFile regenerates the public enrollment file from config and the
-// local keys and returns its path.
-func writeEnrollFile(dataDir, out string) (string, error) {
+// writeEnrollFile regenerates the encrypted enrollment file from config and
+// the local keys and returns its path. The server stores only the verifier,
+// never the passphrase, so the operator supplies it here to re-encrypt.
+func writeEnrollFile(dataDir, out string, stdin io.Reader, stdout io.Writer) (string, error) {
 	cfg, err := config.Load(dataDir)
 	if err != nil {
 		return "", err
@@ -340,6 +341,11 @@ func writeEnrollFile(dataDir, out string) (string, error) {
 	if dest == "" {
 		dest = filepath.Join(dataDir, "client.enroll")
 	}
+	br := bufio.NewReader(stdin)
+	passphrase, err := askSecret(br, stdin, stdout, "connection passphrase (to encrypt client.enroll):")
+	if err != nil {
+		return "", err
+	}
 	if err := pki.WriteEnrollFile(dest, pki.EnrollFile{
 		Version:        1,
 		Host:           cfg.Host,
@@ -351,7 +357,7 @@ func writeEnrollFile(dataDir, out string) (string, error) {
 		ServerNoisePub: key.PublicKey().Bytes(),
 		ServerVerifyCA: caPEM,
 		Salt:           cfg.Salt,
-	}); err != nil {
+	}, passphrase); err != nil {
 		return "", err
 	}
 	return dest, nil

@@ -18,6 +18,9 @@ import (
 
 const testPass = "correct horse"
 
+// testEnrollPass is the passphrase the test enroll files are encrypted with.
+const testEnrollPass = "correct horse battery staple"
+
 // newTestVault creates an encrypted vault in a temp dir, optionally mutated
 // before sealing, and returns its path (lock released).
 func newTestVault(t *testing.T, mutate func(*vault.Data)) string {
@@ -298,7 +301,7 @@ func TestTranscriptStdinNeverRecorded(t *testing.T) {
 func writeTestEnroll(t *testing.T, host, ip string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "client.enroll")
-	if err := pki.WriteEnrollFile(p, pki.EnrollFile{Version: 1, Host: host, IP: ip, Port: 443}); err != nil {
+	if err := pki.WriteEnrollFile(p, pki.EnrollFile{Version: 1, Host: host, IP: ip, Port: 443}, testEnrollPass); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -318,16 +321,20 @@ func TestWizardAsksDialAddressWhenBothEnrolled(t *testing.T) {
 	m := &model{}
 	m.profiles = profilesState{wizard: true, step: stepPath, pos: 1, total: 4, input: newInput("path", false)}
 	m = enterWizard(m, writeTestEnroll(t, "edge.example.com", "203.0.113.7"))
+	if m.profiles.step != stepPass || m.profiles.total != 4 {
+		t.Fatalf("after path: step=%d total=%d, want stepPass/4", m.profiles.step, m.profiles.total)
+	}
+	m = enterWizard(m, testEnrollPass)
 	if m.profiles.step != stepDial || m.profiles.total != 5 {
-		t.Fatalf("after path: step=%d total=%d, want stepDial/5", m.profiles.step, m.profiles.total)
+		t.Fatalf("after pass: step=%d total=%d, want stepDial/5", m.profiles.step, m.profiles.total)
 	}
 	m = enterWizard(m, "x")
 	if m.profiles.step != stepDial || m.profiles.err == "" {
 		t.Fatalf("invalid dial answer: step=%d err=%q, want stay on stepDial with an error", m.profiles.step, m.profiles.err)
 	}
 	m = enterWizard(m, "ip")
-	if m.profiles.step != stepFingerprint || m.profiles.connect != "ip" || m.profiles.pos != 3 {
-		t.Fatalf("after dial: step=%d connect=%q pos=%d, want stepFingerprint/ip/3", m.profiles.step, m.profiles.connect, m.profiles.pos)
+	if m.profiles.step != stepFingerprint || m.profiles.connect != "ip" || m.profiles.pos != 4 {
+		t.Fatalf("after dial: step=%d connect=%q pos=%d, want stepFingerprint/ip/4", m.profiles.step, m.profiles.connect, m.profiles.pos)
 	}
 }
 
@@ -337,8 +344,24 @@ func TestWizardSkipsDialForSingleAddress(t *testing.T) {
 	m := &model{}
 	m.profiles = profilesState{wizard: true, step: stepPath, pos: 1, total: 4, input: newInput("path", false)}
 	m = enterWizard(m, writeTestEnroll(t, "edge.example.com", ""))
+	if m.profiles.step != stepPass || m.profiles.total != 4 {
+		t.Fatalf("after path: step=%d total=%d, want stepPass/4", m.profiles.step, m.profiles.total)
+	}
+	m = enterWizard(m, testEnrollPass)
 	if m.profiles.step != stepFingerprint || m.profiles.total != 4 {
-		t.Fatalf("after path: step=%d total=%d, want stepFingerprint/4", m.profiles.step, m.profiles.total)
+		t.Fatalf("after pass: step=%d total=%d, want stepFingerprint/4", m.profiles.step, m.profiles.total)
+	}
+}
+
+// TestWizardRejectsWrongPassphrase: a passphrase that does not decrypt the
+// enroll file keeps the wizard on the passphrase step with a local error.
+func TestWizardRejectsWrongPassphrase(t *testing.T) {
+	m := &model{}
+	m.profiles = profilesState{wizard: true, step: stepPath, pos: 1, total: 4, input: newInput("path", false)}
+	m = enterWizard(m, writeTestEnroll(t, "edge.example.com", ""))
+	m = enterWizard(m, "not the right passphrase")
+	if m.profiles.step != stepPass || !strings.Contains(m.profiles.err, "cannot decrypt") {
+		t.Fatalf("after wrong pass: step=%d err=%q, want stepPass with a decrypt error", m.profiles.step, m.profiles.err)
 	}
 }
 

@@ -185,8 +185,8 @@ func generateMaterial(o InitOptions) (*initMaterial, error) {
 	}, nil
 }
 
-// persistInit writes keys, config, verifier and the enrollment file, returning
-// the enrollment path.
+// persistInit writes keys, config, verifier and the encrypted enrollment
+// file, returning the enrollment path.
 func persistInit(o InitOptions, passphrase string, m *initMaterial) (string, error) {
 	enrollOut := o.EnrollOut
 	if enrollOut == "" {
@@ -250,7 +250,7 @@ func persistInit(o InitOptions, passphrase string, m *initMaterial) (string, err
 			ServerNoisePub: m.noisePriv.PublicKey().Bytes(),
 			ServerVerifyCA: pemEncodeDER(m.caCert.Raw),
 			Salt:           m.salt,
-		})
+		}, passphrase)
 	})
 	if err != nil {
 		return "", err
@@ -258,8 +258,9 @@ func persistInit(o InitOptions, passphrase string, m *initMaterial) (string, err
 	return enrollOut, nil
 }
 
-// Init creates the data dir, CA, server cert, Noise key, verifier, config and
-// the PUBLIC enrollment file. No client key or cert ever exists server-side.
+// Init creates the data dir, CA, server cert, Noise key, verifier,
+// config and the ENCRYPTED enrollment file. No client key or cert ever
+// exists server-side.
 func Init(o InitOptions) error {
 	out := o.Out
 	if out == nil {
@@ -292,12 +293,12 @@ func Init(o InitOptions) error {
 	caPEM := pemEncodeDER(m.caCert.Raw)
 	fmt.Fprintf(out, "initialized %s\n\n", o.DataDir)
 	fmt.Fprintf(out, "enrollment file: %s\n", enrollOut)
-	fmt.Fprintf(out, "the enrollment file is PUBLIC — it contains no secrets; "+
-		"access requires your passphrase and an enrolled device\n\n")
+	fmt.Fprintf(out, "the enrollment file is ENCRYPTED with your connection passphrase; "+
+		"move it through any channel, but keep the passphrase off that channel\n\n")
 	fmt.Fprintf(out, "CA fingerprint:     %s\n", FingerprintHex(caPEM))
 	fmt.Fprintf(out, "Noise fingerprint:  %s\n", FingerprintHex(m.noisePriv.PublicKey().Bytes()))
 	fmt.Fprintf(out, "verify these on the client during `vpsctl setup` (H3): "+
-		"the file needs no confidentiality but must be authentic\n")
+		"the AEAD tag proves the file was not altered, the fingerprints remain a second check\n")
 	return nil
 }
 

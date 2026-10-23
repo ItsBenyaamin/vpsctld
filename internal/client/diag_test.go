@@ -41,7 +41,7 @@ func diagEnroll(t *testing.T) *pki.EnrollFile {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e, err := pki.ReadEnrollFile(tmp)
+	e, err := pki.ReadEnrollFile(tmp, os.Getenv("VPSCTL_DIAG_PW"))
 	if err != nil {
 		t.Fatalf("parse enroll: %v", err)
 	}

@@ -61,12 +61,12 @@ func startSetupFixture(t *testing.T) *setupFixture {
 	}
 	t.Cleanup(func() { cancel(); _ = ln.Close() })
 	port := ln.Addr().(*net.TCPAddr).Port
-	e, err := pki.ReadEnrollFile(p)
+	e, err := pki.ReadEnrollFile(p, fixturePass)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.Port = port
-	if err := pki.WriteEnrollFile(p, *e); err != nil {
+	if err := pki.WriteEnrollFile(p, *e, fixturePass); err != nil {
 		t.Fatal(err)
 	}
 	return &setupFixture{dir: dir, enroll: p, verifier: verifier, port: port}
@@ -93,7 +93,7 @@ func testVaultPath(t *testing.T) string {
 // setupOnce runs the full interactive setup over a scripted stdin.
 func setupOnce(t *testing.T, fx *setupFixture, name, vaultPW string) {
 	t.Helper()
-	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\n" + name + "\n" + vaultPW + "\n" + vaultPW + "\n")
+	in := strings.NewReader(fx.enroll + "\n" + fixturePass + "\ny\n" + name + "\n" + vaultPW + "\n" + vaultPW + "\n")
 	if err := Setup(SetupOpts{Stdin: in, Stdout: io.Discard}); err != nil {
 		t.Fatalf("setup %s: %v", name, err)
 	}
@@ -104,7 +104,7 @@ func setupOnce(t *testing.T, fx *setupFixture, name, vaultPW string) {
 func TestSetupHappyPath(t *testing.T) {
 	fx := startSetupFixture(t)
 	useTempConfigDir(t)
-	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\ndev1\nvault pass one\nvault pass one\n")
+	in := strings.NewReader(fx.enroll + "\n" + fixturePass + "\ny\ndev1\nvault pass one\nvault pass one\n")
 	var out bytes.Buffer
 	if err := Setup(SetupOpts{Stdin: in, Stdout: &out}); err != nil {
 		t.Fatalf("setup: %v", err)
@@ -134,18 +134,19 @@ func TestSetupHappyPath(t *testing.T) {
 	}
 }
 
-// TestSetupWrongPassphrase (plan T18 test 2): immediate stable string, no
-// vault written.
+// TestSetupWrongPassphrase (plan T18 test 2): the enrollment file cannot be
+// decrypted with a wrong passphrase, so setup fails locally and no vault is
+// written.
 func TestSetupWrongPassphrase(t *testing.T) {
 	fx := startSetupFixture(t)
 	useTempConfigDir(t)
-	in := strings.NewReader(fx.enroll + "\ny\nwrong wrong wrong wrong\nlate\nvp pass vp pass\nvp pass vp pass\n")
+	in := strings.NewReader(fx.enroll + "\nwrong wrong wrong wrong\n")
 	err := Setup(SetupOpts{Stdin: in, Stdout: io.Discard})
-	if err == nil || !strings.Contains(err.Error(), "authentication rejected by server") {
+	if err == nil || !strings.Contains(err.Error(), "cannot decrypt client.enroll") {
 		t.Fatalf("err = %v", err)
 	}
 	if _, statErr := os.Stat(testVaultPath(t)); !os.IsNotExist(statErr) {
-		t.Fatalf("vault must not be written on auth failure: %v", statErr)
+		t.Fatalf("vault must not be written on decrypt failure: %v", statErr)
 	}
 }
 
@@ -153,7 +154,8 @@ func TestSetupWrongPassphrase(t *testing.T) {
 func TestSetupMissingEnrollFile(t *testing.T) {
 	useTempConfigDir(t)
 	missing := filepath.Join(t.TempDir(), "nope.enroll")
-	err := Setup(SetupOpts{Stdin: strings.NewReader(missing + "\n"), Stdout: io.Discard})
+	in := strings.NewReader(missing + "\n" + fixturePass + "\n")
+	err := Setup(SetupOpts{Stdin: in, Stdout: io.Discard})
 	if err == nil || !strings.Contains(err.Error(), missing) {
 		t.Fatalf("err = %v, want exact path", err)
 	}
@@ -166,7 +168,7 @@ func TestSetupAddWrongVaultPassword(t *testing.T) {
 	fx := startSetupFixture(t)
 	useTempConfigDir(t)
 	setupOnce(t, fx, "dev1", "right vault pass")
-	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\ndev2\nnot the vault pass\n")
+	in := strings.NewReader(fx.enroll + "\n" + fixturePass + "\ny\ndev2\nnot the vault pass\n")
 	err := Setup(SetupOpts{Add: true, Stdin: in, Stdout: io.Discard})
 	if err == nil || !strings.Contains(err.Error(), "wrong password") {
 		t.Fatalf("err = %v", err)
@@ -187,7 +189,7 @@ func TestSetupAddSecondProfile(t *testing.T) {
 	fx := startSetupFixture(t)
 	useTempConfigDir(t)
 	setupOnce(t, fx, "dev1", "vault pass")
-	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\ndev2\nvault pass\n")
+	in := strings.NewReader(fx.enroll + "\n" + fixturePass + "\ny\ndev2\nvault pass\n")
 	if err := Setup(SetupOpts{Add: true, Stdin: in, Stdout: io.Discard}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
@@ -212,7 +214,7 @@ func TestSetupGroupReadableVault(t *testing.T) {
 	if err := os.Chmod(vp, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\ndev2\nvault pass\n")
+	in := strings.NewReader(fx.enroll + "\n" + fixturePass + "\ny\ndev2\nvault pass\n")
 	err := Setup(SetupOpts{Add: true, Stdin: in, Stdout: io.Discard})
 	if err == nil || !strings.Contains(err.Error(), "vault permissions too open — run chmod 600 "+fmt.Sprintf("%q", vp)) {
 		t.Fatalf("err = %v, want chmod 600 wording with %s", err, vp)
@@ -298,12 +300,12 @@ func startDualFixture(t *testing.T, reverseProxy bool) *setupFixture {
 	}
 	t.Cleanup(func() { cancel(); _ = ln.Close() })
 	port := ln.Addr().(*net.TCPAddr).Port
-	e, err := pki.ReadEnrollFile(p)
+	e, err := pki.ReadEnrollFile(p, fixturePass)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.Port = port
-	if err := pki.WriteEnrollFile(p, *e); err != nil {
+	if err := pki.WriteEnrollFile(p, *e, fixturePass); err != nil {
 		t.Fatal(err)
 	}
 	return &setupFixture{dir: dir, enroll: p, verifier: verifier, port: port}
@@ -316,7 +318,7 @@ func TestSetupDialAddressPrompt(t *testing.T) {
 	fx := startDualFixture(t, true)
 	useTempConfigDir(t)
 	// "x" is not a valid answer — must loop before "i" is accepted.
-	in := strings.NewReader(fx.enroll + "\nx\ni\ny\n" + fixturePass + "\ndev1\nvault pass one\nvault pass one\n")
+	in := strings.NewReader(fx.enroll + "\n" + fixturePass + "\nx\ni\ny\ndev1\nvault pass one\nvault pass one\n")
 	var out bytes.Buffer
 	if err := Setup(SetupOpts{Stdin: in, Stdout: &out}); err != nil {
 		t.Fatalf("setup: %v\n%s", err, out.String())
@@ -346,7 +348,7 @@ func TestSetupDialAddressPrompt(t *testing.T) {
 func TestSetupConnectSkipsPrompt(t *testing.T) {
 	fx := startDualFixture(t, true)
 	useTempConfigDir(t)
-	in := strings.NewReader(fx.enroll + "\ny\n" + fixturePass + "\ndev1\nvault pass one\nvault pass one\n")
+	in := strings.NewReader(fx.enroll + "\n" + fixturePass + "\ny\ndev1\nvault pass one\nvault pass one\n")
 	var out bytes.Buffer
 	if err := Setup(SetupOpts{Connect: "ip", Stdin: in, Stdout: &out}); err != nil {
 		t.Fatalf("setup: %v\n%s", err, out.String())
@@ -409,12 +411,12 @@ func TestSetupEnrollmentTimesOut(t *testing.T) {
 	if err := pki.WriteEnrollFile(p, pki.EnrollFile{
 		Version: 1, Host: "127.0.0.1", Port: port,
 		ServerNoisePub: make([]byte, 32), ServerVerifyCA: caPEM, Salt: make([]byte, 32),
-	}); err != nil {
+	}, fixturePass); err != nil {
 		t.Fatal(err)
 	}
 	useTempConfigDir(t)
 
-	in := strings.NewReader(p + "\ny\n" + fixturePass + "\ndev1\n")
+	in := strings.NewReader(p + "\n" + fixturePass + "\ny\ndev1\n")
 	start := time.Now()
 	err = Setup(SetupOpts{Stdin: in, Stdout: io.Discard})
 	elapsed := time.Since(start)
@@ -453,7 +455,7 @@ func TestSetupPrintsProxiedDomainPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	useTempConfigDir(t)
-	in := strings.NewReader(p + "\ny\n" + fixturePass + "\ndev1\n")
+	in := strings.NewReader(p + "\n" + fixturePass + "\ny\ndev1\n")
 	var out bytes.Buffer
 	err := Setup(SetupOpts{Connect: "domain", Stdin: in, Stdout: &out})
 	if err == nil {

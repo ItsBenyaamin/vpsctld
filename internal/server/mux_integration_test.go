@@ -61,7 +61,7 @@ func startMux(t *testing.T) *muxFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e, err := pki.ReadEnrollFile(enrollPath)
+	e, err := pki.ReadEnrollFile(enrollPath, fixturePass)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestMuxWrongServerCAIsIdentityFailure(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	foreign, err := pki.ReadEnrollFile(filepath.Join(other, "client.enroll"))
+	foreign, err := pki.ReadEnrollFile(filepath.Join(other, "client.enroll"), fixturePass)
 	if err != nil {
 		t.Fatal(err)
 	}

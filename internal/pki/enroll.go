@@ -13,11 +13,18 @@ import (
 	"os"
 	"time"
 
+	"golang.org/x/crypto/chacha20poly1305"
+
+	"vpscontroller/internal/auth"
 	"vpscontroller/internal/config"
 )
 
-// EnrollFile is the PUBLIC bootstrap file (spec §5.3). It contains no
-// secrets; it does need to be authentic (H3 — verify fingerprints at setup).
+// EnrollFile is the bootstrap payload (spec §5.3). It is never written in
+// the clear: on disk it is wrapped in enrollEnvelope, an XChaCha20-Poly1305
+// AEAD keyed by the connection passphrase, so the server's addresses, CA,
+// Noise public key and verifier salt stay confidential. It still must be
+// authentic — but the AEAD tag now proves that, with the H3 fingerprint
+// comparison kept as defense in depth.
 type EnrollFile struct {
 	Version        int    `json:"version"`
 	Host           string `json:"host"`
@@ -31,6 +38,29 @@ type EnrollFile struct {
 	Salt           []byte `json:"salt"`
 }
 
+// enrollFormat tags the envelope so a plaintext (or foreign) file decodes
+// to a clear error instead of a cryptography failure.
+const enrollFormat = "vpsctld-enroll-v1"
+
+// enrollEnvelope is the on-disk file: only the material needed to derive the
+// key is cleartext. kdf_salt is a fresh random salt (NOT the verifier salt,
+// which lives inside the ciphertext — reusing one salt for the wire-sent
+// verifier and the file key would leak the key), nonce is the XChaCha20
+// nonce, and ciphertext is the EnrollFile JSON.
+type enrollEnvelope struct {
+	Format     string `json:"format"`
+	KDFSalt    []byte `json:"kdf_salt"`
+	Nonce      []byte `json:"nonce"`
+	Ciphertext []byte `json:"ciphertext"`
+}
+
+// enrollAAD binds the cleartext header to the ciphertext, so tampering with
+// the format tag or the KDF salt fails the tag rather than silently
+// deriving a different key.
+func enrollAAD(kdfSalt []byte) []byte {
+	return append([]byte(enrollFormat), kdfSalt...)
+}
+
 // EffectiveWSPath is the upgrade path to dial for this server; older
 // enrollment files predate the field and mean the historical /ws.
 func (e *EnrollFile) EffectiveWSPath() string {
@@ -40,26 +70,72 @@ func (e *EnrollFile) EffectiveWSPath() string {
 	return e.WSPath
 }
 
-// WriteEnrollFile writes the public JSON enrollment file (0644).
-func WriteEnrollFile(path string, e EnrollFile) error {
-	b, err := json.MarshalIndent(e, "", "  ")
+// WriteEnrollFile encrypts the payload under a key derived from passphrase
+// (Argon2id, auth.KDF's parameters) and writes the JSON envelope (0644 —
+// the file is meant to be copied; its contents are now safe).
+func WriteEnrollFile(path string, e EnrollFile, passphrase string) error {
+	payload, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	salt := make([]byte, 32)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	aead, err := chacha20poly1305.NewX(auth.KDF(passphrase, salt))
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	env := enrollEnvelope{
+		Format:     enrollFormat,
+		KDFSalt:    salt,
+		Nonce:      nonce,
+		Ciphertext: aead.Seal(nil, nonce, payload, enrollAAD(salt)),
+	}
+	b, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {
 		return err
 	}
 	return writeFile0644(path, b)
 }
 
-// ReadEnrollFile strict-decodes the enrollment file and gates the version.
-func ReadEnrollFile(path string) (*EnrollFile, error) {
+// ReadEnrollFile decrypts the enrollment file with the connection
+// passphrase and strict-decodes the payload (unknown fields rejected, the
+// version and ws path gated).
+func ReadEnrollFile(path, passphrase string) (*EnrollFile, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var e EnrollFile
+	var env enrollEnvelope
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&e); err != nil {
-		return nil, fmt.Errorf("unsupported enrollment file version: %w", err)
+	if err := dec.Decode(&env); err != nil {
+		return nil, errors.New("not an encrypted enrollment file — regenerate it with `vpsctld enroll-file`")
+	}
+	if env.Format != enrollFormat {
+		return nil, fmt.Errorf("unsupported enrollment file format %q", env.Format)
+	}
+	if len(env.KDFSalt) == 0 || len(env.Nonce) == 0 || len(env.Ciphertext) == 0 {
+		return nil, errors.New("enrollment file corrupt: incomplete envelope")
+	}
+	aead, err := chacha20poly1305.NewX(auth.KDF(passphrase, env.KDFSalt))
+	if err != nil {
+		return nil, err
+	}
+	payload, err := aead.Open(nil, env.Nonce, env.Ciphertext, enrollAAD(env.KDFSalt))
+	if err != nil {
+		return nil, errors.New("cannot decrypt client.enroll — wrong passphrase or corrupt file")
+	}
+	var e EnrollFile
+	pdec := json.NewDecoder(bytes.NewReader(payload))
+	pdec.DisallowUnknownFields()
+	if err := pdec.Decode(&e); err != nil {
+		return nil, fmt.Errorf("enrollment file corrupt: %w", err)
 	}
 	if e.Version != 1 {
 		return nil, errors.New("unsupported enrollment file version")

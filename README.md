@@ -71,12 +71,14 @@ sudo vpsctld init \
 
 - the **connection passphrase** (store it now; it is not shown again),
 - the CA and Noise **SHA-256 fingerprints**,
-- the path to the public `client.enroll` file.
+- the path to the encrypted `client.enroll` file.
 
 The fingerprints prove the enroll file really came from your server; the
 pinned CA and Noise static inside it then authenticate every connection.
 Save the fingerprints somewhere other than the VPS (phone, chat, password
-manager). The enroll file itself is public — it contains no secrets.
+manager). The enroll file is encrypted with the connection passphrase, so it
+is safe to move through any channel — just keep the passphrase off that
+channel.
 
 In this direct setup the daemon owns port 443. If nginx or Cloudflare
 already owns 443, read section 6 first and re-run `init` with `--port` and
@@ -103,19 +105,22 @@ device. `vpsctld enrollment` with no argument shows the current state.
 
 ## 3. Enroll a client
 
-Copy `client.enroll` off the VPS by any channel (it is not secret), then
-verify it against the fingerprints you saved:
+Copy `client.enroll` off the VPS by any channel (it is encrypted with the
+connection passphrase — but do not send the passphrase over that same
+channel), then verify it against the fingerprints you saved:
 
 ```sh
 vpsctl setup --enroll ./client.enroll --fingerprint <ca-or-noise-fingerprint>
 ```
 
-`setup` prints both fingerprints and the address it is about to dial. Then
-it prompts, in order:
+`setup` asks for the connection passphrase first — it decrypts the enrollment
+file *and* authenticates the enrollment, so it is asked once. A wrong
+passphrase fails locally before any connection. Then it prints both
+fingerprints and the address it is about to dial, and prompts, in order:
 
-1. connection passphrase (from `init`),
-2. device name — this becomes the profile name,
-3. domain or IP (only when both are present),
+1. connection passphrase (from `init`; decrypts the enrollment file),
+2. domain or IP (only when both are present),
+3. device name — this becomes the profile name,
 4. vault password, twice (the local vault is created here).
 
 The vault lives in your user config directory — `~/.config/vpsctl/vault.vpv`
@@ -336,7 +341,8 @@ is usually what you want behind Cloudflare.
 ## 8. Day-2
 
 ```sh
-sudo vpsctld enroll-file              # regenerate client.enroll (same secrets)
+sudo vpsctld enroll-file              # regenerate the encrypted client.enroll
+                                      # (prompts for the connection passphrase)
 sudo vpsctld renew                    # re-sign the server cert
 sudo vpsctld renew --host new.example.com --ip 203.0.113.9
                                      # change advertised addresses, re-sign,
@@ -388,8 +394,9 @@ a leaked pairing code as full compromise of every enrolled device.
 
 - The vault is encrypted at rest; the connection passphrase and private keys
   never leave it in cleartext.
-- The enrollment file is public. Trust comes from the CA/Noise fingerprints
-  and the connection passphrase.
+- The enrollment file is encrypted at rest with the connection passphrase.
+  Trust comes from the AEAD tag, the CA/Noise fingerprints, and the
+  connection passphrase.
 - Device certificates are pinned. A revoked device is rejected at its next
   connection without restarting the daemon.
 - Pre-auth connections and handshakes are capped, and there is one session

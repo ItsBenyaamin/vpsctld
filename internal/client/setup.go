@@ -82,9 +82,10 @@ type SetupOpts struct {
 	Stdout           io.Writer
 }
 
-// Setup runs first-run (or --add) enrollment: enroll file → H3 fingerprint
-// check → connection passphrase → device name → vault password → CSR
-// enrollment over any protocol → profile stored 0600 (spec §5.3, §6.2).
+// Setup runs first-run (or --add) enrollment: enroll file (decrypted with
+// the connection passphrase) → H3 fingerprint check → device name → vault
+// password → CSR enrollment over any protocol → profile stored 0600
+// (spec §5.3, §6.2).
 func Setup(o SetupOpts) error {
 	out := o.Stdout
 	if out == nil {
@@ -95,11 +96,7 @@ func Setup(o SetupOpts) error {
 	if err != nil {
 		return err
 	}
-	e, connect, eph, err := setupTarget(o, p, out)
-	if err != nil {
-		return err
-	}
-	connPass, err := p.Secret("connection passphrase: ")
+	plan, err := setupTarget(o, p, out)
 	if err != nil {
 		return err
 	}
@@ -115,11 +112,11 @@ func Setup(o SetupOpts) error {
 
 	// Enrollment blocks for up to enrollTimeout; say what it is doing so a
 	// slow or unreachable server does not read like a swallowed device name.
-	if len(eph.Targets) > 0 {
-		fmt.Fprintf(out, "contacting %s:%d…\n", eph.Targets[0], dialPort(eph.Profile, eph.Targets[0]))
+	if len(plan.eph.Targets) > 0 {
+		fmt.Fprintf(out, "contacting %s:%d…\n", plan.eph.Targets[0], dialPort(plan.eph.Profile, plan.eph.Targets[0]))
 	}
 
-	profile, err := EnrollProfile(e, connPass, deviceName, connect)
+	profile, err := EnrollProfile(plan.e, plan.connPass, deviceName, plan.connect)
 	if err != nil {
 		return err
 	}
@@ -157,19 +154,36 @@ type setupEndpoint struct {
 	Targets []string
 }
 
-// setupTarget loads the enroll file, confirms its fingerprints, and resolves
-// which enrolled address setup will dial.
-func setupTarget(o SetupOpts, p *Prompter, out io.Writer) (*pki.EnrollFile, string, setupEndpoint, error) {
+// setupPlan is what setupTarget resolves: the decrypted enroll file, the
+// passphrase that decrypted it (and therefore authenticates enrollment), the
+// address to dial, and the resolved endpoints.
+type setupPlan struct {
+	e        *pki.EnrollFile
+	connPass string
+	connect  string
+	eph      setupEndpoint
+}
+
+// setupTarget asks for the enroll file and its passphrase (the same secret
+// is the connection passphrase), decrypts the file, confirms its
+// fingerprints, and resolves which enrolled address setup will dial.
+func setupTarget(o SetupOpts, p *Prompter, out io.Writer) (setupPlan, error) {
 	enrollPath := o.EnrollPath
 	if enrollPath == "" {
 		var err error
 		if enrollPath, err = p.Line("enrollment file path: "); err != nil {
-			return nil, "", setupEndpoint{}, err
+			return setupPlan{}, err
 		}
 	}
-	e, err := pki.ReadEnrollFile(enrollPath)
+	// The passphrase decrypts the file and then authenticates: one secret,
+	// one prompt. A wrong passphrase surfaces here as a local decrypt error.
+	connPass, err := p.Secret("connection passphrase (decrypts the enrollment file): ")
 	if err != nil {
-		return nil, "", setupEndpoint{}, err
+		return setupPlan{}, err
+	}
+	e, err := pki.ReadEnrollFile(enrollPath, connPass)
+	if err != nil {
+		return setupPlan{}, err
 	}
 	caFP := pki.FingerprintHex(e.ServerVerifyCA)
 	noiseFP := pki.FingerprintHex(e.ServerNoisePub)
@@ -185,7 +199,7 @@ func setupTarget(o SetupOpts, p *Prompter, out io.Writer) (*pki.EnrollFile, stri
 	connect := o.Connect
 	if connect == "" && e.Host != "" && e.IP != "" && e.Host != e.IP {
 		if connect, err = askDialAddress(p, out, e.Host, e.IP); err != nil {
-			return nil, "", setupEndpoint{}, err
+			return setupPlan{}, err
 		}
 	}
 	eph := setupEndpoint{Profile: vault.Profile{
@@ -203,21 +217,21 @@ func setupTarget(o SetupOpts, p *Prompter, out io.Writer) (*pki.EnrollFile, stri
 	noiseWant := strings.ToLower(strings.TrimSpace(o.NoiseFingerprint))
 	if caWant != "" || noiseWant != "" {
 		if caWant == "" || noiseWant == "" {
-			return nil, "", setupEndpoint{}, errors.New("both --fingerprint (CA) and --noise-fingerprint are required")
+			return setupPlan{}, errors.New("both --fingerprint (CA) and --noise-fingerprint are required")
 		}
 		if caWant != caFP || noiseWant != noiseFP {
-			return nil, "", setupEndpoint{}, errors.New("fingerprint does not match — expected both SHA-256 values shown by vpsctld init")
+			return setupPlan{}, errors.New("fingerprint does not match — expected both SHA-256 values shown by vpsctld init")
 		}
 	} else {
 		ok, err := p.Confirm("fingerprints match the server's vpsctld init output? [y/N] ")
 		if err != nil {
-			return nil, "", setupEndpoint{}, err
+			return setupPlan{}, err
 		}
 		if !ok {
-			return nil, "", setupEndpoint{}, errors.New("fingerprint not confirmed — compare with the server's vpsctld init output")
+			return setupPlan{}, errors.New("fingerprint not confirmed — compare with the server's vpsctld init output")
 		}
 	}
-	return e, connect, eph, nil
+	return setupPlan{e: e, connPass: connPass, connect: connect, eph: eph}, nil
 }
 
 // setupStore opens the existing vault for --add or creates a fresh one.

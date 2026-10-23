@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -56,8 +57,8 @@ func TestInitOutputContainsFingerprints(t *testing.T) {
 	if !strings.Contains(s, "CA fingerprint:") || !strings.Contains(s, "Noise fingerprint:") {
 		t.Fatalf("missing fingerprints in output:\n%s", s)
 	}
-	if !strings.Contains(s, "PUBLIC") {
-		t.Fatalf("missing public-file warning:\n%s", s)
+	if !strings.Contains(s, "ENCRYPTED") {
+		t.Fatalf("missing encryption warning:\n%s", s)
 	}
 }
 
@@ -67,7 +68,7 @@ func TestInitEnrollFilePort(t *testing.T) {
 		Passphrase: "correct horse battery", EnrollOut: filepath.Join(dir, "client.enroll")}); err != nil {
 		t.Fatal(err)
 	}
-	e, err := ReadEnrollFile(filepath.Join(dir, "client.enroll"))
+	e, err := ReadEnrollFile(filepath.Join(dir, "client.enroll"), "correct horse battery")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,25 +187,112 @@ func TestSignCSRRejectsNonEd25519(t *testing.T) {
 }
 
 func TestEnrollFileVersionReject(t *testing.T) {
+	const pass = "correct horse battery staple"
 	p := filepath.Join(t.TempDir(), "e.json")
-	if err := WriteEnrollFile(p, EnrollFile{Version: 99}); err != nil {
+	if err := WriteEnrollFile(p, EnrollFile{Version: 99}, pass); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadEnrollFile(p); err == nil || !strings.Contains(err.Error(), "version") {
+	if _, err := ReadEnrollFile(p, pass); err == nil || !strings.Contains(err.Error(), "version") {
 		t.Fatalf("got %v", err)
 	}
-	if err := WriteEnrollFile(p, EnrollFile{Version: 1, Host: "h"}); err != nil {
+	if err := WriteEnrollFile(p, EnrollFile{Version: 1, Host: "h"}, pass); err != nil {
 		t.Fatal(err)
 	}
-	e, err := ReadEnrollFile(p)
+	e, err := ReadEnrollFile(p, pass)
 	if err != nil || e.Host != "h" {
 		t.Fatalf("%+v %v", e, err)
 	}
-	if err := WriteEnrollFile(p, EnrollFile{Version: 1, Host: "h", WSPath: "ws"}); err != nil {
+	if err := WriteEnrollFile(p, EnrollFile{Version: 1, Host: "h", WSPath: "ws"}, pass); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadEnrollFile(p); err == nil || !strings.Contains(err.Error(), "ws path") {
+	if _, err := ReadEnrollFile(p, pass); err == nil || !strings.Contains(err.Error(), "ws path") {
 		t.Fatalf("invalid ws path: %v", err)
+	}
+}
+
+// TestEnrollFileEncrypted pins the envelope: the payload never appears in
+// the clear, a wrong passphrase and a tampered byte both fail the AEAD tag,
+// and a plaintext (pre-encryption) file is rejected with a clear message.
+func TestEnrollFileEncrypted(t *testing.T) {
+	const pass = "correct horse battery staple"
+	p := filepath.Join(t.TempDir(), "e.json")
+	in := EnrollFile{Version: 1, Host: "edge.example.com", IP: "203.0.113.7", Port: 8443,
+		ServerNoisePub: bytes.Repeat([]byte{7}, 32),
+		ServerVerifyCA: []byte("-----BEGIN CERTIFICATE-----\nxx\n"),
+		Salt:           bytes.Repeat([]byte{9}, 32)}
+	if err := WriteEnrollFile(p, in, pass); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"edge.example.com", "203.0.113.7", "BEGIN CERTIFICATE"} {
+		if bytes.Contains(raw, []byte(leak)) {
+			t.Errorf("enroll file leaks %q in the clear:\n%s", leak, raw)
+		}
+	}
+	var env enrollEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("envelope not JSON: %v", err)
+	}
+	if env.Format != enrollFormat || len(env.KDFSalt) != 32 || len(env.Nonce) == 0 || len(env.Ciphertext) == 0 {
+		t.Fatalf("envelope fields wrong: %+v", env)
+	}
+
+	got, err := ReadEnrollFile(p, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Host != in.Host || got.IP != in.IP || got.Port != in.Port ||
+		!bytes.Equal(got.Salt, in.Salt) || !bytes.Equal(got.ServerNoisePub, in.ServerNoisePub) ||
+		!bytes.Equal(got.ServerVerifyCA, in.ServerVerifyCA) {
+		t.Fatalf("round-trip mismatch: %+v", got)
+	}
+
+	if _, err := ReadEnrollFile(p, "wrong passphrase entirely"); err == nil ||
+		!strings.Contains(err.Error(), "cannot decrypt") {
+		t.Fatalf("wrong passphrase err = %v", err)
+	}
+
+	// Flip one ciphertext byte: the AEAD tag must fail.
+	env.Ciphertext[0] ^= 0xff
+	tampered, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, tampered, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadEnrollFile(p, pass); err == nil || !strings.Contains(err.Error(), "cannot decrypt") {
+		t.Fatalf("tampered ciphertext err = %v", err)
+	}
+
+	// Tampering with the header (the AAD) must also fail.
+	env.Ciphertext[0] ^= 0xff
+	env.KDFSalt[0] ^= 0xff
+	badHeader, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, badHeader, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadEnrollFile(p, pass); err == nil || !strings.Contains(err.Error(), "cannot decrypt") {
+		t.Fatalf("tampered header err = %v", err)
+	}
+
+	// A plaintext file (the pre-encryption format) is not an envelope.
+	plain, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, plain, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadEnrollFile(p, pass); err == nil ||
+		!strings.Contains(err.Error(), "not an encrypted enrollment file") {
+		t.Fatalf("plaintext file err = %v", err)
 	}
 }
 

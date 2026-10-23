@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net"
@@ -141,25 +140,28 @@ func TestInitTwice(t *testing.T) {
 // the assertion is `PRIVATE KEY` — the actual private-material marker.
 func TestEnrollFileReemit(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
-	initRun(t, dir)
-	out := filepath.Join(t.TempDir(), "again.enroll")
-	if err := run([]string{"enroll-file", "--data-dir", dir, "--out", out},
-		&bytes.Buffer{}, io.Discard); err != nil {
+	initOut := initRun(t, dir)
+	pass := genPassFromOutput(t, initOut)
+	again := filepath.Join(t.TempDir(), "again.enroll")
+	if err := run([]string{"enroll-file", "--data-dir", dir, "--out", again},
+		strings.NewReader(pass+"\n"), io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(out)
+	e, err := pki.ReadEnrollFile(again, pass)
 	if err != nil {
 		t.Fatal(err)
-	}
-	var e pki.EnrollFile
-	if err := json.Unmarshal(b, &e); err != nil {
-		t.Fatalf("not parseable: %v", err)
 	}
 	if e.Host != "127.0.0.1" || e.Port != 443 || e.Protocol != "tcp" ||
 		len(e.Salt) != 32 || len(e.ServerNoisePub) != 32 || len(e.ServerVerifyCA) == 0 {
 		t.Errorf("enroll fields wrong: %+v", e)
 	}
-	for _, absent := range []string{"PRIVATE KEY", "PASSPHRASE"} {
+	b, err := os.ReadFile(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The file is an encrypted envelope: no private material, and none of
+	// the payload (host, CA PEM, verifier salt) appears in the clear.
+	for _, absent := range []string{"PRIVATE KEY", "PASSPHRASE", "127.0.0.1", "BEGIN CERTIFICATE"} {
 		if strings.Contains(string(b), absent) {
 			t.Errorf("enroll file contains %q", absent)
 		}
@@ -528,13 +530,14 @@ func TestConfigLimits(t *testing.T) {
 	}
 }
 
-// TestConfigWSPath: config edits the stored path and regenerates the public
-// enrollment file; invalid paths are refused.
+// TestConfigWSPath: config edits the stored path and regenerates the
+// encrypted enrollment file; invalid paths are refused.
 func TestConfigWSPath(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
-	initRun(t, dir)
+	initOut := initRun(t, dir)
+	pass := genPassFromOutput(t, initOut)
 	if err := run([]string{"config", "--data-dir", dir, "--ws-path", "/edge"},
-		&bytes.Buffer{}, io.Discard); err != nil {
+		strings.NewReader(pass+"\n"), io.Discard); err != nil {
 		t.Fatalf("config: %v", err)
 	}
 	cfg, err := config.Load(dir)
@@ -544,12 +547,8 @@ func TestConfigWSPath(t *testing.T) {
 	if cfg.WSPath != "/edge" {
 		t.Fatalf("config ws path = %q, want /edge", cfg.WSPath)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "client.enroll"))
+	e, err := pki.ReadEnrollFile(filepath.Join(dir, "client.enroll"), pass)
 	if err != nil {
-		t.Fatal(err)
-	}
-	var e pki.EnrollFile
-	if err := json.Unmarshal(b, &e); err != nil {
 		t.Fatal(err)
 	}
 	if e.EffectiveWSPath() != "/edge" {

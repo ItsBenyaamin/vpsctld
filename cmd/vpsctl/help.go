@@ -30,8 +30,10 @@ ADDRESS SELECTION
 
 COMMANDS
   setup       Enroll a device against a server's client.enroll file.
-              Verifies the CA/Noise fingerprints (H3), then stores the
-              device key, certificate, and profile in the vault (0600).
+              Asks for the connection passphrase, which decrypts the
+              enrollment file and authenticates enrollment. Verifies the
+              CA/Noise fingerprints (H3), then stores the device key,
+              certificate, and profile in the vault (0600).
 
   shell       Open an interactive shell on the server. Reconnects on
               drop while you are still typing (up to 10 attempts).

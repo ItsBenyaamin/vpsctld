@@ -123,7 +123,7 @@ func TestGRPCWrongCAIsIdentityFailure(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	foreign, err := pki.ReadEnrollFile(filepath.Join(other, "client.enroll"))
+	foreign, err := pki.ReadEnrollFile(filepath.Join(other, "client.enroll"), fixturePass)
 	if err != nil {
 		t.Fatal(err)
 	}

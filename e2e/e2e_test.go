@@ -204,17 +204,18 @@ func TestE2ESetupErrors(t *testing.T) {
 
 	t.Run("wrong-conn-passphrase", func(t *testing.T) {
 		cfgDir := filepath.Join(t.TempDir(), "c")
-		// Long but wrong connection passphrase → server rejects at enroll,
-		// mapped to ErrAuthRejected → exit 3 (spec §7).
+		// The connection passphrase decrypts the enrollment file, so a
+		// wrong one fails locally with exit 1 before any connection, with
+		// a stable message (the file is AEAD-sealed; wrong key = bad tag).
 		wrong := "wrong-connection-secret-16"
-		stdin := wrong + "\ndev\n" + vaultPass + "\n" + vaultPass + "\n"
+		stdin := wrong + "\n"
 		out, code := runClientStdin(t, cfgDir, stdin, "setup",
 			"--enroll", srv.enroll, "--fingerprint", srv.caFP, "--noise-fingerprint", srv.noiseFP)
-		if code != 3 {
-			t.Fatalf("exit = %d, want 3, output:\n%s", code, out)
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1, output:\n%s", code, out)
 		}
-		if !strings.Contains(out, "authentication rejected") {
-			t.Fatalf("want auth-rejected message, got:\n%s", out)
+		if !strings.Contains(out, "cannot decrypt client.enroll") {
+			t.Fatalf("want decrypt failure message, got:\n%s", out)
 		}
 	})
 
