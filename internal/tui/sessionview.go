@@ -193,6 +193,10 @@ func (s *sessionViewState) view(m *model) string {
 			b.WriteString(dimStyle.Render("Enter: new shell") + "\n\n")
 		}
 	case connFailed:
+		// Every dial action/result stays visible, one per line.
+		for _, l := range s.connLogs {
+			b.WriteString(dimStyle.Render(l) + "\n")
+		}
 		b.WriteString(errStyle.Render(s.connErr) + "\n\n")
 		if s.mode == svShell {
 			b.WriteString(dimStyle.Render("Enter: retry") + "\n\n")
@@ -253,6 +257,10 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.view.connState = connConnected
 		m.view.connLogs = nil
 		m.view.connErr = ""
+		if m.view.mode == svShell {
+			// Probe succeeded — hand the terminal over to the shell.
+			return m.beginHandover()
+		}
 		if m.view.pendingCmd != "" {
 			cmd := m.view.pendingCmd
 			m.view.pendingCmd = ""
@@ -337,12 +345,15 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// are ignored here — during handover the tea loop isn't even
 		// running, so ctrl+c is pure passthrough (spec §4.7).
 		if m.view.mode == svShell {
-			if msg.Type == tea.KeyEnter && !m.view.busy {
+			if msg.Type == tea.KeyEnter && !m.view.busy && m.view.connState != connConnecting {
 				if m.view.connect == "" {
 					m.primeDial()
 					return m, nil
 				}
-				return m.beginHandover()
+				// Probe first so the connection log (dialing…, failover
+				// notices — one per line) shows like New Run does; the
+				// handover starts when the probe succeeds.
+				return m, tea.Batch(m.startConnect(), m.awaitMsg())
 			}
 			return m, nil
 		}
@@ -582,9 +593,6 @@ func (m *model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.view.connect = "domain"
 				}
 				m.view.dialPhase = dialNone
-				if m.view.mode == svShell {
-					return m.beginHandover()
-				}
 				return m, tea.Batch(m.startConnect(), m.awaitMsg())
 			}
 			m.view.connect = choice
@@ -601,9 +609,6 @@ func (m *model) updateDial(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.view.pin = choice
 			}
 			m.view.dialPhase = dialNone
-			if m.view.mode == svShell {
-				return m.beginHandover()
-			}
 			return m, tea.Batch(m.startConnect(), m.awaitMsg())
 		}
 	}

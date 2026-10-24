@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"errors"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -548,9 +549,10 @@ func TestDialAutoSkipsProtocol(t *testing.T) {
 	if m.view.dialPhase != dialAddr {
 		t.Fatalf("dialPhase = %d, want dialAddr (both addresses)", m.view.dialPhase)
 	}
-	// Cursor starts on "auto" — Enter accepts it. For shell mode the dial
-	// completion hands straight over to the shell handover (no probe); in
-	// a unit test there is no program, so it refuses cleanly with pageErr.
+	// Cursor starts on "auto" — Enter accepts it. Shell now probes with a
+	// connection log (one line per action) before the handover, so dial
+	// completion lands in connConnecting with a seeded log; the probe cmd
+	// itself is not executed by this unit-level Update.
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.view.dialPhase != dialNone {
 		t.Fatalf("dialPhase = %d, want dialNone (auto skips protocol)", m.view.dialPhase)
@@ -561,8 +563,11 @@ func TestDialAutoSkipsProtocol(t *testing.T) {
 	if m.view.pin != "" {
 		t.Fatalf("pin = %q, want empty (auto failover)", m.view.pin)
 	}
-	if m.pageErr == "" {
-		t.Fatal("handover without a program should set pageErr")
+	if m.view.connState != connConnecting {
+		t.Fatalf("connState = %d, want connConnecting (probe before handover)", m.view.connState)
+	}
+	if len(m.view.connLogs) == 0 {
+		t.Fatal("probe should seed the connection log")
 	}
 }
 
@@ -598,6 +603,31 @@ func TestRunPromptsCommandBeforeDial(t *testing.T) {
 	}
 	if m.view.input.Value() != "" {
 		t.Fatalf("input = %q, want cleared after staging", m.view.input.Value())
+	}
+}
+
+// TestShellProbesThenHandsOver: a successful probe in shell mode starts the
+// terminal handover — with no program attached it refuses cleanly.
+func TestShellProbesThenHandsOver(t *testing.T) {
+	m := newModel("unused.vps")
+	m.page = pageSessionView
+	m.view = sessionViewState{mode: svShell, dialPhase: dialNone, epoch: 3,
+		connState: connConnecting, connLogs: []string{"dialing x…"}, input: newInput("", false)}
+	m.Update(connectDoneMsg{epoch: 3, err: nil})
+	if m.pageErr == "" {
+		t.Fatal("handover without a program should set pageErr")
+	}
+	// A failed probe stays in the session with the log intact (retry).
+	m = newModel("unused.vps")
+	m.page = pageSessionView
+	m.view = sessionViewState{mode: svShell, dialPhase: dialNone, epoch: 1,
+		connState: connConnecting, connLogs: []string{"dialing x…"}, input: newInput("", false)}
+	m.Update(connectDoneMsg{epoch: 1, err: errors.New("connection refused")})
+	if m.view.connState != connFailed {
+		t.Fatalf("connState = %d, want connFailed", m.view.connState)
+	}
+	if len(m.view.connLogs) == 0 {
+		t.Fatal("failed probe should keep the connection log for display")
 	}
 }
 
