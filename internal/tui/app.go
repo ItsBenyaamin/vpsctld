@@ -578,5 +578,20 @@ func (m *model) dialog(content string) string {
 	return lipgloss.Place(cols, rows, lipgloss.Center, lipgloss.Center, modalStyle.Render(content))
 }
 
+// dialogScaled is dialog with the modal box grown to 1.5x its natural width
+// and height. Content-sized boxes around a single text input are cramped;
+// this is used only for the command editor and the download-directory prompt.
+func (m *model) dialogScaled(content string) string {
+	base := modalStyle.Render(content)
+	bw, bh := lipgloss.Width(base), lipgloss.Height(base)
+	// lipgloss Width/Height cover padding but exclude the 1-cell border on
+	// each side, so subtract the 2 cells of border to hit the target size.
+	nw := (bw*3 + 1) / 2
+	nh := (bh*3 + 1) / 2
+	box := modalStyle.Width(nw - 2).Height(nh - 2).Render(content)
+	cols, rows := m.paneSize()
+	return lipgloss.Place(cols, rows, lipgloss.Center, lipgloss.Center, box)
+}
+
 // nowUTC is a tiny seam for timestamped records.
 func nowUTC() time.Time { return time.Now().UTC() }

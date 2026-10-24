@@ -41,7 +41,11 @@ type commandsState struct {
 }
 
 func (s commandsState) view(m *model) string {
-	if s.step != cmdList {
+	switch s.step {
+	case cmdList:
+	case cmdName, cmdBody:
+		return m.dialogScaled(s.inner())
+	default:
 		return m.dialog(s.inner())
 	}
 	d := m.store.Data()

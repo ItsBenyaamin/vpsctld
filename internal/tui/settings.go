@@ -77,7 +77,7 @@ func (m *model) settingsView() string {
 	case settingsField:
 		return m.dialog(m.inputInner("edit " + profileFields[m.settings.field].label))
 	case settingsDownload:
-		return m.dialog(m.inputInner("download directory"))
+		return m.dialogScaled(m.inputInner("download directory"))
 	default:
 		return m.dialog(m.profileInner())
 	}
