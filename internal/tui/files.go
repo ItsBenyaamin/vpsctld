@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -124,17 +125,22 @@ func (m *model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			switch m.files.step {
 			case filesLocal:
-				m.files.localPath = val
+				local := expandHome(val)
+				if _, err := os.Stat(local); err != nil {
+					m.pageErr = "local file not found: " + local
+					return m, nil
+				}
+				m.files.localPath = local
 				m.files.input.SetValue("")
 				m.files.step = filesRemoteDest
 				m.files.input = newInput("remote destination", false)
 				return m, nil
 			case filesRemoteDest:
 				m.files.remoteDst = val
-				return m.startTransfer(false)
+				return m.startTransfer(true)
 			case filesRemoteSrc:
 				m.files.remoteSrc = val
-				return m.startTransfer(true)
+				return m.startTransfer(false)
 			}
 			return m, nil
 		}
@@ -163,6 +169,22 @@ func (m *model) filesBack() bool {
 	return false
 }
 
+// transferPaths picks the local/remote pair for the transfer direction:
+// upload sends localPath -> remoteDst; download fetches remoteSrc into the
+// download directory.
+func (m *model) transferPaths(upload bool) (local, remote string) {
+	if upload {
+		return m.files.localPath, m.files.remoteDst
+	}
+	dlDir := "."
+	if m.store != nil {
+		if d := m.store.Data().Settings.DownloadDir; d != "" {
+			dlDir = expandHome(d)
+		}
+	}
+	return filepath.Join(dlDir, filepath.Base(m.files.remoteSrc)), m.files.remoteSrc
+}
+
 // startTransfer launches Put (upload) or Get (download) in a goroutine.
 func (m *model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
 	p, ok := m.selectedProfile()
@@ -180,17 +202,7 @@ func (m *model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
 		default:
 		}
 	})
-	dlDir := "."
-	if m.store != nil {
-		if d := m.store.Data().Settings.DownloadDir; d != "" {
-			dlDir = d
-		}
-	}
-	local, remote := m.files.localPath, m.files.remoteDst
-	if !upload {
-		remote = m.files.remoteSrc
-		local = filepath.Join(dlDir, filepath.Base(remote))
-	}
+	local, remote := m.transferPaths(upload)
 	return m, tea.Batch(func() tea.Msg {
 		var err error
 		if upload {
