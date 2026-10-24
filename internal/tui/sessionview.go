@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"golang.org/x/term"
 
 	"vpscontroller/internal/client"
 	"vpscontroller/internal/shellpalette"
@@ -315,7 +317,13 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.awaitMsg()
 		}
 		if m.prog != nil {
-			_ = m.prog.RestoreTerminal()
+			if err := m.prog.RestoreTerminal(); err != nil {
+				// A failed restore leaves the renderer down — retry once,
+				// then surface it instead of showing a dead screen.
+				if err2 := m.prog.RestoreTerminal(); err2 != nil {
+					m.pageErr = "terminal restore failed: " + err2.Error()
+				}
+			}
 		}
 		if msg.idx >= 0 && msg.idx < len(m.view.entries) {
 			e := &m.view.entries[msg.idx]
@@ -332,7 +340,9 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.view.connState = connDisconnected
 		m.view.connLogs = nil
 		m.view.connErr = ""
-		return m, nil
+		// The raw shell wrote to the real terminal; wipe its output and
+		// re-sync the size so no stale frame survives the restore.
+		return m, m.redrawCmd()
 	case tea.KeyMsg:
 		if m.view.disconnectModal {
 			return m.updateDisconnect(msg)
@@ -518,6 +528,23 @@ func (m *model) runEntry(idx int) tea.Cmd {
 	}
 }
 
+// redrawCmd forces a clean full frame at the terminal's actual size: the
+// screen is cleared (no raw-shell output or stale frame survives) and the
+// size is re-read in case it changed while the terminal was released.
+func (m *model) redrawCmd() tea.Cmd {
+	w, h := m.width, m.height
+	if cw, ch, err := term.GetSize(int(os.Stdout.Fd())); err == nil && cw > 0 && ch > 0 {
+		w, h = cw, ch
+	}
+	cmds := []tea.Cmd{tea.ClearScreen}
+	if w > 0 && h > 0 {
+		cmds = append(cmds, func() tea.Msg {
+			return tea.WindowSizeMsg{Width: w, Height: h}
+		})
+	}
+	return tea.Batch(cmds...)
+}
+
 // beginHandover hands the terminal to the SSH-parity shell loop
 // (design: 2026-10-18 shell handover): ReleaseTerminal restores the real
 // terminal (cooked, no alt-screen), client.Shell runs raw-mode on the
@@ -565,7 +592,10 @@ func (m *model) beginHandover() (tea.Model, tea.Cmd) {
 		e.err = err.Error()
 		m.view.busy = false
 		m.view.connState = connFailed
-		return m, nil
+		// Release may have already stopped the renderer — bring the
+		// terminal back so the TUI keeps drawing.
+		_ = m.prog.RestoreTerminal()
+		return m, m.redrawCmd()
 	}
 	ch := m.waiting
 	return m, tea.Batch(func() tea.Msg {
@@ -735,7 +765,9 @@ func (m *model) beginSessionView(mode svMode) tea.Cmd {
 	if mode == svShell {
 		m.primeDial()
 	}
-	return nil
+	// Full clean frame: a fresh session must not inherit any content or
+	// residue (raw shell output, partial repaint) from the last one.
+	return m.redrawCmd()
 }
 
 // endSessionView records the session (if commands ran) and returns to

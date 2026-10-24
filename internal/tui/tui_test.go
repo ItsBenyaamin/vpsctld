@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -603,6 +604,43 @@ func TestRunPromptsCommandBeforeDial(t *testing.T) {
 	}
 	if m.view.input.Value() != "" {
 		t.Fatalf("input = %q, want cleared after staging", m.view.input.Value())
+	}
+}
+
+// TestRedrawCmd: the forced redraw clears the screen and re-reports a
+// usable terminal size (falling back to the stored size off-tty).
+func TestRedrawCmd(t *testing.T) {
+	m := newModel("unused.vps")
+	m.width, m.height = 100, 30
+	bm, ok := m.redrawCmd()().(tea.BatchMsg)
+	if !ok {
+		t.Fatal("redrawCmd should be a batch")
+	}
+	var sawClear, sawSize bool
+	for _, c := range bm {
+		msg := c()
+		if msg == nil {
+			continue
+		}
+		if ws, ok := msg.(tea.WindowSizeMsg); ok {
+			if ws.Width <= 0 || ws.Height <= 0 {
+				t.Fatalf("size msg = %dx%d, want positive", ws.Width, ws.Height)
+			}
+			sawSize = true
+			continue
+		}
+		if strings.Contains(fmt.Sprintf("%T", msg), "clearScreen") {
+			sawClear = true
+		}
+	}
+	if !sawClear {
+		t.Fatal("redrawCmd must clear the screen")
+	}
+	if !sawSize {
+		t.Fatal("redrawCmd must re-report the terminal size")
+	}
+	if cmd := m.beginSessionView(svRun); cmd == nil {
+		t.Fatal("beginSessionView should request a clean redraw")
 	}
 }
 
