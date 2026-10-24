@@ -41,7 +41,8 @@ func TestNavHasCommandsPage(t *testing.T) {
 		digit rune
 	}{
 		{"New Shell", '1'}, {"New Run", '2'}, {"Commands", '3'}, {"Files", '4'},
-		{"Sessions", '5'}, {"Sync", '6'}, {"Settings", '7'}, {"Quit", '8'},
+		{"Sessions", '5'}, {"Sync", '6'}, {"Settings", '7'}, {"Profiles", '8'},
+		{"Quit", '9'},
 	}
 	for i, w := range want {
 		if navItems[i].label != w.label || navItems[i].digit != w.digit {

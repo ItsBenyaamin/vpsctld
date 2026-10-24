@@ -167,6 +167,88 @@ func TestSessionsListAndFilter(t *testing.T) {
 	}
 }
 
+// TestProfilesPageSwitchAddEditDelete: the sidebar Profiles page lists all
+// profiles with the active one marked; Enter switches, e opens the shared
+// field editor, d confirms before deleting, and the last profile is kept.
+func TestProfilesPageSwitchAddEditDelete(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{
+			{ID: "p1", Name: "web", Host: "web.example"},
+			{ID: "p2", Name: "db", Host: "db.example"},
+		}
+		d.Settings.DefaultProfile = "web"
+	})
+	m := newModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	// Sidebar entry (index 7) lands on the page, cursor on the active one.
+	nm, _ := m.activateNav(7)
+	m = nm.(*model)
+	if m.page != pageProfiles {
+		t.Fatalf("page = %v, want pageProfiles", m.page)
+	}
+	if m.profiles.cursor != 0 {
+		t.Fatalf("cursor = %d, want 0 (active web first)", m.profiles.cursor)
+	}
+	if !strings.Contains(m.View(), "(active)") {
+		t.Fatal("list should mark the active profile")
+	}
+
+	// Down + Enter switches the active profile.
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := m.store.Data().Settings.DefaultProfile; got != "db" {
+		t.Fatalf("DefaultProfile = %q, want db", got)
+	}
+
+	// e opens the shared profile-field editor in Settings.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	if m.page != pageSettings || m.settings.step != settingsProfile {
+		t.Fatalf("e: page=%v step=%d, want settings/profile-fields", m.page, m.settings.step)
+	}
+
+	// Back to Profiles: d/Enter(Cancel) keeps, d/Down/Enter deletes db.
+	nm, _ = m.activateNav(7)
+	m = nm.(*model)
+	if m.profiles.cursor != 1 {
+		t.Fatalf("cursor = %d, want 1 (active db)", m.profiles.cursor)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if !m.profiles.deleteModal {
+		t.Fatal("d should open the delete confirm")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.profiles.deleteModal || len(m.store.Data().Profiles) != 2 {
+		t.Fatal("Cancel should keep both profiles")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(m.store.Data().Profiles) != 1 || m.store.Data().Profiles[0].Name != "web" {
+		t.Fatalf("profiles = %+v, want only web", m.store.Data().Profiles)
+	}
+	if got := m.store.Data().Settings.DefaultProfile; got != "web" {
+		t.Fatalf("DefaultProfile = %q, want fallback to web", got)
+	}
+
+	// The last profile can't be deleted…
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if m.profiles.deleteModal || m.pageErr == "" {
+		t.Fatalf("last profile: modal=%v err=%q, want refused", m.profiles.deleteModal, m.pageErr)
+	}
+
+	// …but a (the enrollment wizard) still starts from the page.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if !m.profiles.wizard {
+		t.Fatal("a should start the enrollment wizard")
+	}
+}
+
 // TestSessionsDeleteConfirms: d opens a Cancel-first confirm (the old bare
 // y no longer deletes); only Delete removes the selected session, Esc cancels.
 func TestSessionsDeleteConfirms(t *testing.T) {
@@ -470,9 +552,9 @@ func TestSelectStateMove(t *testing.T) {
 func TestQuitConfirmTransition(t *testing.T) {
 	m := newModel("unused.vps")
 	m.page = pageHome
-	m.sidebarCursor = 7 // Quit (no Home entry — digits stay 1–8)
+	m.sidebarCursor = 8 // Quit (no Home entry — digits stay 1–9)
 	m.contentFocused = false
-	nm, _ := m.activateNav(7)
+	nm, _ := m.activateNav(8)
 	m = nm.(*model)
 	if !m.quitConfirm {
 		t.Fatal("activateNav(Quit) should set quitConfirm")
@@ -491,8 +573,8 @@ func TestQuitConfirmTransition(t *testing.T) {
 func TestQuitConfirmModal(t *testing.T) {
 	m := newModel("unused.vps")
 	m.page = pageHome
-	m.sidebarCursor = 7 // Quit
-	nm, cmd := m.activateNav(7)
+	m.sidebarCursor = 8 // Quit
+	nm, cmd := m.activateNav(8)
 	m = nm.(*model)
 	if !m.quitConfirm {
 		t.Fatal("activateNav(Quit) should open the quit modal")

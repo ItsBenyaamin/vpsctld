@@ -39,9 +39,17 @@ type pageDef struct {
 }
 
 var pageDefs = map[page]pageDef{
-	pageBoot:     {update: (*model).updateBoot}, // boot renders outside the sidebar layout
-	pageHome:     {view: (*model).homeView},
-	pageProfiles: {update: (*model).updateProfiles, view: func(m *model) string { return m.profiles.view() }},
+	pageBoot: {update: (*model).updateBoot}, // boot renders outside the sidebar layout
+	pageHome: {view: (*model).homeView},
+	pageProfiles: {update: (*model).updateProfiles, view: func(m *model) string { return m.profiles.view(m) },
+		back: func(m *model) bool {
+			if m.profiles.deleteModal {
+				m.profiles.deleteModal = false
+				m.lastEsc = time.Time{} // closing a modal isn't a page step
+				return true
+			}
+			return false
+		}},
 	pageSessions: {update: (*model).updateSessions,
 		view: func(m *model) string { return m.sessions.view(m) },
 		back: func(m *model) bool {
@@ -80,7 +88,8 @@ var navItems = []navItem{
 	{label: "Sessions", digit: '5'},
 	{label: "Sync", digit: '6'},
 	{label: "Settings", digit: '7'},
-	{label: "Quit", digit: '8'},
+	{label: "Profiles", digit: '8'},
+	{label: "Quit", digit: '9'},
 }
 
 // model is the root TUI state (one page at a time, plan T20).
@@ -172,7 +181,7 @@ func verifierFor(p vault.Profile) []byte {
 }
 
 // openQuitConfirm raises the quit-confirmation modal (sidebar Quit, digit
-// 8, or ctrl+c outside a session).
+// 9, or ctrl+c outside a session).
 func (m *model) openQuitConfirm() {
 	m.quitConfirm = true
 	m.quitSel = newSelect("quit vpsctl?", "Cancel", "Quit")
@@ -356,7 +365,7 @@ func (m *model) updateGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			m.cycleProfile(1)
 			return m, nil, true
 		}
-		// Digit shortcuts 1–8 (sidebar-only; content inputs keep digits).
+		// Digit shortcuts 1–9 (sidebar-only; content inputs keep digits).
 		if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 {
 			if i := navIndexByDigit(msg.Runes[0]); i >= 0 {
 				m.sidebarCursor = i
@@ -499,6 +508,13 @@ func (m *model) activateNav(idx int) (tea.Model, tea.Cmd) {
 	case "Settings":
 		m.beginSettings()
 		m.page = pageSettings
+		m.contentFocused = true
+	case "Profiles":
+		m.profiles.wizard = false
+		m.profiles.deleteModal = false
+		m.profiles.cursor = m.activeProfileIndex()
+		m.pageErr = ""
+		m.page = pageProfiles
 		m.contentFocused = true
 	case "Quit":
 		m.openQuitConfirm()
