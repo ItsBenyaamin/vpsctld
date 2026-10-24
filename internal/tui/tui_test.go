@@ -566,6 +566,41 @@ func TestDialAutoSkipsProtocol(t *testing.T) {
 	}
 }
 
+// TestRunPromptsCommandBeforeDial: New Run opens straight into the REPL —
+// no dial dialogs first. Enter stages the command and only then raises the
+// dial choice (launchCommand → pendingCmd → primeDial).
+func TestRunPromptsCommandBeforeDial(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{ID: "p", Name: "p", Host: "h.example.com", IP: "203.0.113.7"}}
+		d.Settings.DefaultProfile = "p"
+	})
+	m := newModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.beginSessionView(svRun)
+	if m.view.dialPhase != dialNone {
+		t.Fatalf("dialPhase = %d, want dialNone before the command", m.view.dialPhase)
+	}
+	if m.view.connState != connIdle {
+		t.Fatalf("connState = %d, want connIdle", m.view.connState)
+	}
+	typeKeys(m, "uptime")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.view.dialPhase != dialAddr {
+		t.Fatalf("after Enter: dialPhase = %d, want dialAddr (command staged)", m.view.dialPhase)
+	}
+	if m.view.pendingCmd != "uptime" {
+		t.Fatalf("pendingCmd = %q, want uptime", m.view.pendingCmd)
+	}
+	if m.view.input.Value() != "" {
+		t.Fatalf("input = %q, want cleared after staging", m.view.input.Value())
+	}
+}
+
 // TestDisconnectModalOpensAndDismisses: ctrl+c inside a session opens the
 // disconnect confirm, a second ctrl+c dismisses it, Esc closes it too —
 // the app never quits from here.

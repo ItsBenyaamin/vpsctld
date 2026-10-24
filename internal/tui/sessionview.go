@@ -175,6 +175,8 @@ func (s *sessionViewState) view(m *model) string {
 	case connIdle:
 		if s.mode == svShell {
 			b.WriteString(dimStyle.Render("Enter: open a shell") + "\n\n")
+		} else {
+			b.WriteString(dimStyle.Render("type a command — Enter connects and runs") + "\n\n")
 		}
 	case connConnecting:
 		b.WriteString(dimStyle.Render("address: "+orDash(s.connect)+"  connecting…") + "\n")
@@ -676,8 +678,9 @@ func (m *model) primeDial() {
 	m.view.protoSel = newSelect("protocol", protoOptions()...)
 }
 
-// beginSessionView opens a new shell or run REPL and primes the dial
-// dialog.
+// beginSessionView opens a new shell or run REPL. Shell primes the dial
+// dialogs immediately; run waits — the command is entered first, then the
+// dial choice, probe, and run (launchCommand stages it as pendingCmd).
 func (m *model) beginSessionView(mode svMode) tea.Cmd {
 	m.sessEpoch++
 	in := newInput("", false)
@@ -686,7 +689,9 @@ func (m *model) beginSessionView(mode svMode) tea.Cmd {
 	m.page = pageSessionView
 	m.contentFocused = true
 	m.pageErr = ""
-	m.primeDial()
+	if mode == svShell {
+		m.primeDial()
+	}
 	return nil
 }
 
