@@ -1,12 +1,15 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 )
 
 func completionFixture(t *testing.T) string {
@@ -114,6 +117,97 @@ func TestTabCompleteTildeAndStaleSuggestions(t *testing.T) {
 	m.files.input.SetValue(filepath.Join(dir, "alpx"))
 	if s := m.pathSuggestLine(); s != "" {
 		t.Fatalf("suggestions survived typing: %q", s)
+	}
+}
+
+// The candidate block wraps to the modal's usable width instead of one
+// endless line (the bug that spilled across the whole screen), stays bright
+// white instead of dim gray, and caps huge directories.
+func TestSuggestLineWrapsBrightAndCaps(t *testing.T) {
+	dir := t.TempDir()
+	// 30 long names — the old code joined them into a single unwrapped line.
+	var all []string
+	for i := 0; i < 30; i++ {
+		name := fmt.Sprintf("verylongfilename-%02d-abcdef.log", i)
+		all = append(all, name)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := completionModel(dir, filepath.Join(dir, "verylongfilename"))
+	m.width, m.height = 120, 40
+	// Tests run without a TTY, so lipgloss strips colors — force the real
+	// profile on to assert the rendered styles, then restore it.
+	prev := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prev) })
+	tab(m)
+
+	sugg := m.pathSuggestLine()
+	if sugg == "" {
+		t.Fatal("no suggestions")
+	}
+	// Bright, not dim: valueStyle is 255/bold, dimStyle is 240.
+	if strings.Contains(sugg, "38;5;240") && !strings.Contains(sugg, "more") {
+		t.Errorf("suggestions render dim (240): %q", sugg)
+	}
+	if !strings.Contains(sugg, "38;5;255") {
+		t.Errorf("suggestions should use bright valueStyle (255): %q", sugg)
+	}
+	// Every wrapped line fits the usable width.
+	maxW := m.suggestWidth()
+	for _, line := range strings.Split(sugg, "\n") {
+		if got := lipgloss.Width(line); got > maxW {
+			t.Errorf("line width %d > %d: %q", got, maxW, line)
+		}
+	}
+	// Capped: 24 shown + a "+N more" marker, never all 30.
+	if !strings.Contains(sugg, "more") {
+		t.Errorf("oversized candidate list should be capped with a more marker: %q", sugg)
+	}
+	shown := 0
+	for _, name := range all {
+		if strings.Contains(sugg, name) {
+			shown++
+		}
+	}
+	if shown > maxSuggest {
+		t.Errorf("showed %d candidates, cap is %d", shown, maxSuggest)
+	}
+}
+
+// The download-dir dialog is dialogScaled (1.5x): its natural content must
+// stay within 2/3 of the pane so the grown box still fits the screen.
+func TestSuggestWidthScaledDialog(t *testing.T) {
+	m := completionModel("/tmp", "x")
+	m.page = pageSettings
+	m.settings = settingsState{step: settingsDownload, input: newInput("", false)}
+	m.width, m.height = 120, 40
+	cols, _ := m.paneSize()
+	if got := m.suggestWidth(); got > (cols-8)*2/3 {
+		t.Errorf("suggestWidth = %d, want ≤ %d for the scaled dialog", got, (cols-8)*2/3)
+	}
+	// Non-scaled pages use the full usable width.
+	m.page = pageFiles
+	m.files = filesState{step: filesLocal, input: newInput("", false)}
+	if got := m.suggestWidth(); got <= (cols-8)*2/3 {
+		t.Errorf("files suggestWidth = %d, want > the scaled cap", got)
+	}
+}
+
+// wrapTokens hard-truncates a token longer than the line without leaking
+// its ANSI style past the cut.
+func TestTruncateANSI(t *testing.T) {
+	styled := valueStyle.Render(strings.Repeat("x", 100))
+	got, w := truncateANSI(styled, 10)
+	if w != 10 {
+		t.Fatalf("width = %d, want 10", w)
+	}
+	if lipgloss.Width(got) != 10 {
+		t.Fatalf("rendered width = %d, want 10", lipgloss.Width(got))
+	}
+	if !strings.HasSuffix(got, "\x1b[0m") {
+		t.Fatalf("truncated string must end with a reset: %q", got)
 	}
 }
 
