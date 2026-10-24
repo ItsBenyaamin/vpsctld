@@ -3,6 +3,7 @@ package shellpalette
 import (
 	"bytes"
 	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -88,6 +89,39 @@ func TestEmptyList(t *testing.T) {
 	}
 	if !bytes.Contains(out.Bytes(), []byte("no saved commands")) {
 		t.Fatal("empty state not rendered")
+	}
+}
+
+// TestDrawTwoLineRows pins the layout: each command is a title line (name +
+// scope) with the command on the next line as a dim subtitle. Every line
+// break must be CRLF because the palette draws in raw mode, where a bare LF
+// does not return the carriage (regression: rows staircased to the right).
+func TestDrawTwoLineRows(t *testing.T) {
+	p := &palette{
+		items: []Item{
+			{Name: "List of sites", Cmd: "ls /etc/nginx/sites-available", Global: true},
+			{Name: "Restart Nginx", Cmd: "systemctl restart nginx"},
+		},
+		cols: 100, rows: 24,
+	}
+	var out bytes.Buffer
+	p.draw(&out)
+	s := out.String()
+
+	if strings.Contains(strings.ReplaceAll(s, "\r\n", ""), "\n") {
+		t.Fatalf("bare LF in raw-mode output (needs CRLF):\n%q", s)
+	}
+	if !strings.Contains(s, ansiRev+"> List of sites [G]"+ansiReset+crlf) {
+		t.Fatalf("selected title not reverse-video:\n%q", s)
+	}
+	if !strings.Contains(s, "  "+ansiDim+"ls /etc/nginx/sites-available"+ansiReset+crlf) {
+		t.Fatalf("command subtitle missing/not dim:\n%q", s)
+	}
+	if !strings.Contains(s, ansiBold+"  Restart Nginx"+ansiReset+crlf) {
+		t.Fatalf("unselected title not bold:\n%q", s)
+	}
+	if !strings.Contains(s, crlf+"  "+ansiDim+"systemctl restart nginx"+ansiReset+crlf) {
+		t.Fatalf("second subtitle missing:\n%q", s)
 	}
 }
 

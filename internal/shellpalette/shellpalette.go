@@ -46,6 +46,20 @@ const (
 	argStep
 )
 
+// ANSI SGR used to give the two-line rows a title/subtitle hierarchy.
+// "Smaller" text is emulated with dim, since terminals have no font sizes.
+const (
+	ansiReset = "\x1b[0m"
+	ansiBold  = "\x1b[1m"
+	ansiDim   = "\x1b[2m"
+	ansiRev   = "\x1b[7m"
+)
+
+// crlf is the only safe line break here: the palette draws while the shell
+// owns the terminal in raw mode, where ONLCR is off and a bare \n drops a
+// line without returning the carriage (rows would staircase to the right).
+const crlf = "\r\n"
+
 type palette struct {
 	items  []Item
 	cols   int
@@ -174,22 +188,25 @@ func (p *palette) draw(w io.Writer) {
 	var b strings.Builder
 	b.WriteString("\x1b[H\x1b[2J")
 	if p.step == argStep {
-		b.WriteString("commands\n\n")
-		fmt.Fprintf(&b, "argument %d/%d: %s\n\n> %s_\n", p.argIdx+1, len(p.args), display.Text(p.args[p.argIdx]), display.Text(p.buf))
+		b.WriteString("commands" + crlf + crlf)
+		fmt.Fprintf(&b, "argument %d/%d: %s%s%s> %s_%s",
+			p.argIdx+1, len(p.args), display.Text(p.args[p.argIdx]),
+			crlf, crlf, display.Text(p.buf), crlf)
 		if p.err != "" {
-			b.WriteString("\n" + p.err + "\n")
+			b.WriteString(crlf + p.err + crlf)
 		}
-		b.WriteString("\nEnter next   Esc cancel\n")
+		b.WriteString(crlf + "Enter next   Esc cancel" + crlf)
 		fmt.Fprint(w, b.String())
 		return
 	}
-	b.WriteString("commands\n\n")
+	b.WriteString("commands" + crlf + crlf)
 	if len(p.items) == 0 {
-		b.WriteString("(no saved commands for this profile)\n\nEsc close\n")
+		b.WriteString("(no saved commands for this profile)" + crlf + crlf + "Esc close" + crlf)
 		fmt.Fprint(w, b.String())
 		return
 	}
-	visible := p.rows - 6
+	// Two lines per command, so half as many fit on screen.
+	visible := (p.rows - 6) / 2
 	if visible < 3 {
 		visible = 3
 	}
@@ -205,17 +222,21 @@ func (p *palette) draw(w io.Writer) {
 		if item.Global {
 			scope = " [G]"
 		}
-		line := display.Text(item.Name) + scope + "  " + display.Text(clip(item.Cmd, max(20, p.cols-20)))
+		// Name = title line; command = dim subtitle. Clip the title so a
+		// long name can never wrap into its own subtitle.
+		title := clip(display.Text(item.Name)+scope, max(20, p.cols-2))
+		subtitle := display.Text(clip(item.Cmd, max(20, p.cols-4)))
 		if i == p.sel {
-			b.WriteString("\x1b[7m> " + line + "\x1b[0m\n")
+			b.WriteString(ansiRev + "> " + title + ansiReset + crlf)
 		} else {
-			b.WriteString("  " + line + "\n")
+			b.WriteString(ansiBold + "  " + title + ansiReset + crlf)
 		}
+		b.WriteString("  " + ansiDim + subtitle + ansiReset + crlf)
 	}
 	if p.err != "" {
-		b.WriteString("\n" + p.err + "\n")
+		b.WriteString(crlf + p.err + crlf)
 	}
-	b.WriteString("\n↑/↓ j/k move   Enter select   Esc cancel\n")
+	b.WriteString(crlf + "↑/↓ j/k move   Enter select   Esc cancel" + crlf)
 	fmt.Fprint(w, b.String())
 }
 

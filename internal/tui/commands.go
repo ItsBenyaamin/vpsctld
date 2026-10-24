@@ -52,14 +52,16 @@ func (s commandsState) view(m *model) string {
 		b.WriteString(dimStyle.Render("(no commands — press a to add one)") + "\n")
 	}
 	for i, c := range cmds {
-		line := fmt.Sprintf("%s  %-12s  %s", display.Text(c.Name), commandScopeLabel(d, c), clip(display.Text(c.Cmd), 60))
+		name := display.Text(c.Name)
+		scope := dimStyle.Render(commandScopeLabel(d, c))
 		if i == s.cursor {
-			b.WriteString(selStyle.Render("> "+line) + "\n")
+			b.WriteString(selStyle.Render("> "+name) + "  " + scope + "\n")
 		} else {
-			b.WriteString("  " + line + "\n")
+			b.WriteString("  " + name + "  " + scope + "\n")
 		}
+		b.WriteString("  " + dimStyle.Render(clip(display.Text(c.Cmd), 60)) + "\n")
 		if args, err := cmdtmpl.Parse(c.Cmd); err == nil && len(args) > 0 {
-			b.WriteString(dimStyle.Render("     args: "+strings.Join(args, ", ")) + "\n")
+			b.WriteString("  " + dimStyle.Render("args: "+strings.Join(args, ", ")) + "\n")
 		}
 	}
 	b.WriteString("\n" + hintJoin(
