@@ -606,6 +606,70 @@ func TestRunPromptsCommandBeforeDial(t *testing.T) {
 	}
 }
 
+// TestSessionCloseAsksToSave: Esc with recorded content opens the save
+// prompt — Save records the session, Don't save leaves none, Esc dismisses
+// the prompt; an empty session leaves silently.
+func TestSessionCloseAsksToSave(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{ID: "p", Name: "p", Host: "h.example.com"}}
+		d.Settings.DefaultProfile = "p"
+	})
+	m := newModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	// Recorded content → the prompt appears.
+	m.beginSessionView(svRun)
+	m.appendEntry("uptime")
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if !m.view.saveModal {
+		t.Fatal("esc with entries should open the save prompt")
+	}
+	// Esc dismisses the prompt and stays in the session.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.view.saveModal || m.page != pageSessionView {
+		t.Fatalf("esc on prompt: modal=%v page=%v, want dismissed and still in session", m.view.saveModal, m.page)
+	}
+	// Reopen and save with s.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if !m.view.saveModal {
+		t.Fatal("prompt should reopen")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	if m.page != pageHome {
+		t.Fatalf("page = %v, want home after save", m.page)
+	}
+	if got := len(st.Data().Sessions); got != 1 {
+		t.Fatalf("sessions = %d, want 1 recorded", got)
+	}
+
+	// Don't save with n records nothing.
+	m.beginSessionView(svRun)
+	m.appendEntry("id")
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if !m.view.saveModal {
+		t.Fatal("second session should prompt")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if m.page != pageHome {
+		t.Fatalf("page = %v, want home", m.page)
+	}
+	if got := len(st.Data().Sessions); got != 1 {
+		t.Fatalf("sessions = %d, want still 1 (don't save)", got)
+	}
+
+	// Nothing recorded → no prompt at all.
+	m.beginSessionView(svRun)
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.view.saveModal || m.page != pageHome {
+		t.Fatalf("empty session: modal=%v page=%v, want silent exit", m.view.saveModal, m.page)
+	}
+}
+
 // TestShellProbesThenHandsOver: a successful probe in shell mode starts the
 // terminal handover — with no program attached it refuses cleanly.
 func TestShellProbesThenHandsOver(t *testing.T) {

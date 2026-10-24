@@ -93,6 +93,10 @@ type sessionViewState struct {
 	// Disconnect confirm (ctrl+c inside a session).
 	disconnectModal bool
 	disconnectSel   selectState
+
+	// Save prompt on close (Esc): ask before dropping the session.
+	saveModal bool
+	saveSel   selectState
 }
 
 // Async messages: everything funnels through m.waiting and carries the
@@ -149,6 +153,9 @@ func (s *sessionViewState) header() string {
 func (s *sessionViewState) view(m *model) string {
 	if s.disconnectModal {
 		return m.dialog(s.disconnectSel.inner())
+	}
+	if s.saveModal {
+		return m.dialog(s.saveSel.inner())
 	}
 	if s.palette != nil {
 		return s.palette.view(m)
@@ -329,6 +336,9 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if m.view.disconnectModal {
 			return m.updateDisconnect(msg)
+		}
+		if m.view.saveModal {
+			return m.updateSavePrompt(msg)
 		}
 		if m.view.palette != nil {
 			return m.updateRunPalette(msg)
@@ -630,6 +640,34 @@ func (m *model) updateDisconnect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// updateSavePrompt handles the save-session confirm raised on Esc. Both
+// choices exit the session; Esc dismisses the prompt and stays.
+func (m *model) updateSavePrompt(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.Type == tea.KeyEsc {
+		m.view.saveModal = false
+		m.lastEsc = time.Time{} // closing a modal isn't a page step
+		return m, nil
+	}
+	if msg.Type == tea.KeyRunes {
+		switch strings.ToLower(string(msg.Runes)) {
+		case "s":
+			m.closeSession(true)
+			return m, nil
+		case "n":
+			m.closeSession(false)
+			return m, nil
+		}
+	}
+	if m.view.saveSel.move(msg) {
+		return m, nil
+	}
+	if msg.Type == tea.KeyEnter {
+		m.closeSession(m.view.saveSel.chosen() != "Don't save")
+		return m, nil
+	}
+	return m, nil
+}
+
 // disconnectSession aborts the in-flight probe/run and marks the REPL
 // disconnected; entries stay on screen and the next command reconnects.
 // No-op before dial completes (nothing to abort — spec).
@@ -711,6 +749,24 @@ func (m *model) endSessionView() {
 	m.goHome()
 }
 
+// closeSession leaves the session view, recording the transcript only when
+// the user asked to save; a continued session returns to the sessions list.
+func (m *model) closeSession(save bool) {
+	if m.view.cancel != nil {
+		m.view.cancel()
+		m.view.cancel = nil
+	}
+	m.view.saveModal = false
+	if save {
+		m.recordSession()
+	}
+	m.goHome()
+	if m.view.openedFromSessions {
+		m.page = pageSessions
+		m.contentFocused = true
+	}
+}
+
 // sessionBack steps the session view back one phase; always handled —
 // dialogs step back, the REPL/replay exits the page.
 func (m *model) sessionBack() bool {
@@ -722,6 +778,11 @@ func (m *model) sessionBack() bool {
 	if m.view.disconnectModal {
 		m.view.disconnectModal = false
 		m.lastEsc = time.Time{} // closing a modal isn't a page step
+		return true
+	}
+	if m.view.saveModal {
+		m.view.saveModal = false
+		m.lastEsc = time.Time{}
 		return true
 	}
 	switch m.view.dialPhase {
@@ -736,13 +797,15 @@ func (m *model) sessionBack() bool {
 		m.endSessionView()
 		return true
 	}
-	// REPL: esc closes the session (recorded on close). A continued session
-	// was opened from the sessions list — step back to it, not Home.
-	m.endSessionView()
-	if m.view.openedFromSessions {
-		m.page = pageSessions
-		m.contentFocused = true
+	// REPL: esc asks whether to save before closing. Nothing recorded yet
+	// (no commands ran) → leave silently.
+	if len(m.view.entries) > 0 {
+		m.view.saveModal = true
+		m.view.saveSel = newSelect("save session?", "Save", "Don't save")
+		m.lastEsc = time.Time{} // opening a modal isn't a page step
+		return true
 	}
+	m.closeSession(false)
 	return true
 }
 
