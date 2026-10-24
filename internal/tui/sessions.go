@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -19,6 +20,10 @@ type sessionsState struct {
 	filter    string
 	filtering bool
 	input     textinput.Model
+
+	// Delete confirm (d): Cancel-first select, same convention as Commands.
+	deleteModal bool
+	deleteSel   selectState
 }
 
 // visible returns sessions matching the filter, newest first.
@@ -37,6 +42,9 @@ func (s sessionsState) visible(all []vault.SessionRec) []vault.SessionRec {
 }
 
 func (s sessionsState) view(m *model) string {
+	if s.deleteModal {
+		return m.dialog(s.deleteSel.inner())
+	}
 	recs := s.visible(m.store.Data().Sessions)
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("sessions") + "\n\n")
@@ -58,7 +66,7 @@ func (s sessionsState) view(m *model) string {
 		hint("/", "filter"),
 		hint("Enter", "open"),
 		hint("r", "rename"),
-		hint("y", "delete"),
+		hint("d", "delete"),
 		hint("Esc", "back"),
 	))
 	return b.String()
@@ -68,6 +76,9 @@ func (m *model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
 	km, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return m, nil
+	}
+	if m.sessions.deleteModal {
+		return m.updateSessionDelete(km)
 	}
 	recs := m.sessions.visible(m.store.Data().Sessions)
 	if m.sessions.filtering {
@@ -105,15 +116,13 @@ func (m *model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
 					recs[m.sessions.cursor].Name += "-renamed"
 					_ = m.store.Save()
 				}
-			case 'y':
+			case 'd':
+				// Confirm first — same Cancel-first modal as Commands.
 				if m.sessions.cursor < len(recs) {
-					id := recs[m.sessions.cursor].ID
-					d := m.store.Data()
-					d.Sessions = slices.DeleteFunc(d.Sessions, func(s vault.SessionRec) bool {
-						return s.ID == id
-					})
-					_ = m.store.Save()
-					m.sessions.cursor = 0
+					m.sessions.deleteModal = true
+					m.sessions.deleteSel = newSelect("delete session?",
+						"Cancel", "Delete "+display.Text(recs[m.sessions.cursor].Name))
+					m.lastEsc = time.Time{} // opening a modal isn't a page step
 				}
 			}
 		}
@@ -141,5 +150,33 @@ func (m *model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pageErr = ""
 		}
 	}
+	return m, nil
+}
+
+// updateSessionDelete drives the delete confirm (Cancel-first); Esc is
+// handled by the page's back step, which closes the modal first.
+func (m *model) updateSessionDelete(km tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.sessions.deleteSel.move(km) {
+		return m, nil
+	}
+	if km.Type != tea.KeyEnter {
+		return m, nil
+	}
+	// Enter always closes; only the Delete choice removes the session.
+	m.sessions.deleteModal = false
+	if !strings.HasPrefix(m.sessions.deleteSel.chosen(), "Delete") {
+		return m, nil
+	}
+	recs := m.sessions.visible(m.store.Data().Sessions)
+	if m.sessions.cursor >= len(recs) {
+		return m, nil
+	}
+	id := recs[m.sessions.cursor].ID
+	d := m.store.Data()
+	d.Sessions = slices.DeleteFunc(d.Sessions, func(s vault.SessionRec) bool {
+		return s.ID == id
+	})
+	_ = m.store.Save()
+	m.sessions.cursor = 0
 	return m, nil
 }

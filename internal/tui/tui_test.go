@@ -167,6 +167,63 @@ func TestSessionsListAndFilter(t *testing.T) {
 	}
 }
 
+// TestSessionsDeleteConfirms: d opens a Cancel-first confirm (the old bare
+// y no longer deletes); only Delete removes the selected session, Esc cancels.
+func TestSessionsDeleteConfirms(t *testing.T) {
+	now := time.Now().UTC()
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Sessions = []vault.SessionRec{
+			{ID: "1", Name: "alpha-backup", Kind: "run",
+				CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour)},
+			{ID: "2", Name: "beta-run", Kind: "shell",
+				CreatedAt: now, UpdatedAt: now},
+		}
+	})
+	m := newModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = st
+	m.page = pageSessions
+	m.contentFocused = true
+
+	// y is inert now.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if m.sessions.deleteModal || len(m.store.Data().Sessions) != 2 {
+		t.Fatalf("y: modal=%v sessions=%d, want no modal and 2 sessions", m.sessions.deleteModal, len(m.store.Data().Sessions))
+	}
+
+	// d opens the confirm; Enter on Cancel keeps everything.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if !m.sessions.deleteModal {
+		t.Fatal("d should open the delete confirm")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.sessions.deleteModal || len(m.store.Data().Sessions) != 2 {
+		t.Fatal("Cancel should close without deleting")
+	}
+
+	// d, move to Delete, Enter → newest (beta-run) removed.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := len(m.store.Data().Sessions); got != 1 {
+		t.Fatalf("sessions = %d, want 1 after delete", got)
+	}
+	if got := m.store.Data().Sessions[0].Name; got != "alpha-backup" {
+		t.Fatalf("remaining = %q, want alpha-backup", got)
+	}
+
+	// Esc cancels the confirm without deleting.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.sessions.deleteModal || m.page != pageSessions || len(m.store.Data().Sessions) != 1 {
+		t.Fatalf("esc: modal=%v page=%v sessions=%d, want closed/still here/1", m.sessions.deleteModal, m.page, len(m.store.Data().Sessions))
+	}
+}
+
 func TestSyncServeCodeFormat(t *testing.T) {
 	path := newTestVault(t, nil)
 	tm, _ := newTestModel(t, path)

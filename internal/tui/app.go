@@ -45,6 +45,11 @@ var pageDefs = map[page]pageDef{
 	pageSessions: {update: (*model).updateSessions,
 		view: func(m *model) string { return m.sessions.view(m) },
 		back: func(m *model) bool {
+			if m.sessions.deleteModal {
+				m.sessions.deleteModal = false
+				m.lastEsc = time.Time{} // closing a modal isn't a page step
+				return true
+			}
 			if m.sessions.filtering {
 				m.sessions.filtering = false
 				m.sessions.input.SetValue("")
