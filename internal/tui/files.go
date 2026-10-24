@@ -43,7 +43,10 @@ func (s *filesState) view(m *model) string {
 		out += "  " + dimStyle.Render("direction: Upload") + "\n\n"
 		out += "Enter file or folder path on your device:\n"
 		out += "  " + s.input.View() + "\n"
-		out += "\n" + hintJoin(hint("Enter", "next"), hint("Esc", "back"))
+		if sugg := m.pathSuggestLine(); sugg != "" {
+			out += sugg + "\n"
+		}
+		out += "\n" + hintJoin(hint("Enter", "next"), hint("Esc", "back"), hint("Tab", "complete"))
 		return out
 	case filesRemoteDest:
 		out := titleStyle.Render("files — upload") + "\n\n"

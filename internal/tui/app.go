@@ -93,10 +93,11 @@ type model struct {
 	sync           syncState
 	vaultPage      vaultState
 	settings       settingsState
-	settingsReturn bool   // Vault was opened from Settings — esc returns there
-	notice         string // info only ("settings saved", …)
-	pageErr        string // error rendered inline in the content pane
-	quitConfirm    bool   // quit-confirmation modal
+	settingsReturn bool            // Vault was opened from Settings — esc returns there
+	pathComp       completionState // Tab completion in local path inputs
+	notice         string          // info only ("settings saved", …)
+	pageErr        string          // error rendered inline in the content pane
+	quitConfirm    bool            // quit-confirmation modal
 	quitSel        selectState
 
 	width  int
@@ -312,8 +313,17 @@ func (m *model) updateGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 	// tab: toggle focus sidebar ↔ content — never on Boot or the
-	// session REPL (it would abandon the session to the sidebar).
-	if msg.Type == tea.KeyTab && canNav {
+	// session REPL (it would abandon the session to the sidebar). In a
+	// local path prompt Tab completes the path instead; shift+tab keeps
+	// the focus toggle working there.
+	if (msg.Type == tea.KeyTab || msg.Type == tea.KeyShiftTab) && canNav {
+		if msg.Type == tea.KeyTab {
+			if ti := m.pathInput(); ti != nil {
+				m.pathComplete(ti)
+				return m, nil, true
+			}
+		}
+		m.pathComp = completionState{}
 		m.contentFocused = !m.contentFocused
 		return m, nil, true
 	}

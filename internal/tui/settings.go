@@ -86,10 +86,17 @@ func (m *model) settingsView() string {
 func (m *model) inputInner(title string) string {
 	out := titleStyle.Render(title) + "\n\n"
 	out += m.settings.input.View() + "\n"
+	if s := m.pathSuggestLine(); s != "" {
+		out += s + "\n"
+	}
 	if m.settings.err != "" {
 		out += "\n" + errStyle.Render(m.settings.err) + "\n"
 	}
-	out += "\n" + hintJoin(hint("Enter", "save"), hint("Esc", "cancel"))
+	hints := []string{hint("Enter", "save"), hint("Esc", "cancel")}
+	if m.pathInput() != nil {
+		hints = append(hints, hint("Tab", "complete"))
+	}
+	out += "\n" + hintJoin(hints...)
 	return out
 }
 
@@ -230,7 +237,7 @@ func (m *model) updateSettings(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case settingsDownload:
 		if isKey && km.Type == tea.KeyEnter {
 			d := m.store.Data()
-			d.Settings.DownloadDir = s.input.Value()
+			d.Settings.DownloadDir = expandHome(s.input.Value())
 			d.Settings.UpdatedAt = nowUTC()
 			if err := m.store.Save(); err != nil {
 				s.err = err.Error()

@@ -60,6 +60,9 @@ func (s *vaultState) view(m *model) string {
 		out += "\n"
 		out += "path:\n"
 		out += "  " + s.input.View() + "\n"
+		if sugg := m.pathSuggestLine(); sugg != "" {
+			out += sugg + "\n"
+		}
 	}
 	if s.step > vaultPass {
 		// Confirm step (export): show masked pass, live confirm input.
@@ -75,7 +78,11 @@ func (s *vaultState) view(m *model) string {
 	if s.err != "" {
 		out += "\n" + errStyle.Render(s.err) + "\n"
 	}
-	out += "\n" + hintJoin(hint("Enter", "next"), hint("Esc", "back"))
+	hints := []string{hint("Enter", "next"), hint("Esc", "back")}
+	if m.pathInput() != nil {
+		hints = append(hints, hint("Tab", "complete"))
+	}
+	out += "\n" + hintJoin(hints...)
 	return out
 }
 
@@ -163,7 +170,7 @@ func (m *model) vaultEnter() (tea.Model, tea.Cmd) {
 		if val == "" {
 			return m, nil
 		}
-		m.vaultPage.path = val
+		m.vaultPage.path = expandHome(val)
 		m.vaultPage.input.SetValue("")
 		m.vaultPage.step = vaultPass
 		m.vaultPage.input = newInput("passphrase", true)
