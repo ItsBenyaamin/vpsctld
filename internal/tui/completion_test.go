@@ -238,3 +238,30 @@ func TestPathInputGating(t *testing.T) {
 		t.Fatal("sidebar focus must not complete")
 	}
 }
+
+// Tab is completion-only now. It must never move focus to the sidebar on any
+// page — esc is the way back (one esc lands home with the sidebar focused).
+func TestTabNeverMovesFocus(t *testing.T) {
+	dir := completionFixture(t)
+	m := completionModel(dir, filepath.Join(dir, "al"))
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if !m.contentFocused {
+		t.Fatal("tab in a path input moved focus to the sidebar")
+	}
+	// A page with no path input: tab is inert, not a focus switch.
+	m = newModel("unused.vps")
+	m.page = pageCommands
+	m.contentFocused = true
+	for _, k := range []tea.KeyType{tea.KeyTab, tea.KeyShiftTab} {
+		m.Update(tea.KeyMsg{Type: k})
+		if !m.contentFocused || m.page != pageCommands {
+			t.Fatalf("key %v moved focus/page: focused=%v page=%v", k, m.contentFocused, m.page)
+		}
+	}
+	// Esc still reaches the sidebar.
+	m.page = pageFiles
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.page != pageHome || m.contentFocused {
+		t.Fatalf("esc: page=%v focused=%v, want home/sidebar", m.page, m.contentFocused)
+	}
+}

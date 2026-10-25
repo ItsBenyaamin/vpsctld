@@ -326,19 +326,15 @@ func (m *model) updateGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		m.goHome()
 		return m, nil, true
 	}
-	// tab: toggle focus sidebar ↔ content — never on Boot or the
-	// session REPL (it would abandon the session to the sidebar). In a
-	// local path prompt Tab completes the path instead; shift+tab keeps
-	// the focus toggle working there.
+	// tab: path completion, nothing else. Focus does NOT toggle here — tab
+	// collided with too many pages to stay a global binding. The sidebar is
+	// reached with esc (one esc lands home with it focused) or a 1–9 digit.
+	// On Boot and the session REPL tab is left to the page, so the live
+	// shell keeps its own completion.
 	if (msg.Type == tea.KeyTab || msg.Type == tea.KeyShiftTab) && canNav {
-		if msg.Type == tea.KeyTab {
-			if ti := m.pathInput(); ti != nil {
-				m.pathComplete(ti)
-				return m, nil, true
-			}
+		if ti := m.pathInput(); ti != nil {
+			m.pathComplete(ti)
 		}
-		m.pathComp = completionState{}
-		m.contentFocused = !m.contentFocused
 		return m, nil, true
 	}
 	// Sidebar keys when focused (not Boot, not sessionview — the dial
@@ -541,7 +537,7 @@ func (m *model) sidebar() string {
 			b.WriteString(label + "\n")
 		}
 	}
-	b.WriteString("\n" + hintJoin(hint("Tab", "focus"), hint("Esc", "home")))
+	b.WriteString("\n" + hintJoin(hint("↑↓", "select"), hint("Enter", "open")))
 	h := m.height - 1
 	if h < 4 {
 		h = 4
