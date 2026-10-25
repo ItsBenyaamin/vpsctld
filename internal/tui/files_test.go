@@ -59,6 +59,23 @@ func TestTransferPaths(t *testing.T) {
 	if remote != "/var/log/app.log" || local != filepath.Join("/tmp/dl", "app.log") {
 		t.Errorf("download paths = (%q, %q), want (/tmp/dl/app.log, /var/log/app.log)", local, remote)
 	}
+
+	// cp semantics: a destination that names a directory takes the local
+	// file name; one that names a file is used verbatim.
+	m.files.localPath = "/home/ben/testfileupload.net"
+	for dst, want := range map[string]string{
+		"/root/somedir/": "/root/somedir/testfileupload.net",
+		"~/":             "~/testfileupload.net",
+		"~":              "~/testfileupload.net",
+		"/":              "/testfileupload.net",
+		"/root/somedir":  "/root/somedir", // no slash: the server decides
+		"/root/renamed":  "/root/renamed",
+	} {
+		m.files.remoteDst = dst
+		if _, remote := m.transferPaths(true); remote != want {
+			t.Errorf("upload dest %q = %q, want %q", dst, remote, want)
+		}
+	}
 }
 
 // The local path step expands ~ and refuses a path that does not exist,

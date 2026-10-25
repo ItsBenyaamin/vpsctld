@@ -166,8 +166,11 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 	}
 	defer rw.Close()
 	defer stop()
+	// Offer.Name carries the file name the upload should take, not the
+	// destination path (Hello.Name already has that): the server appends it
+	// when the destination names an existing directory, cp-style.
 	if err := s.WriteJSON(protocol.TypeFileOffer, protocol.Offer{
-		Name: remotePath, Size: size, SHA256: wantSHA, Offset: size,
+		Name: filepath.Base(localPath), Size: size, SHA256: wantSHA, Offset: size,
 	}); err != nil {
 		return err
 	}

@@ -89,6 +89,10 @@ EXAMPLES
   vpsctl put --profile laptop ./backup.tar.gz
       Upload to the server's working directory.
 
+  vpsctl put --profile laptop ./backup.tar.gz /root/backups/
+      Upload into a directory — the local file name is kept. Name the
+      target explicitly (…/backups/x.tar.gz) to rename it on the way.
+
   vpsctl get --profile laptop /var/log/syslog ./syslog
       Download a remote file to a local path.
 

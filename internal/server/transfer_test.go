@@ -369,3 +369,82 @@ func TestTransferRunShellRegression(t *testing.T) {
 		t.Fatalf("shell: code=%d err=%v", code, err)
 	}
 }
+
+// putTarget applies cp semantics: an existing directory takes the offered
+// file name, anything else is used verbatim.
+func TestPutTargetDirectorySemantics(t *testing.T) {
+	dir := t.TempDir()
+	for _, dst := range []string{dir, dir + "/"} {
+		got, err := putTarget(dst, "notes.txt")
+		if err != nil || got != filepath.Join(dir, "notes.txt") {
+			t.Errorf("putTarget(%q) = %q, %v", dst, got, err)
+		}
+	}
+	// An explicit filename always wins.
+	full := filepath.Join(dir, "other.txt")
+	if got, err := putTarget(full, "notes.txt"); err != nil || got != full {
+		t.Errorf("explicit filename = %q, %v, want %q", got, err, full)
+	}
+	// A nameless offer cannot be placed inside a directory.
+	if _, err := putTarget(dir, ""); err == nil {
+		t.Error("want an error for a directory with no usable filename")
+	}
+	// A symlink to a directory is left alone (Lstat, not Stat) so the
+	// regular-file guard below refuses it instead of following the link.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	if got, err := putTarget(link, "notes.txt"); err != nil || got != link {
+		t.Errorf("symlinked dir = %q, %v, want it left for the guard", got, err)
+	}
+}
+
+// A leading ~ in a transfer path means the daemon account's home, in both
+// directions — remote paths behave like a shell, not a literal "~" directory.
+func TestTransferExpandsTilde(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	f := startMux(t)
+	p := f.enroll("laptop")
+	local, wantSHA := srcFile(t, 2048)
+	if err := client.Put(testCtx(t), p, f.verifier, local, "~/upload.bin", client.TransferOptions{}); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if got := fileSHA(t, filepath.Join(home, "upload.bin")); got != wantSHA {
+		t.Fatalf("~/upload.bin sha = %s, want %s", got, wantSHA)
+	}
+	down := t.TempDir()
+	if err := client.Get(testCtx(t), p, f.verifier, "~/upload.bin", down, client.TransferOptions{}); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got := fileSHA(t, filepath.Join(down, "upload.bin")); got != wantSHA {
+		t.Fatalf("downloaded sha = %s, want %s", got, wantSHA)
+	}
+}
+
+// A put into a directory lands under the local basename, with or without the
+// trailing slash; an explicit filename still wins.
+func TestTransferPutIntoDirectory(t *testing.T) {
+	f := startMux(t)
+	p := f.enroll("laptop")
+	local, wantSHA := srcFile(t, 4096)
+	dir := t.TempDir()
+	for _, dst := range []string{dir, dir + "/"} {
+		want := filepath.Join(dir, "src.bin")
+		_ = os.Remove(want)
+		if err := client.Put(testCtx(t), p, f.verifier, local, dst, client.TransferOptions{}); err != nil {
+			t.Fatalf("put into %q: %v", dst, err)
+		}
+		if got := fileSHA(t, want); got != wantSHA {
+			t.Fatalf("put into %q sha = %s, want %s", dst, got, wantSHA)
+		}
+	}
+	renamed := filepath.Join(dir, "renamed.bin")
+	if err := client.Put(testCtx(t), p, f.verifier, local, renamed, client.TransferOptions{}); err != nil {
+		t.Fatalf("put as filename: %v", err)
+	}
+	if got := fileSHA(t, renamed); got != wantSHA {
+		t.Fatalf("renamed sha = %s, want %s", got, wantSHA)
+	}
+}

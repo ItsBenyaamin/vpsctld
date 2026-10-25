@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -67,7 +68,7 @@ func (s *filesState) view(m *model) string {
 		out := titleStyle.Render("files — upload") + "\n\n"
 		out += "  " + dimStyle.Render("direction: Upload") + "\n"
 		out += "  " + dimStyle.Render("local: "+s.localPath) + "\n\n"
-		out += "Enter the destination on remote:\n"
+		out += "Enter the destination on remote (a folder keeps the file name):\n"
 		out += "  " + s.input.View() + "\n"
 		out += "\n" + hintJoin(hint("Enter", "transfer"), hint("Esc", "back"))
 		return out
@@ -256,7 +257,7 @@ func (m *model) filesBack() bool {
 // download directory.
 func (m *model) transferPaths(upload bool) (local, remote string) {
 	if upload {
-		return m.files.localPath, m.files.remoteDst
+		return m.files.localPath, resolveRemoteDest(m.files.remoteDst, m.files.localPath)
 	}
 	dlDir := "."
 	if m.store != nil {
@@ -313,6 +314,19 @@ func (m *model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
 		}
 		return nil
 	}, m.awaitMsg())
+}
+
+// resolveRemoteDest applies cp semantics to the upload destination before
+// dialing, so the transfer screen shows where the file actually lands: a
+// path ending in "/" (or a bare "~" / ".") names a directory and takes the
+// local file name. The server repeats the check with os.Lstat, which also
+// catches a directory typed without the trailing slash. Remote paths are
+// POSIX, hence "path" rather than "filepath".
+func resolveRemoteDest(dst, local string) string {
+	if dst != "~" && dst != "." && !strings.HasSuffix(dst, "/") {
+		return dst
+	}
+	return path.Join(dst, path.Base(filepath.ToSlash(local)))
 }
 
 // progressWidth is the usable width of the progress line inside the page.

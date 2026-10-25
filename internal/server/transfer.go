@@ -24,6 +24,43 @@ func (s session) transferFail(msg string) error {
 	return s.fail(msg, 1)
 }
 
+// expandRemotePath resolves a leading "~" the way a shell would: the daemon
+// account's home directory. "~user" is left alone — only this account's
+// home is knowable. Transfer paths arrive verbatim from the client, so
+// without this "~/notes.txt" created a literal "~" directory.
+func expandRemotePath(p string) string {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	return filepath.Join(home, p[2:])
+}
+
+// putTarget applies cp semantics to a put destination: a path naming an
+// existing directory takes the offered file name, so both "/root/somedir"
+// and "/root/somedir/" land the upload inside it. Anything else is used
+// verbatim — an explicit filename always wins. Lstat (not Stat) is
+// deliberate: a symlink is never treated as a directory, so a planted link
+// cannot redirect the write, and the target guard below refuses it.
+func putTarget(name, offered string) (string, error) {
+	p := expandRemotePath(name)
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.IsDir() {
+		return p, nil
+	}
+	base := filepath.Base(filepath.FromSlash(offered))
+	if base == "." || base == ".." || base == string(filepath.Separator) {
+		return "", errors.New("destination is a directory — add a filename")
+	}
+	return filepath.Join(p, base), nil
+}
+
 // handlePut receives the local file onto h.Name with stateless resume
 // (spec §5.7, H6/M7): size cap + regular-file target guards, staging at
 // `<target>.part` (O_EXCL fresh / verified resume, 0600, never through a
@@ -45,9 +82,13 @@ func (c *Core) handlePut(cc connCtx) error {
 	if h.Name == "" || offer.Size < 0 || offer.Offset < 0 || offer.Offset > offer.Size {
 		return s.transferFail("invalid transfer request")
 	}
+	target, err := putTarget(h.Name, offer.Name)
+	if err != nil {
+		return s.transferFail(err.Error())
+	}
 	// Target guard: an existing target must be a regular file — never a
 	// symlink, device, or FIFO; a missing target is a new path (spec §5.7).
-	if fi, err := os.Lstat(h.Name); err == nil {
+	if fi, err := os.Lstat(target); err == nil {
 		if !fi.Mode().IsRegular() {
 			return s.transferFail("not a regular file — refused")
 		}
@@ -61,7 +102,7 @@ func (c *Core) handlePut(cc connCtx) error {
 	// resume base; anything else (symlink — O_NOFOLLOW makes the open fail
 	// with ELOOP, foreign owner, missing) wipes clean through O_EXCL or is
 	// refused outright — never followed.
-	part := h.Name + ".part"
+	part := target + ".part"
 	f, feff, err := openStagingFile(part)
 	if err != nil {
 		return s.transferFail(err.Error())
@@ -111,7 +152,7 @@ func (c *Core) handlePut(cc connCtx) error {
 			if dec.Decode(&done) != nil {
 				return s.transferFail("invalid transfer request")
 			}
-			return c.finishPut(s, f, h.Name, done.SHA256)
+			return c.finishPut(s, f, target, done.SHA256)
 		default:
 			return s.transferFail("invalid transfer request")
 		}
@@ -151,14 +192,15 @@ func (c *Core) finishPut(s session, f *os.File, target, claimed string) error {
 	return writeExit(s.fw, s.entry, 0)
 }
 
-// handleGet streams the source at h.Name: regular-file + size-cap guards,
-// a FileOffer carrying the sanitized basename and size so the client can
-// pick its destination and progress total, the client's FileAck resume
-// offset, then chunks + a whole-file FileDone (spec §5.7).
+// handleGet streams the source at h.Name (~ expanded): regular-file +
+// size-cap guards, a FileOffer carrying the sanitized basename and size so
+// the client can pick its destination and progress total, the client's
+// FileAck resume offset, then chunks + a whole-file FileDone (spec §5.7).
 func (c *Core) handleGet(cc connCtx) error {
 	s := newSession(cc)
 	h := s.h
-	fi, err := os.Stat(h.Name)
+	src := expandRemotePath(h.Name)
+	fi, err := os.Stat(src)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return s.transferFail("file not found")
@@ -176,7 +218,7 @@ func (c *Core) handleGet(cc connCtx) error {
 		return s.transferFail("file too large")
 	}
 	if err := s.fw.json(protocol.TypeFileOffer, protocol.Offer{
-		Name: filepath.Base(h.Name), Size: fi.Size(),
+		Name: filepath.Base(src), Size: fi.Size(),
 	}); err != nil {
 		return err
 	}
@@ -186,7 +228,7 @@ func (c *Core) handleGet(cc connCtx) error {
 	}
 	effective := min(max(ack.Offset, 0), fi.Size())
 
-	r, err := os.Open(h.Name)
+	r, err := os.Open(src)
 	if err != nil {
 		return s.transferFail("cannot read file")
 	}
