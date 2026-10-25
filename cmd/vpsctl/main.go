@@ -455,10 +455,11 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		fmt.Fprintf(stderr, "\r%d/%d bytes", done, total)
 	}
 	remote, local := transferArgs(isPut, pos)
+	opts := client.TransferOptions{Progress: progress, Notice: noticePrinter(stderr)}
 	if isPut {
-		err = client.Put(ctx, cs.profile, cs.verifier, local, remote, progress)
+		err = client.Put(ctx, cs.profile, cs.verifier, local, remote, opts)
 	} else {
-		err = client.Get(ctx, cs.profile, cs.verifier, remote, local, progress)
+		err = client.Get(ctx, cs.profile, cs.verifier, remote, local, opts)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr)

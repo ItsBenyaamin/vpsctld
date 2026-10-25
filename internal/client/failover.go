@@ -62,6 +62,7 @@ func isDefinitive(err error) bool {
 		errors.Is(err, ErrEnrollmentClosed),
 		errors.Is(err, ErrShellHTTP),
 		errors.Is(err, ErrUnsupportedProtocol),
+		errors.Is(err, ErrFileTooLarge),
 		errors.Is(err, context.Canceled):
 		return true
 	}

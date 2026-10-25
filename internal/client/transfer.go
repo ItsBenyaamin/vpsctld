@@ -20,6 +20,15 @@ import (
 // when the remote size is unknown.
 type Progress func(done, total int64)
 
+// TransferOptions tunes one Put/Get: Progress reports bytes as they move;
+// Notice receives the failover walk's per-transport messages (the same ones
+// client.Run emits) so callers can show the connection flow instead of
+// staring at a silent dial.
+type TransferOptions struct {
+	Progress Progress
+	Notice   func(proto string, cause error, next string)
+}
+
 // sanitizeDownloadName validates a server-supplied download filename before
 // it is joined under download_dir (spec §4.14/M6): plain names only — no
 // separators, no absolute paths, no dot-dot traversal.
@@ -82,18 +91,45 @@ func awaitFileAck(r io.Reader) (off int64, done bool, err error) {
 	}
 }
 
-// openFileSession dials, authenticates, and sends the transfer Hello. The
-// returned stop releases the ctx-close watcher; the caller still closes rw.
-func openFileSession(ctx context.Context, p vault.Profile, verifier []byte, hello protocol.Hello) (io.ReadWriteCloser, *Session, func(), error) {
-	rw, err := dialFor(ctx, p)
+// openTransferSession dials with the failover walk and keeps the session
+// INSIDE it: authentication and the server ack run per attempt, so a
+// transport that opens but is then refused — most importantly a gRPC stream
+// that Cloudflare's edge answers with a 403 HTML page, which DialGRPC only
+// sees on the first read — moves on to the next protocol (wsn on a proxied
+// domain, then the other address) instead of surfacing the edge error.
+// Definitive verdicts (auth rejected, busy, file too large) stop the walk.
+// The returned stop releases the ctx-close watcher; the caller closes rw.
+func openTransferSession(ctx context.Context, p vault.Profile, verifier []byte,
+	hello protocol.Hello, opts TransferOptions) (io.ReadWriteCloser, *Session, func(), error) {
+	var (
+		rw   io.ReadWriteCloser
+		s    *Session
+		stop func()
+	)
+	_, err := withFailover(ctx, p, dialPairs(p, p.DialProto, "", notHTTP), opts.Notice,
+		func(ctx context.Context, p2 vault.Profile, proto string) error {
+			dial, ok := protoDials[proto]
+			if !ok {
+				return errUnsupported(proto)
+			}
+			c, err := dial(ctx, p2)
+			if err != nil {
+				return err
+			}
+			st := connCloser(ctx, c)
+			hs, err := Open(c, verifier, hello)
+			if err == nil {
+				err = awaitAck(c)
+			}
+			if err != nil {
+				st()
+				_ = c.Close()
+				return err
+			}
+			rw, s, stop = c, hs, st
+			return nil
+		})
 	if err != nil {
-		return nil, nil, nil, err
-	}
-	stop := connCloser(ctx, rw)
-	s, err := Open(rw, verifier, hello)
-	if err != nil {
-		stop()
-		_ = rw.Close()
 		return nil, nil, nil, err
 	}
 	return rw, s, stop, nil
@@ -103,7 +139,7 @@ func openFileSession(ctx context.Context, p vault.Profile, verifier []byte, hell
 // stateless: the full local size is offered, the server acks how much of it
 // already exists in its staging file, and streaming starts there. The
 // whole-file SHA-256 is verified server-side before the target is replaced.
-func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remotePath string, progress Progress) error {
+func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remotePath string, opts TransferOptions) error {
 	src, err := os.Open(localPath)
 	if err != nil {
 		return err
@@ -122,17 +158,14 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 		return err
 	}
 
-	rw, s, stop, err := openFileSession(ctx, p, verifier, protocol.Hello{
+	rw, s, stop, err := openTransferSession(ctx, p, verifier, protocol.Hello{
 		Session: "put", Name: remotePath, Size: size, SHA256: wantSHA,
-	})
+	}, opts)
 	if err != nil {
 		return err
 	}
 	defer rw.Close()
 	defer stop()
-	if err := awaitAck(rw); err != nil {
-		return err
-	}
 	if err := s.WriteJSON(protocol.TypeFileOffer, protocol.Offer{
 		Name: remotePath, Size: size, SHA256: wantSHA, Offset: size,
 	}); err != nil {
@@ -149,8 +182,8 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 	if effective < 0 || effective > size {
 		return fmt.Errorf("invalid resume offset from server")
 	}
-	if effective > 0 && progress != nil {
-		progress(effective, size)
+	if effective > 0 && opts.Progress != nil {
+		opts.Progress(effective, size)
 	}
 	if _, err := src.Seek(effective, io.SeekStart); err != nil {
 		return err
@@ -172,8 +205,8 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 			return err
 		}
 		off += n
-		if progress != nil {
-			progress(off, size)
+		if opts.Progress != nil {
+			opts.Progress(off, size)
 		}
 	}
 	if err := s.WriteJSON(protocol.TypeFileDone, protocol.FileDone{SHA256: wantSHA}); err != nil {
@@ -203,18 +236,15 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 // Get streams the remote path into localPath (spec §5.7). When localPath is
 // an existing directory the server-offered filename is sanitized and joined
 // under it; a partial local file resumes the transfer from its size.
-func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, localPath string, progress Progress) error {
-	rw, s, stop, err := openFileSession(ctx, p, verifier, protocol.Hello{
+func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, localPath string, opts TransferOptions) error {
+	rw, s, stop, err := openTransferSession(ctx, p, verifier, protocol.Hello{
 		Session: "get", Name: remotePath,
-	})
+	}, opts)
 	if err != nil {
 		return err
 	}
 	defer rw.Close()
 	defer stop()
-	if err := awaitAck(rw); err != nil {
-		return err
-	}
 	// The server offers metadata first: sanitized basename + size.
 	typ, payload, err := protocol.ReadFrame(rw)
 	if err != nil {
@@ -296,8 +326,8 @@ func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, loca
 				return err
 			}
 			want += int64(len(data))
-			if progress != nil {
-				progress(want, offer.Size)
+			if opts.Progress != nil {
+				opts.Progress(want, offer.Size)
 			}
 		case protocol.TypeFileDone:
 			var done protocol.FileDone

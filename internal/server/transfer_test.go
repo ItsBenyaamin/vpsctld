@@ -47,14 +47,14 @@ func TestTransferPutGetRoundTrip(t *testing.T) {
 	p := f.enroll("laptop")
 	local, wantSHA := srcFile(t, 5<<20)
 	remote := filepath.Join(t.TempDir(), "remote.bin")
-	if err := client.Put(testCtx(t), p, f.verifier, local, remote, nil); err != nil {
+	if err := client.Put(testCtx(t), p, f.verifier, local, remote, client.TransferOptions{}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
 	if got := fileSHA(t, remote); got != wantSHA {
 		t.Fatalf("put sha = %s, want %s", got, wantSHA)
 	}
 	down := t.TempDir()
-	if err := client.Get(testCtx(t), p, f.verifier, remote, down, nil); err != nil {
+	if err := client.Get(testCtx(t), p, f.verifier, remote, down, client.TransferOptions{}); err != nil {
 		t.Fatalf("get: %v", err)
 	}
 	if got := fileSHA(t, filepath.Join(down, "remote.bin")); got != wantSHA {
@@ -78,12 +78,12 @@ func TestTransferPutResumesFromPreseededPart(t *testing.T) {
 	}
 	first := int64(-1)
 	var total int64
-	err = client.Put(testCtx(t), p, f.verifier, local, remote, func(done, tot int64) {
+	err = client.Put(testCtx(t), p, f.verifier, local, remote, client.TransferOptions{Progress: func(done, tot int64) {
 		total = tot
 		if first < 0 {
 			first = done
 		}
-	})
+	}})
 	if err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -116,13 +116,13 @@ func TestTransferPutOversizedPartResume(t *testing.T) {
 	if err := os.WriteFile(remote+".part", make([]byte, 4<<10), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Put(testCtx(t), p, f.verifier, local, remote, nil); err == nil {
+	if err := client.Put(testCtx(t), p, f.verifier, local, remote, client.TransferOptions{}); err == nil {
 		t.Fatal("first put over stale oversized .part: want sha mismatch, got nil")
 	}
 	if _, err := os.Stat(remote + ".part"); !os.IsNotExist(err) {
 		t.Fatalf(".part not discarded after sha mismatch: %v", err)
 	}
-	if err := client.Put(testCtx(t), p, f.verifier, local, remote, nil); err != nil {
+	if err := client.Put(testCtx(t), p, f.verifier, local, remote, client.TransferOptions{}); err != nil {
 		t.Fatalf("retry after discard: %v", err)
 	}
 	if got := fileSHA(t, remote); got != wantSHA {
@@ -147,11 +147,11 @@ func TestTransferGetResumesAfterAbort(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "got.bin")
 	ctx, cancel := context.WithCancel(testCtx(t))
 	defer cancel()
-	err = client.Get(ctx, p, f.verifier, remote, dest, func(done, _ int64) {
+	err = client.Get(ctx, p, f.verifier, remote, dest, client.TransferOptions{Progress: func(done, _ int64) {
 		if done > 0 {
 			cancel()
 		}
-	})
+	}})
 	if err == nil {
 		t.Fatal("want abort error, got nil")
 	}
@@ -162,7 +162,7 @@ func TestTransferGetResumesAfterAbort(t *testing.T) {
 	if fi.Size() <= 0 || fi.Size() >= 5<<20 {
 		t.Fatalf("partial size = %d, want in (0, %d)", fi.Size(), 5<<20)
 	}
-	if err := client.Get(testCtx(t), p, f.verifier, remote, dest, nil); err != nil {
+	if err := client.Get(testCtx(t), p, f.verifier, remote, dest, client.TransferOptions{}); err != nil {
 		t.Fatalf("resumed get: %v", err)
 	}
 	if got := fileSHA(t, dest); got != wantSHA {
@@ -270,7 +270,7 @@ func TestTransferPutNonRegularTarget(t *testing.T) {
 	f := startMux(t)
 	p := f.enroll("laptop")
 	local, _ := srcFile(t, 4096)
-	err := client.Put(testCtx(t), p, f.verifier, local, "/dev/null", nil)
+	err := client.Put(testCtx(t), p, f.verifier, local, "/dev/null", client.TransferOptions{})
 	if err == nil || err.Error() != "not a regular file — refused" {
 		t.Fatalf("err = %v, want not a regular file — refused", err)
 	}
@@ -285,7 +285,7 @@ func TestTransferGetNonRegularSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(t.TempDir(), "got.bin")
-	err := client.Get(testCtx(t), p, f.verifier, fifo, dest, nil)
+	err := client.Get(testCtx(t), p, f.verifier, fifo, dest, client.TransferOptions{})
 	if err == nil || err.Error() != "not a regular file — refused" {
 		t.Fatalf("err = %v, want not a regular file — refused", err)
 	}
@@ -309,7 +309,7 @@ func TestTransferPutRefusesSymlinkPart(t *testing.T) {
 		t.Fatal(err)
 	}
 	local, _ := srcFile(t, 4096)
-	if err := client.Put(testCtx(t), p, f.verifier, local, target, nil); err == nil {
+	if err := client.Put(testCtx(t), p, f.verifier, local, target, client.TransferOptions{}); err == nil {
 		t.Fatal("want refusal for symlinked .part, got nil")
 	}
 	got, err := os.ReadFile(target)
@@ -336,7 +336,7 @@ func TestTransferPutSizeCap(t *testing.T) {
 	}
 	local, _ := srcFile(t, 4096)
 	remote := filepath.Join(t.TempDir(), "remote.bin")
-	err := client.Put(testCtx(t), p, f.verifier, local, remote, nil)
+	err := client.Put(testCtx(t), p, f.verifier, local, remote, client.TransferOptions{})
 	if err == nil || err.Error() != "file too large" {
 		t.Fatalf("err = %v, want file too large", err)
 	}
