@@ -431,6 +431,12 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	profile := fs.String("profile", "", "profile name")
 	pin := pinFlag(fs)
 	connect := connectFlag(fs)
+	var zipFolder *bool
+	var zipMode *string
+	if isPut {
+		zipFolder = fs.Bool("zip", false, "upload a folder as one archive, extracted on the server")
+		zipMode = fs.String("zip-mode", "refuse", "with --zip: refuse|merge|replace an existing destination folder")
+	}
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
@@ -440,9 +446,24 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	if err := checkConnect(*connect); err != nil {
 		return 1, err
 	}
+	mode := client.ConflictRefuse
+	if zipMode != nil {
+		switch *zipMode {
+		case "refuse":
+		case "merge":
+			mode = client.ConflictMerge
+		case "replace":
+			mode = client.ConflictReplace
+		default:
+			return 1, fmt.Errorf("--zip-mode must be refuse, merge or replace")
+		}
+	}
 	pos := fs.Args()
 	if len(pos) == 0 || len(pos) > 2 {
-		return 1, fmt.Errorf("usage: vpsctl %s --profile <p> [--protocol X] <local> [remote] | <remote> [local]", name)
+		if isPut {
+			return 1, fmt.Errorf("usage: vpsctl put --profile <p> [--protocol X] [--zip [--zip-mode refuse|merge|replace]] <local> [remote]")
+		}
+		return 1, fmt.Errorf("usage: vpsctl get --profile <p> [--protocol X] <remote> [local]")
 	}
 	// One-shot transfers skip the interactive dial prompt (pipes and e2e
 	// stay prompt-free anyway).
@@ -457,7 +478,11 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	remote, local := transferArgs(isPut, pos)
 	opts := client.TransferOptions{Progress: progress, Notice: noticePrinter(stderr)}
 	if isPut {
-		err = client.Put(ctx, cs.profile, cs.verifier, local, remote, opts)
+		if zipFolder != nil && *zipFolder {
+			err = putFolder(ctx, cs, local, remote, mode, opts, stderr)
+		} else {
+			err = client.Put(ctx, cs.profile, cs.verifier, local, remote, opts)
+		}
 	} else {
 		err = client.Get(ctx, cs.profile, cs.verifier, remote, local, opts)
 	}
@@ -467,6 +492,31 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	}
 	fmt.Fprintln(stderr, "\nsha256 ok")
 	return 0, nil
+}
+
+// putFolder uploads a folder as one archive: zip locally, send once, let the
+// server extract it (--zip). A conflicting destination is reported with the
+// --zip-mode escape hatch rather than prompting — one-shot commands stay
+// prompt-free.
+func putFolder(ctx context.Context, cs *cmdSession, local, remote string,
+	mode client.ConflictMode, opts client.TransferOptions, stderr io.Writer) error {
+	arc, err := client.ZipFolder(ctx, local, client.ZipOptions{
+		Progress: func(done, total int64) {
+			fmt.Fprintf(stderr, "\rzipping %d/%d bytes", done, total)
+		},
+		Notice: func(line string) { fmt.Fprintln(stderr, line) },
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = arc.Close() }()
+	fmt.Fprintf(stderr, "\rzipped %d files into %d bytes, uploading…\n", arc.Files, arc.ZipBytes)
+	err = client.PutArchive(ctx, cs.profile, cs.verifier, arc, remote,
+		client.ArchiveOptions{TransferOptions: opts, Mode: mode})
+	if errors.Is(err, client.ErrDestExists) {
+		return fmt.Errorf("%w — pick another name, or retry with --zip-mode merge|replace", err)
+	}
+	return err
 }
 
 // transferArgs resolves the optional second positional argument: with one

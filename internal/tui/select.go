@@ -10,14 +10,17 @@ import (
 
 // selectState is a vertical selectable list (up/down/enter) shared by the
 // dial dialog, Files direction, Vault operation, and similar prompts.
+// danger marks one option as destructive so it is rendered in the error (red)
+// style — used by the folder-upload replace prompt.
 type selectState struct {
 	title   string
 	options []string
 	cursor  int
+	danger  int
 }
 
 func newSelect(title string, options ...string) selectState {
-	return selectState{title: title, options: options}
+	return selectState{title: title, options: options, danger: -1}
 }
 
 // inner renders the box content (title, options, hints); the caller wraps
@@ -27,9 +30,14 @@ func (s selectState) inner() string {
 	b.WriteString(titleStyle.Render(s.title) + "\n\n")
 	for i, opt := range s.options {
 		opt = display.Text(opt)
-		if i == s.cursor {
+		switch {
+		case i == s.danger && i == s.cursor:
+			b.WriteString(quitSelStyle.Render("> "+opt) + "\n")
+		case i == s.danger:
+			b.WriteString("  " + quitStyle.Render(opt) + "\n")
+		case i == s.cursor:
 			b.WriteString(selStyle.Render("> "+opt) + "\n")
-		} else {
+		default:
 			b.WriteString("  " + opt + "\n")
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"vpscontroller/internal/client"
 	"vpscontroller/internal/vault"
 )
 
@@ -102,6 +103,205 @@ func TestFilesLocalPathStatAndExpand(t *testing.T) {
 	m.updateFiles(tea.KeyMsg{Type: tea.KeyEnter})
 	if m.files.step != filesRemoteDest || m.files.localPath != good {
 		t.Fatalf("existing file: step=%d localPath=%q, want filesRemoteDest with %q", m.files.step, m.files.localPath, good)
+	}
+}
+
+// A folder stops the wizard at the folder prompt: Cancel goes back to the
+// path prompt (path preserved), Zip and upload continues to the destination
+// as an archive upload, and Esc also steps back.
+func TestFilesFolderPrompt(t *testing.T) {
+	dir := t.TempDir()
+	m := newModel("unused.vps")
+	m.files = filesState{step: filesLocal, input: newInput("local path", false)}
+
+	m.files.input.SetValue(dir)
+	m.updateFiles(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.files.step != filesFolderAsk || !m.files.folder || m.files.localPath != dir {
+		t.Fatalf("folder path: step=%d folder=%v localPath=%q, want filesFolderAsk",
+			m.files.step, m.files.folder, m.files.localPath)
+	}
+	view := m.files.view(m)
+	for _, want := range []string{"is a folder", "Zip and upload", "Cancel"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("folder prompt missing %q:\n%s", want, view)
+		}
+	}
+
+	// Cancel returns to the path prompt with the folder typed again.
+	m.files.folderSel.cursor = 1
+	m.updateFiles(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.files.step != filesLocal || m.files.folder || m.files.input.Value() != dir {
+		t.Fatalf("cancel: step=%d folder=%v value=%q, want filesLocal with the path restored",
+			m.files.step, m.files.folder, m.files.input.Value())
+	}
+
+	// Reaching the prompt and pressing Esc must also back out, not exit.
+	m.files.input.SetValue(dir)
+	m.updateFiles(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.filesBack() || m.files.step != filesLocal {
+		t.Fatalf("esc on the folder prompt: step=%d, want filesLocal", m.files.step)
+	}
+
+	// Zip and upload: destination prompt, folder flag kept.
+	m.files.input.SetValue(dir)
+	m.updateFiles(tea.KeyMsg{Type: tea.KeyEnter})
+	m.files.folderSel.cursor = 0
+	m.updateFiles(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.files.step != filesRemoteDest || !m.files.folder {
+		t.Fatalf("zip: step=%d folder=%v, want filesRemoteDest with folder=true",
+			m.files.step, m.files.folder)
+	}
+}
+
+// The finished zip is carried into the upload half, a stale one is cleaned up
+// instead of leaking, and a zip failure lands on the result screen.
+func TestFilesTransferZipped(t *testing.T) {
+	m := newModel("unused.vps")
+	writeArchive := func(name string) *client.FolderArchive {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(p, []byte("zip"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return &client.FolderArchive{Path: p, Name: "proj", Files: 3, Bytes: 10, ZipBytes: 4}
+	}
+
+	arc := writeArchive("arc.zip")
+	m.files = filesState{step: filesBusy, epoch: 5, folder: true,
+		phase: "zipping", progDone: 10, progTotal: 10}
+	if _, cmd := m.updateFiles(transferZippedMsg{epoch: 5, arc: arc}); cmd == nil {
+		t.Fatal("no upload command scheduled after zipping")
+	}
+	if m.files.archive != arc || m.files.archFiles != 3 {
+		t.Fatalf("archive = %+v files=%d, want it stored for the upload",
+			m.files.archive, m.files.archFiles)
+	}
+	if m.files.phase != "" || m.files.progDone != 0 || m.files.progTotal != 0 {
+		t.Fatalf("phase=%q progress=%d/%d, want the bar reset for the upload",
+			m.files.phase, m.files.progDone, m.files.progTotal)
+	}
+
+	// A late archive from an abandoned attempt must be deleted, not kept.
+	stale := writeArchive("stale.zip")
+	m.updateFiles(transferZippedMsg{epoch: 4, arc: stale})
+	if _, err := os.Stat(stale.Path); !os.IsNotExist(err) {
+		t.Errorf("stale archive %s was not removed", stale.Path)
+	}
+
+	// Zipping failure: result screen with the reason.
+	m.files.epoch = 6
+	m.updateFiles(transferZippedMsg{epoch: 6, err: errors.New("permission denied")})
+	if m.files.step != filesDone || m.files.err != "permission denied" {
+		t.Fatalf("zip failure: step=%d err=%q, want filesDone", m.files.step, m.files.err)
+	}
+}
+
+// An existing destination folder becomes the discard/merge/replace prompt:
+// the archive is still there for a retry, replace is styled red, and discard
+// aborts the upload and drops the zip.
+func TestFilesConflictDialog(t *testing.T) {
+	m := newModel("unused.vps")
+	m.width, m.height = 100, 30
+	path := filepath.Join(t.TempDir(), "arc.zip")
+	if err := os.WriteFile(path, []byte("zip"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	arc := &client.FolderArchive{Path: path, Name: "proj", Files: 2}
+	m.files = filesState{step: filesBusy, epoch: 7, folder: true, upload: true,
+		archive: arc, local: "/home/ben/proj", remoteDst: "/srv/proj", remote: "/srv/proj"}
+
+	m.updateFiles(transferDoneMsg{epoch: 7, err: client.ErrDestExists})
+	if m.files.step != filesConflict || m.files.conflict.danger != 2 {
+		t.Fatalf("step=%d danger=%d, want filesConflict with replace marked dangerous",
+			m.files.step, m.files.conflict.danger)
+	}
+	view := m.files.view(m)
+	for _, want := range []string{"already exists", "Discard", "Merge", "Replace"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("conflict dialog missing %q:\n%s", want, view)
+		}
+	}
+	if !strings.Contains(view, quitStyle.Render("Replace the existing folder")) {
+		t.Errorf("replace is not rendered in the danger color:\n%q", view)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("archive removed before the user chose: %v", err)
+	}
+
+	// Discard: no server change, back to the destination prompt, zip gone.
+	m.updateFiles(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.files.step != filesRemoteDest || m.files.archive != nil {
+		t.Fatalf("discard: step=%d archive=%v, want filesRemoteDest without an archive",
+			m.files.step, m.files.archive)
+	}
+	if m.files.input.Value() != "/srv/proj" {
+		t.Errorf("typed destination = %q, want it restored", m.files.input.Value())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("discard left %s behind", path)
+	}
+}
+
+// Merge and replace retry the upload from the cached archive under the chosen
+// mode — the folder is not zipped a second time.
+func TestFilesConflictRetry(t *testing.T) {
+	cases := []struct {
+		cursor int
+		mode   string
+	}{{1, "merge"}, {2, "replace"}}
+	for _, tc := range cases {
+		m := newModel("unused.vps")
+		arc := &client.FolderArchive{Path: filepath.Join(t.TempDir(), "arc.zip"), Name: "proj"}
+		m.files = filesState{step: filesConflict, epoch: 9, folder: true, archive: arc,
+			conflict: newSelect("exists", "Discard", "Merge", "Replace")}
+		m.files.conflict.cursor = tc.cursor
+		if _, cmd := m.resolveConflict(); cmd == nil {
+			t.Fatalf("%s: no retry command", tc.mode)
+		}
+		if m.files.step != filesBusy {
+			t.Fatalf("%s: step=%d, want filesBusy", tc.mode, m.files.step)
+		}
+		if !strings.Contains(strings.Join(m.files.logs, "\n"), tc.mode) {
+			t.Errorf("%s: logs %q do not mention the mode", tc.mode, m.files.logs)
+		}
+		if m.files.archive != arc {
+			t.Errorf("%s: archive dropped before the retry", tc.mode)
+		}
+	}
+}
+
+// A cancelled upload leaves no zipped folder behind: leaving the page and
+// restarting the wizard both delete it.
+func TestFilesArchiveCleanup(t *testing.T) {
+	m := newModel("unused.vps")
+	m.page = pageFiles
+	writeArchive := func() *client.FolderArchive {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "arc.zip")
+		if err := os.WriteFile(p, []byte("zip"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return &client.FolderArchive{Path: p, Name: "proj"}
+	}
+
+	arc := writeArchive()
+	m.files = filesState{step: filesBusy, archive: arc}
+	m.leavePage()
+	if m.files.archive != nil {
+		t.Error("leavePage kept the archive")
+	}
+	if _, err := os.Stat(arc.Path); !os.IsNotExist(err) {
+		t.Errorf("leavePage left %s behind", arc.Path)
+	}
+
+	arc = writeArchive()
+	m.files = filesState{step: filesDone, archive: arc}
+	m.beginFiles()
+	if m.files.archive != nil || m.files.step != filesDir {
+		t.Fatalf("beginFiles: step=%d archive=%v, want a fresh wizard", m.files.step, m.files.archive)
+	}
+	if _, err := os.Stat(arc.Path); !os.IsNotExist(err) {
+		t.Errorf("beginFiles left %s behind", arc.Path)
 	}
 }
 

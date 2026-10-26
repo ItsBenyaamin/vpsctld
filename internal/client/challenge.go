@@ -72,6 +72,8 @@ func mapWireError(payload []byte) error {
 		return ErrShellHTTP
 	case "file too large":
 		return ErrFileTooLarge
+	case "destination already exists":
+		return ErrDestExists
 	default:
 		return errors.New(e.Msg)
 	}

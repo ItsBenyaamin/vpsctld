@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,17 +55,31 @@ func putTarget(name, offered string) (string, error) {
 	if err != nil || !fi.IsDir() {
 		return p, nil
 	}
-	base := filepath.Base(filepath.FromSlash(offered))
-	if base == "." || base == ".." || base == string(filepath.Separator) {
+	base := safeBase(offered)
+	if base == "" {
 		return "", errors.New("destination is a directory — add a filename")
 	}
 	return filepath.Join(p, base), nil
+}
+
+// safeBase is the offered name reduced to a single path component, or "" when
+// nothing safe is left.
+func safeBase(offered string) string {
+	base := filepath.Base(filepath.FromSlash(offered))
+	if base == "." || base == ".." || base == string(filepath.Separator) {
+		return ""
+	}
+	return base
 }
 
 // handlePut receives the local file onto h.Name with stateless resume
 // (spec §5.7, H6/M7): size cap + regular-file target guards, staging at
 // `<target>.part` (O_EXCL fresh / verified resume, 0600, never through a
 // symlink), whole-file SHA-256 checked against FileDone, atomic rename.
+// With Hello.Unzip the payload is a folder archive: the destination resolves
+// cp-style, the conflict policy is applied before the offer is acked, the
+// archive stages at `<folder>.zip`, and it is extracted (then deleted) after
+// the SHA check.
 func (c *Core) handlePut(cc connCtx) error {
 	s := newSession(cc)
 	h := s.h
@@ -82,18 +97,43 @@ func (c *Core) handlePut(cc connCtx) error {
 	if h.Name == "" || offer.Size < 0 || offer.Offset < 0 || offer.Offset > offer.Size {
 		return s.transferFail("invalid transfer request")
 	}
-	target, err := putTarget(h.Name, offer.Name)
+	var target string
+	if h.Unzip {
+		target, err = zipTarget(h.Name, offer.Name)
+		if err == nil {
+			err = zipDestination(target, h.ZipMode)
+		}
+		if err == nil {
+			// Report a missing parent here, before the ack, rather than as a
+			// staging failure once the client has started uploading.
+			if fi, serr := os.Stat(filepath.Dir(target)); serr != nil || !fi.IsDir() {
+				err = errors.New("destination folder does not exist")
+			}
+		}
+	} else {
+		target, err = putTarget(h.Name, offer.Name)
+	}
 	if err != nil {
 		return s.transferFail(err.Error())
 	}
-	// Target guard: an existing target must be a regular file — never a
-	// symlink, device, or FIFO; a missing target is a new path (spec §5.7).
-	if fi, err := os.Lstat(target); err == nil {
-		if !fi.Mode().IsRegular() {
+	// A folder archive is staged next to its destination under a reserved
+	// name (never `<dest>.zip`, which could be a real file of the user's that
+	// the resume/rename dance would overwrite and delete): the resume
+	// machinery is unchanged, and the archive disappears after extraction.
+	// Plain puts stage at the target itself.
+	staging := target
+	if h.Unzip {
+		staging = target + ".vpsctl-archive"
+	} else {
+		// Target guard: an existing target must be a regular file — never a
+		// symlink, device, or FIFO; a missing target is a new path (spec §5.7).
+		if fi, err := os.Lstat(target); err == nil {
+			if !fi.Mode().IsRegular() {
+				return s.transferFail("not a regular file — refused")
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return s.transferFail("not a regular file — refused")
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return s.transferFail("not a regular file — refused")
 	}
 
 	// Staging: open FIRST, then fstat the resulting fd (M-8: the previous
@@ -102,7 +142,7 @@ func (c *Core) handlePut(cc connCtx) error {
 	// resume base; anything else (symlink — O_NOFOLLOW makes the open fail
 	// with ELOOP, foreign owner, missing) wipes clean through O_EXCL or is
 	// refused outright — never followed.
-	part := target + ".part"
+	part := staging + ".part"
 	f, feff, err := openStagingFile(part)
 	if err != nil {
 		return s.transferFail(err.Error())
@@ -152,44 +192,57 @@ func (c *Core) handlePut(cc connCtx) error {
 			if dec.Decode(&done) != nil {
 				return s.transferFail("invalid transfer request")
 			}
-			return c.finishPut(s, f, target, done.SHA256)
+			if err := commitStaged(f, staging, done.SHA256); err != nil {
+				return s.transferFail(err.Error())
+			}
+			if !h.Unzip {
+				return writeExit(s.fw, s.entry, 0)
+			}
+			n, xerr := extractZip(s.ctx, staging, target, h.ZipMode, live.MaxTransferBytes)
+			_ = os.Remove(staging)
+			if xerr != nil {
+				return s.transferFail(xerr.Error())
+			}
+			log.Printf("unzip ok: %s (%d entries)", target, n)
+			return writeExit(s.fw, s.entry, 0)
 		default:
 			return s.transferFail("invalid transfer request")
 		}
 	}
 }
 
-// finishPut fsyncs, re-reads the staged file for its whole-file SHA-256,
-// and either renames over the target or discards the .part (spec §5.7:
-// a corrupt prefix never poisons retries).
-func (c *Core) finishPut(s session, f *os.File, target, claimed string) error {
+// commitStaged fsyncs, re-reads the staged file for its whole-file SHA-256,
+// and either renames over the target or discards the .part (spec §5.7: a
+// corrupt prefix never poisons retries). The returned error text is already
+// user-facing.
+func commitStaged(f *os.File, target, claimed string) error {
 	part := target + ".part"
 	if err := f.Sync(); err != nil {
-		return s.transferFail("cannot write staging file")
+		return errors.New("cannot write staging file")
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return s.transferFail("cannot write staging file")
+		return errors.New("cannot write staging file")
 	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, f); err != nil {
-		return s.transferFail("cannot write staging file")
+		return errors.New("cannot write staging file")
 	}
 	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), claimed) {
 		_ = os.Remove(part)
-		return s.transferFail("sha256 mismatch")
+		return errors.New("sha256 mismatch")
 	}
 	if err := f.Close(); err != nil {
-		return s.transferFail("cannot write staging file")
+		return errors.New("cannot write staging file")
 	}
 	if err := os.Rename(part, target); err != nil {
-		return s.transferFail("cannot write file")
+		return errors.New("cannot write file")
 	}
 	// Dir fsync (M-8): make the rename durable — this is the emergency path
 	// used during disasters; "put ok" must survive a crash seconds later.
 	if err := atomicfile.SyncDir(filepath.Dir(target)); err != nil {
-		return s.transferFail("cannot write file")
+		return errors.New("cannot write file")
 	}
-	return writeExit(s.fw, s.entry, 0)
+	return nil
 }
 
 // handleGet streams the source at h.Name (~ expanded): regular-file +

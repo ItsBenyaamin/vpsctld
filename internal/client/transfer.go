@@ -56,7 +56,7 @@ func connCloser(ctx context.Context, rw io.Closer) (stop func()) {
 
 // fileSHA256 seeks r to the start and returns the lowercase hex SHA-256 of
 // its whole content.
-func fileSHA256(f *os.File) (string, error) {
+func fileSHA256(f io.ReadSeeker) (string, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
@@ -152,7 +152,17 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 	if !fi.Mode().IsRegular() {
 		return errors.New("not a regular file — refused")
 	}
-	size := fi.Size()
+	return putStream(ctx, p, verifier, src, fi.Size(), filepath.Base(localPath), remotePath,
+		false, "", opts)
+}
+
+// putStream is the shared upload path: hash the source, dial (with
+// failover), offer it, honor the server's resume offset, stream the missing
+// bytes, then wait for the server's verdict. unzip/zipMode make the server
+// treat the payload as a folder archive instead of a plain file.
+func putStream(ctx context.Context, p vault.Profile, verifier []byte, src io.ReadSeeker,
+	size int64, name, remotePath string, unzip bool, zipMode string,
+	opts TransferOptions) error {
 	wantSHA, err := fileSHA256(src)
 	if err != nil {
 		return err
@@ -160,6 +170,7 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 
 	rw, s, stop, err := openTransferSession(ctx, p, verifier, protocol.Hello{
 		Session: "put", Name: remotePath, Size: size, SHA256: wantSHA,
+		Unzip: unzip, ZipMode: zipMode,
 	}, opts)
 	if err != nil {
 		return err
@@ -168,9 +179,10 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 	defer stop()
 	// Offer.Name carries the file name the upload should take, not the
 	// destination path (Hello.Name already has that): the server appends it
-	// when the destination names an existing directory, cp-style.
+	// when the destination names an existing directory, cp-style. For a
+	// folder archive it is the folder's own name.
 	if err := s.WriteJSON(protocol.TypeFileOffer, protocol.Offer{
-		Name: filepath.Base(localPath), Size: size, SHA256: wantSHA, Offset: size,
+		Name: name, Size: size, SHA256: wantSHA, Offset: size,
 	}); err != nil {
 		return err
 	}

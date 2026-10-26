@@ -77,6 +77,8 @@ type Hello struct {
 	Proof      []byte `json:"proof,omitempty"`       // enroll: HMAC bound to nonce + CSR + NoisePub
 	Term       string `json:"term,omitempty"`        // shell/run: client TERM (clear, colors)
 	OfferID    string `json:"offer_id,omitempty"`    // http multi-batch put binding (M9)
+	Unzip      bool   `json:"unzip,omitempty"`       // put: the upload is a folder archive
+	ZipMode    string `json:"zip_mode,omitempty"`    // put+unzip: "" refuse|merge|replace on an existing folder
 }
 
 // Resize requests a PTY window size change.

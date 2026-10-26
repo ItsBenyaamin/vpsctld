@@ -42,6 +42,9 @@ COMMANDS
               Everything after -- is the remote command line.
 
   put         Upload a file. sha256 is verified on both ends.
+              With --zip a folder is packed into one archive, sent once,
+              and extracted into a folder on the server — same name as
+              the local one when the destination is a directory.
 
   get         Download a file. sha256 is verified on both ends.
 
@@ -92,6 +95,14 @@ EXAMPLES
   vpsctl put --profile laptop ./backup.tar.gz /root/backups/
       Upload into a directory — the local file name is kept. Name the
       target explicitly (…/backups/x.tar.gz) to rename it on the way.
+
+  vpsctl put --profile laptop --zip ./myproj /root/apps/
+      Zip a folder locally, upload one archive, and extract it on the
+      server as /root/apps/myproj. A path naming a new folder
+      (/root/apps/myproj2) is used as-is. If the target folder already
+      exists the upload is refused before any bytes are sent; add
+      --zip-mode merge (keep extras) or --zip-mode replace (swap the
+      whole folder) to overwrite.
 
   vpsctl get --profile laptop /var/log/syslog ./syslog
       Download a remote file to a local path.

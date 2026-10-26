@@ -33,6 +33,10 @@ var (
 	// ErrFileTooLarge is the stable transfer-size refusal (spec §7) — CLI
 	// exit 4.
 	ErrFileTooLarge = errors.New("file too large")
+	// ErrDestExists: a folder upload's destination already exists and the
+	// caller did not ask to merge or replace — the TUI turns this into the
+	// merge/replace/discard prompt.
+	ErrDestExists = errors.New("destination already exists")
 )
 
 // canonicalProtos is the failover ladder (spec §6.3): tcp → ws → grpc →
@@ -63,6 +67,7 @@ func isDefinitive(err error) bool {
 		errors.Is(err, ErrShellHTTP),
 		errors.Is(err, ErrUnsupportedProtocol),
 		errors.Is(err, ErrFileTooLarge),
+		errors.Is(err, ErrDestExists),
 		errors.Is(err, context.Canceled):
 		return true
 	}

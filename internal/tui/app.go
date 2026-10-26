@@ -189,6 +189,7 @@ func (m *model) openQuitConfirm() {
 
 func (m *model) closeStore() {
 	if m.store != nil {
+		m.files.discardArchive() // don't leave a zipped folder in /tmp
 		m.sync.stopServe()
 		m.store.Close()
 		// Keep the pointer so a final View/FinalModel can still read the
@@ -446,6 +447,9 @@ func (m *model) goHome() {
 // leavePage is the "exit this page" path. A page opened from Settings
 // (Vault) returns to Settings instead of jumping all the way home.
 func (m *model) leavePage() {
+	if m.page == pageFiles {
+		m.files.discardArchive()
+	}
 	if m.page == pageVault && m.settingsReturn {
 		m.settingsReturn = false
 		m.beginSettings()

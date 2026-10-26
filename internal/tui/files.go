@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -17,32 +18,44 @@ import (
 )
 
 // Files wizard steps: direction select, then linear path prompts, then the
-// transfer itself and its result screen.
+// transfer itself, its destination-conflict prompt and the result screen.
 const (
 	filesDir        = iota // Upload / Download select
 	filesLocal             // upload: local source path
+	filesFolderAsk         // upload: the source is a folder — zip or cancel
 	filesRemoteDest        // upload: remote destination
 	filesRemoteSrc         // download: remote source path
-	filesBusy              // connecting / transfer in progress
+	filesBusy              // connecting / zipping / transfer in progress
+	filesConflict          // the destination folder exists: discard/merge/replace
 	filesDone              // result: success bar or failure reason
 )
 
 // filesState: linear Upload/Download flow — direction select, then path
 // prompts stacked under each other. The transfer screen shows the dial /
-// failover log and a progress bar; the result screen keeps the outcome.
+// failover log, the current phase and a progress bar; the result screen
+// keeps the outcome.
 type filesState struct {
 	step      int
 	dirSel    selectState
+	folderSel selectState // folder prompt: Zip and upload / Cancel
+	conflict  selectState // existing destination: discard / merge / replace
 	input     textinput.Model
 	localPath string // upload source
 	remoteSrc string // download source (remote path)
 	remoteDst string // upload destination (remote path)
+	folder    bool   // upload source is a folder → zip-and-extract flow
+
+	// Folder upload state. archive is kept between a conflict and the merge/
+	// replace retry so the folder is only zipped once.
+	archive   *client.FolderArchive
+	archFiles int
 
 	// Transfer screen state.
 	epoch     int      // stale-message guard (a new transfer/re-entry bumps it)
 	upload    bool     // direction of the running/last transfer
 	local     string   // resolved local side (download path computed at start)
 	remote    string   // resolved remote side
+	phase     string   // "zipping" / "uploading" — shown above the bar
 	logs      []string // dialing… + failover notices, oldest first
 	progDone  int64
 	progTotal int64
@@ -64,11 +77,30 @@ func (s *filesState) view(m *model) string {
 		}
 		out += "\n" + hintJoin(hint("Enter", "next"), hint("Esc", "back"), hint("Tab", "complete"))
 		return out
+	case filesFolderAsk:
+		out := titleStyle.Render("files — upload") + "\n\n"
+		out += "  " + valueStyle.Render(s.localPath) + "\n"
+		out += "  " + dimStyle.Render("is a folder — it cannot be sent as a plain file.") + "\n\n"
+		out += "  " + dimStyle.Render("Zip it here, send one archive, and extract it on the") + "\n"
+		out += "  " + dimStyle.Render("server into a folder with the same name?") + "\n\n"
+		for i, opt := range s.folderSel.options {
+			if i == s.folderSel.cursor {
+				out += "  " + selStyle.Render("> "+opt) + "\n"
+			} else {
+				out += "  " + opt + "\n"
+			}
+		}
+		out += "\n" + hintJoin(hint("↑/↓", "move"), hint("Enter", "select"), hint("Esc", "back"))
+		return out
 	case filesRemoteDest:
+		what := "file name"
+		if s.folder {
+			what = "folder name"
+		}
 		out := titleStyle.Render("files — upload") + "\n\n"
 		out += "  " + dimStyle.Render("direction: Upload") + "\n"
 		out += "  " + dimStyle.Render("local: "+s.localPath) + "\n\n"
-		out += "Enter the destination on remote (a folder keeps the file name):\n"
+		out += "Enter the destination on remote (a folder keeps the " + what + "):\n"
 		out += "  " + s.input.View() + "\n"
 		out += "\n" + hintJoin(hint("Enter", "transfer"), hint("Esc", "back"))
 		return out
@@ -86,9 +118,14 @@ func (s *filesState) view(m *model) string {
 		for _, l := range s.visibleLogs() {
 			out += "  " + dimStyle.Render(l) + "\n"
 		}
+		if s.phase != "" {
+			out += "\n  " + valueStyle.Render(s.phase+"…") + "\n"
+		}
 		out += "\n" + progressLine(s.progDone, s.progTotal, s.started, m.progressWidth()) + "\n"
 		out += "\n" + hintJoin(hint("…", "transferring — please wait"))
 		return out
+	case filesConflict:
+		return m.dialog(s.conflict.inner())
 	default: // filesDone
 		out := titleStyle.Render("files — "+s.dirLabel()) + "\n\n"
 		out += "  " + dimStyle.Render("local: "+s.local) + "\n"
@@ -98,7 +135,11 @@ func (s *filesState) view(m *model) string {
 			out += errStyle.Render(s.err) + "\n"
 		} else {
 			out += progressLine(s.progTotal, s.progTotal, s.started, m.progressWidth()) + "\n"
-			out += valueStyle.Render("sha256 verified") + "  " +
+			what := "sha256 verified"
+			if s.folder {
+				what = fmt.Sprintf("%d files extracted · sha256 verified", s.archFiles)
+			}
+			out += valueStyle.Render(what) + "  " +
 				dimStyle.Render("in "+time.Since(s.started).Round(100*time.Millisecond).String()) + "\n"
 		}
 		out += "\n" + hintJoin(hint("Enter", "done"), hint("Esc", "done"))
@@ -123,8 +164,17 @@ func (s *filesState) visibleLogs() []string {
 	return s.logs[len(s.logs)-maxLines:]
 }
 
+// discardArchive removes the cached folder zip (a no-op without one).
+func (s *filesState) discardArchive() {
+	if s.archive != nil {
+		_ = s.archive.Close()
+		s.archive = nil
+	}
+}
+
 // beginFiles resets the wizard to the direction select.
 func (m *model) beginFiles() {
+	m.files.discardArchive()
 	m.files = filesState{
 		step:   filesDir,
 		dirSel: newSelect("direction", "Upload", "Download"),
@@ -134,11 +184,17 @@ func (m *model) beginFiles() {
 
 type transferProgressMsg struct {
 	epoch       int
+	phase       string // "zipping" or "uploading"
 	done, total int64
 }
 type transferLogMsg struct {
 	epoch int
 	text  string
+}
+type transferZippedMsg struct {
+	epoch int
+	arc   *client.FolderArchive
+	err   error
 }
 type transferDoneMsg struct {
 	epoch int
@@ -154,13 +210,48 @@ func (m *model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.awaitMsg()
 	case transferProgressMsg:
 		if msg.epoch == m.files.epoch && m.files.step == filesBusy {
+			if m.files.phase != msg.phase {
+				m.files.phase = msg.phase
+				m.files.started = time.Now() // the rate is per phase
+			}
 			m.files.progDone, m.files.progTotal = msg.done, msg.total
 		}
 		return m, m.awaitMsg()
+	case transferZippedMsg:
+		if msg.epoch != m.files.epoch || m.files.step != filesBusy {
+			if msg.arc != nil {
+				_ = msg.arc.Close() // nobody is waiting for this archive
+			}
+			return m, m.awaitMsg()
+		}
+		if msg.err != nil {
+			if msg.arc != nil {
+				_ = msg.arc.Close() // a partial archive is never uploaded
+			}
+			m.files.step = filesDone
+			m.files.err = msg.err.Error()
+			return m, nil
+		}
+		m.files.archive = msg.arc
+		m.files.archFiles = msg.arc.Files
+		m.files.phase = ""
+		m.files.progDone, m.files.progTotal = 0, 0
+		return m, tea.Batch(m.uploadCmd(m.files.epoch, client.ConflictRefuse), m.awaitMsg())
 	case transferDoneMsg:
 		if msg.epoch != m.files.epoch || m.files.step != filesBusy {
 			return m, m.awaitMsg()
 		}
+		if errors.Is(msg.err, client.ErrDestExists) && m.files.archive != nil {
+			// The destination folder already exists: ask before touching it.
+			m.files.step = filesConflict
+			m.files.conflict = newSelect("destination folder already exists",
+				"Discard upload (keep the existing folder)",
+				"Merge into the existing folder",
+				"Replace the existing folder")
+			m.files.conflict.danger = 2 // replace is destructive — red
+			return m, nil
+		}
+		m.files.discardArchive()
 		m.files.step = filesDone
 		if msg.err != nil {
 			m.files.err = msg.err.Error()
@@ -172,9 +263,33 @@ func (m *model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch m.files.step {
 		case filesBusy:
 			return m, nil // the walk bounds itself; let it finish
+		case filesConflict:
+			if m.files.conflict.move(msg) {
+				return m, nil
+			}
+			if msg.Type == tea.KeyEnter {
+				return m.resolveConflict()
+			}
+			return m, nil
 		case filesDone:
 			if msg.Type == tea.KeyEnter || msg.Type == tea.KeyEsc {
 				m.beginFiles()
+			}
+			return m, nil
+		case filesFolderAsk:
+			if m.files.folderSel.move(msg) {
+				return m, nil
+			}
+			if msg.Type == tea.KeyEnter {
+				if m.files.folderSel.chosen() == "Zip and upload" {
+					m.files.step = filesRemoteDest
+					m.files.input = newInput("remote destination", false)
+				} else {
+					m.files.folder = false
+					m.files.step = filesLocal
+					m.files.input = newInput("local path", false)
+					m.files.input.SetValue(m.files.localPath)
+				}
 			}
 			return m, nil
 		}
@@ -204,11 +319,25 @@ func (m *model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch m.files.step {
 			case filesLocal:
 				local := expandHome(val)
-				if _, err := os.Stat(local); err != nil {
+				fi, err := os.Stat(local)
+				if err != nil {
 					m.pageErr = "local file not found: " + local
 					return m, nil
 				}
+				if fi.IsDir() {
+					m.files.localPath = local
+					m.files.folder = true
+					m.files.input.SetValue("")
+					m.files.folderSel = newSelect("upload a folder?", "Zip and upload", "Cancel")
+					m.files.step = filesFolderAsk
+					return m, nil
+				}
+				if !fi.Mode().IsRegular() {
+					m.pageErr = "not a regular file: " + local
+					return m, nil
+				}
 				m.files.localPath = local
+				m.files.folder = false
 				m.files.input.SetValue("")
 				m.files.step = filesRemoteDest
 				m.files.input = newInput("remote destination", false)
@@ -229,13 +358,58 @@ func (m *model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// resolveConflict applies the choice from the destination-exists dialog.
+func (m *model) resolveConflict() (tea.Model, tea.Cmd) {
+	switch m.files.conflict.cursor {
+	case 0: // discard: nothing on the server is touched
+		m.backToDest()
+		return m, nil
+	case 1:
+		return m, m.retryUpload(client.ConflictMerge)
+	case 2:
+		return m, m.retryUpload(client.ConflictReplace)
+	}
+	return m, nil
+}
+
+// retryUpload re-runs the upload from the cached archive under mode.
+func (m *model) retryUpload(mode client.ConflictMode) tea.Cmd {
+	m.files.step = filesBusy
+	m.files.err = ""
+	m.files.phase = ""
+	m.files.progDone, m.files.progTotal = 0, 0
+	m.files.started = time.Now()
+	m.files.logs = append(m.files.logs, "server said the folder exists — retrying with "+string(mode))
+	return m.uploadCmd(m.files.epoch, mode)
+}
+
+// backToDest returns to the destination prompt with the typed path restored.
+func (m *model) backToDest() {
+	m.files.discardArchive()
+	m.files.phase = ""
+	m.files.step = filesRemoteDest
+	m.files.input = newInput("remote destination", false)
+	m.files.input.SetValue(m.files.remoteDst)
+}
+
 // filesBack steps the wizard back one; false = at direction select (exit).
 func (m *model) filesBack() bool {
 	switch m.files.step {
 	case filesLocal:
 		m.files.step = filesDir
 		return true
+	case filesFolderAsk:
+		m.files.folder = false
+		m.files.step = filesLocal
+		m.files.input = newInput("local path", false)
+		m.files.input.SetValue(m.files.localPath)
+		return true
 	case filesRemoteDest:
+		if m.files.folder {
+			m.files.step = filesFolderAsk
+			m.files.folderSel = newSelect("upload a folder?", "Zip and upload", "Cancel")
+			return true
+		}
 		m.files.step = filesLocal
 		m.files.input = newInput("local path", false)
 		m.files.input.SetValue(m.files.localPath)
@@ -245,6 +419,9 @@ func (m *model) filesBack() bool {
 		return true
 	case filesBusy:
 		return true // don't abandon a transfer mid-flight
+	case filesConflict:
+		m.backToDest()
+		return true
 	case filesDone:
 		m.beginFiles()
 		return true
@@ -268,54 +445,6 @@ func (m *model) transferPaths(upload bool) (local, remote string) {
 	return filepath.Join(dlDir, filepath.Base(m.files.remoteSrc)), m.files.remoteSrc
 }
 
-// startTransfer launches Put (upload) or Get (download) in a goroutine,
-// streaming the connection log and byte progress into the transfer screen.
-func (m *model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
-	p, ok := m.selectedProfile()
-	if !ok {
-		m.pageErr = "no profile"
-		return m, nil
-	}
-	verifier := verifierFor(p)
-	m.files.epoch++
-	epoch := m.files.epoch
-	m.files.step = filesBusy
-	m.files.upload = upload
-	m.files.err = ""
-	m.files.progDone, m.files.progTotal = 0, 0
-	m.files.started = time.Now()
-	local, remote := m.transferPaths(upload)
-	m.files.local, m.files.remote = local, remote
-	m.files.logs = []string{"dialing " + dialTarget(p, "") + "…"}
-	ch := m.waiting
-	notice := func(proto string, cause error, next string) {
-		select {
-		case ch <- transferLogMsg{epoch: epoch, text: client.NoticeMessage(proto, cause, next)}:
-		default: // channel full — drop the notice, never block the dial
-		}
-	}
-	progress := client.Progress(func(done, total int64) {
-		select {
-		case ch <- transferProgressMsg{epoch: epoch, done: done, total: total}:
-		default:
-		}
-	})
-	opts := client.TransferOptions{Progress: progress, Notice: notice}
-	return m, tea.Batch(func() tea.Msg {
-		var err error
-		if upload {
-			err = client.Put(context.Background(), p, verifier, local, remote, opts)
-		} else {
-			err = client.Get(context.Background(), p, verifier, remote, local, opts)
-		}
-		select {
-		case ch <- transferDoneMsg{epoch: epoch, err: err}:
-		default: // nobody is watching (user left the page) — drop it
-		}
-		return nil
-	}, m.awaitMsg())
-}
-
 // resolveRemoteDest applies cp semantics to the upload destination before
 // dialing, so the transfer screen shows where the file actually lands: a
 // path ending in "/" (or a bare "~" / ".") names a directory and takes the
@@ -327,6 +456,98 @@ func resolveRemoteDest(dst, local string) string {
 		return dst
 	}
 	return path.Join(dst, path.Base(filepath.ToSlash(local)))
+}
+
+// startTransfer launches the transfer in a goroutine, streaming the
+// connection log, the current phase and byte progress into the transfer
+// screen. A folder is zipped first and uploaded as one archive.
+func (m *model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
+	p, ok := m.selectedProfile()
+	if !ok {
+		m.pageErr = "no profile"
+		return m, nil
+	}
+	m.files.epoch++
+	epoch := m.files.epoch
+	m.files.discardArchive() // a previous attempt's zip is stale
+	m.files.step = filesBusy
+	m.files.upload = upload
+	m.files.err = ""
+	m.files.phase = ""
+	m.files.archFiles = 0
+	m.files.progDone, m.files.progTotal = 0, 0
+	m.files.started = time.Now()
+	local, remote := m.transferPaths(upload)
+	m.files.local, m.files.remote = local, remote
+	if upload && m.files.folder {
+		m.files.logs = []string{"zipping " + local + "…"}
+		return m, tea.Batch(m.zipCmd(epoch), m.awaitMsg())
+	}
+	m.files.logs = []string{"dialing " + dialTarget(p, "") + "…"}
+	return m, tea.Batch(m.uploadCmd(epoch, client.ConflictRefuse), m.awaitMsg())
+}
+
+// zipCmd packs the folder off the UI goroutine and reports the archive back.
+func (m *model) zipCmd(epoch int) tea.Cmd {
+	local := m.files.local
+	ch := m.waiting
+	notice := func(line string) {
+		select {
+		case ch <- transferLogMsg{epoch: epoch, text: line}:
+		default: // channel full — drop the notice, never block the zip
+		}
+	}
+	progress := client.Progress(func(done, total int64) {
+		select {
+		case ch <- transferProgressMsg{epoch: epoch, phase: "zipping", done: done, total: total}:
+		default:
+		}
+	})
+	return func() tea.Msg {
+		arc, err := client.ZipFolder(context.Background(), local,
+			client.ZipOptions{Progress: progress, Notice: notice})
+		return transferZippedMsg{epoch: epoch, arc: arc, err: err}
+	}
+}
+
+// uploadCmd runs the upload half of the transfer (Put, or PutArchive for a
+// folder) and posts its outcome to the async funnel.
+func (m *model) uploadCmd(epoch int, mode client.ConflictMode) tea.Cmd {
+	p, ok := m.selectedProfile()
+	if !ok {
+		return func() tea.Msg { return transferDoneMsg{epoch: epoch, err: errors.New("no profile")} }
+	}
+	verifier := verifierFor(p)
+	local, remote := m.files.local, m.files.remote
+	arc := m.files.archive
+	ch := m.waiting
+	notice := func(proto string, cause error, next string) {
+		select {
+		case ch <- transferLogMsg{epoch: epoch, text: client.NoticeMessage(proto, cause, next)}:
+		default: // channel full — drop the notice, never block the dial
+		}
+	}
+	progress := client.Progress(func(done, total int64) {
+		select {
+		case ch <- transferProgressMsg{epoch: epoch, phase: "uploading", done: done, total: total}:
+		default:
+		}
+	})
+	opts := client.TransferOptions{Progress: progress, Notice: notice}
+	return func() tea.Msg {
+		var err error
+		if arc != nil {
+			err = client.PutArchive(context.Background(), p, verifier, arc, remote,
+				client.ArchiveOptions{TransferOptions: opts, Mode: mode})
+		} else {
+			err = client.Put(context.Background(), p, verifier, local, remote, opts)
+		}
+		select {
+		case ch <- transferDoneMsg{epoch: epoch, err: err}:
+		default: // nobody is watching (user left the page) — drop it
+		}
+		return nil
+	}
 }
 
 // progressWidth is the usable width of the progress line inside the page.
