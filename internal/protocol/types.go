@@ -76,6 +76,7 @@ type Hello struct {
 	DeviceName string `json:"device_name,omitempty"` // enroll: device name
 	Proof      []byte `json:"proof,omitempty"`       // enroll: HMAC bound to nonce + CSR + NoisePub
 	Term       string `json:"term,omitempty"`        // shell/run: client TERM (clear, colors)
+	ShellID    string `json:"shell_id,omitempty"`    // shell: stable across reconnects — the server resumes the old cwd
 	OfferID    string `json:"offer_id,omitempty"`    // http multi-batch put binding (M9)
 	Unzip      bool   `json:"unzip,omitempty"`       // put: the upload is a folder archive
 	ZipMode    string `json:"zip_mode,omitempty"`    // put+unzip: "" refuse|merge|replace on an existing folder

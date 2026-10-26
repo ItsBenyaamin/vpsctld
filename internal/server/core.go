@@ -100,6 +100,13 @@ type Core struct {
 	hsAct  atomic.Int64
 	hsPeak atomic.Int64
 
+	// shellCwd remembers the working directory of a dropped shell, keyed by
+	// Hello.ShellID, so its reconnect starts where the old PTY was. Bounded
+	// and in-memory by design — a daemon restart forgets it (the daemon owns
+	// the shells anyway).
+	cwdMu   sync.Mutex
+	cwdMemo map[string]shellCwdEntry
+
 	// http (Task 13): handshake seen-cache (spec §5.9) and the
 	// lazily loaded server Noise static (keys/noise.key).
 	seen      *seenCache
@@ -123,6 +130,7 @@ func NewCore(cfg *config.Server, verifier []byte, dataDir string) *Core {
 		conns:    make(map[string]int),
 		hsSem:    make(chan struct{}, cfg.MaxHandshakes),
 		seen:     newSeenCache(1024, 2*time.Minute),
+		cwdMemo:  make(map[string]shellCwdEntry, 8),
 	}
 }
 

@@ -232,8 +232,16 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 	// leftover pump would steal its keys.
 	stdinCh, stopStdin := startStdinPump(onLocal)
 	defer stopStdin()
+	// shellID is generated once for this shell and repeated on every
+	// reconnect attempt: the server remembers the old PTY's working
+	// directory under it, so a reconnected shell starts where the lost one
+	// was (a fresh shell from the sidebar gets a new id and starts normally).
+	shellID, idErr := freshOpID()
+	if idErr != nil {
+		shellID = ""
+	}
 	for attempt := 0; ; attempt++ {
-		conn, err := openShell(ctx, p, verifier, pairs, hooks.Notice)
+		conn, err := openShell(ctx, p, verifier, pairs, hooks.Notice, shellID)
 		if err == nil {
 			if attempt > 0 && hooks.OnReconnect != nil {
 				hooks.OnReconnect(attempt)
@@ -279,9 +287,11 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 }
 
 // openShell dials + authenticates one new shell session through the
-// failover walk; on success the caller owns conn.
+// failover walk; on success the caller owns conn. shellID ties every
+// reconnect of the same shell together so the server can resume the
+// previous PTY's working directory.
 func openShell(ctx context.Context, p vault.Profile, verifier []byte, pairs []dialPair,
-	onNotice func(msg string)) (io.ReadWriteCloser, error) {
+	onNotice func(msg string), shellID string) (io.ReadWriteCloser, error) {
 	notice := func(proto string, cause error, next string) {
 		if onNotice != nil {
 			onNotice(NoticeMessage(proto, cause, next))
@@ -301,7 +311,7 @@ func openShell(ctx context.Context, p vault.Profile, verifier []byte, pairs []di
 		if wdt, hgt, err := term.GetSize(int(os.Stdin.Fd())); err == nil && wdt > 0 && hgt > 0 {
 			cols, rows = wdt, hgt
 		}
-		s, err := Open(c, verifier, protocol.Hello{Session: "shell", Cols: cols, Rows: rows, Term: termEnv()})
+		s, err := Open(c, verifier, protocol.Hello{Session: "shell", Cols: cols, Rows: rows, Term: termEnv(), ShellID: shellID})
 		if err != nil {
 			_ = c.Close()
 			return err

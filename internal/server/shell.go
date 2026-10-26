@@ -17,6 +17,8 @@ import (
 // disconnect: a lost client signals the process tree down (closing the PTY
 // alone never wakes a blocking read on the non-pollable master fd — that
 // leaked the session slot). Kill-on-idle and the idle arm are unchanged.
+// Before that teardown the shell's working directory is filed under
+// Hello.ShellID, so a reconnect of the same shell starts there.
 func (c *Core) shell(cc connCtx) error {
 	s := newSession(cc)
 	rows, cols := uint16(s.h.Rows), uint16(s.h.Cols)
@@ -27,6 +29,11 @@ func (c *Core) shell(cc connCtx) error {
 		cols = 80
 	}
 	cmd := s.command(s.ctx, "/bin/bash")
+	// A reconnect carries the same ShellID: start the replacement shell where
+	// the lost PTY was, when that directory is still usable.
+	if dir := c.resumeShellCwd(s.h.ShellID); dir != "" {
+		cmd.Dir = dir
+	}
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: rows, Cols: cols})
 	if err != nil {
 		return s.fail("cannot start shell", 127)
@@ -37,10 +44,19 @@ func (c *Core) shell(cc connCtx) error {
 	clientLost := pumpClientToPTY(s, ptmx)
 
 	select {
-	case <-pumpDone: // bash exited
+	case <-pumpDone:
+		// Either bash exited on its own, or the client pump closed the PTY
+		// to unblock this read — a lost client can surface as pumpDone and
+		// win the select, so the directory must be filed here too. After a
+		// real exit the process is a zombie and the read yields nothing.
+		c.rememberShellCwd(s.h.ShellID, processCwd(cmd))
 	case <-clientLost:
+		// Read the cwd BEFORE signaling: the process (and its /proc entry)
+		// must still exist, and a reconnect may reuse it.
+		c.rememberShellCwd(s.h.ShellID, processCwd(cmd))
 		shutdownProcessGroup(cmd, pumpDone)
 	case <-s.ctx.Done(): // connection torn down
+		c.rememberShellCwd(s.h.ShellID, processCwd(cmd))
 		shutdownProcessGroup(cmd, pumpDone)
 	}
 	_ = ptmx.Close()
