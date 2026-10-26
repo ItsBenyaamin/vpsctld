@@ -33,11 +33,97 @@ type commandsState struct {
 	sel    selectState
 	err    string
 
+	// Search (/): searching owns the keys and filters live from the input;
+	// filter is the query applied with Enter and survives list navigation
+	// and editor round-trips until Esc clears it.
+	searching bool
+	filter    string
+
 	editID     string
 	name       string
 	body       string
 	profileID  string
 	profileIDs []string
+}
+
+// Command search match fields: t/<text> is title-only, c/<text> is
+// command-only, anything else searches both.
+const (
+	cmdMatchBoth = iota
+	cmdMatchTitle
+	cmdMatchCommand
+)
+
+// cmdQuery is a parsed search string.
+type cmdQuery struct {
+	text  string
+	field int
+}
+
+func parseCmdQuery(raw string) cmdQuery {
+	raw = strings.TrimSpace(raw)
+	field := cmdMatchBoth
+	switch {
+	case hasPrefixFold(raw, "t/"):
+		field, raw = cmdMatchTitle, raw[2:]
+	case hasPrefixFold(raw, "c/"):
+		field, raw = cmdMatchCommand, raw[2:]
+	}
+	return cmdQuery{text: strings.ToLower(raw), field: field}
+}
+
+// hasPrefixFold is strings.HasPrefix for ASCII case-insensitive prefixes.
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+func (q cmdQuery) label() string {
+	switch q.field {
+	case cmdMatchTitle:
+		return "title only"
+	case cmdMatchCommand:
+		return "command only"
+	}
+	return "title + command"
+}
+
+func (q cmdQuery) matches(c vault.Command) bool {
+	if q.text == "" {
+		return true
+	}
+	title, body := strings.ToLower(c.Name), strings.ToLower(c.Cmd)
+	switch q.field {
+	case cmdMatchTitle:
+		return strings.Contains(title, q.text)
+	case cmdMatchCommand:
+		return strings.Contains(body, q.text)
+	}
+	return strings.Contains(title, q.text) || strings.Contains(body, q.text)
+}
+
+// query is the active search text: the live input while the box is open,
+// otherwise the applied filter.
+func (s commandsState) query() string {
+	if s.searching {
+		return s.input.Value()
+	}
+	return s.filter
+}
+
+// visible returns the commands matching the active query, in list order.
+func (s commandsState) visible(d *vault.Data) []vault.Command {
+	all := visibleCommands(d)
+	q := parseCmdQuery(s.query())
+	if q.text == "" {
+		return all
+	}
+	out := make([]vault.Command, 0, len(all))
+	for _, c := range all {
+		if q.matches(c) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (s commandsState) view(m *model) string {
@@ -49,11 +135,27 @@ func (s commandsState) view(m *model) string {
 		return m.dialog(s.inner())
 	}
 	d := m.store.Data()
-	cmds := visibleCommands(d)
+	cmds := s.visible(d)
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("commands") + "\n\n")
+	if s.searching || s.filter != "" {
+		text, prefix := s.filter, "filter: "
+		if s.searching {
+			text, prefix = s.input.View(), "search: "
+		}
+		b.WriteString(prefix + text + "\n")
+		matches := "matches"
+		if len(cmds) == 1 {
+			matches = "match"
+		}
+		b.WriteString(dimStyle.Render(fmt.Sprintf("%s · %d %s", parseCmdQuery(s.query()).label(), len(cmds), matches)) + "\n\n")
+	}
 	if len(cmds) == 0 {
-		b.WriteString(dimStyle.Render("(no commands — press a to add one)") + "\n")
+		if s.searching || s.filter != "" {
+			b.WriteString(dimStyle.Render("(no commands match)") + "\n")
+		} else {
+			b.WriteString(dimStyle.Render("(no commands — press a to add one)") + "\n")
+		}
 	}
 	for i, c := range cmds {
 		name := display.Text(c.Name)
@@ -68,12 +170,28 @@ func (s commandsState) view(m *model) string {
 			b.WriteString("  " + dimStyle.Render("args: "+strings.Join(args, ", ")) + "\n")
 		}
 	}
-	b.WriteString("\n" + hintJoin(
+	if s.searching {
+		b.WriteString("\n" + hintJoin(
+			hint("type", "to search"),
+			hint("t/", "title only"),
+			hint("c/", "command only"),
+			hint("Enter", "apply"),
+			hint("Esc", "cancel"),
+		))
+		return b.String()
+	}
+	hints := []string{
+		hint("/", "search"),
 		hint("a", "add"),
 		hint("e", "edit"),
 		hint("d", "delete"),
-		hint("Esc", "back"),
-	))
+	}
+	if s.filter != "" {
+		hints = append(hints, hint("Esc", "clear filter"))
+	} else {
+		hints = append(hints, hint("Esc", "back"))
+	}
+	b.WriteString("\n" + hintJoin(hints...))
 	return b.String()
 }
 
@@ -108,8 +226,23 @@ func (m *model) updateCommands(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	s := &m.commands
 	d := m.store.Data()
+	if s.step == cmdList && s.searching {
+		// The search box owns the keys: every typed rune narrows the list
+		// live, so a/e/d cannot be shortcuts here. Esc is handled globally
+		// through commandsBack (cancel + clear).
+		if km.Type == tea.KeyEnter {
+			s.filter = s.input.Value()
+			s.searching = false
+			s.cursor = 0
+			return m, nil
+		}
+		var cmd tea.Cmd
+		s.input, cmd = s.input.Update(km)
+		s.cursor = 0
+		return m, cmd
+	}
 	if s.step == cmdList {
-		cmds := visibleCommands(d)
+		cmds := s.visible(d)
 		if s.cursor >= len(cmds) {
 			s.cursor = max(0, len(cmds)-1)
 		}
@@ -136,6 +269,13 @@ func (m *model) updateCommands(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, nil
 					}
 					s.beginDelete(cmds[s.cursor])
+					return m, nil
+				case '/':
+					s.searching = true
+					s.input = newInput("search", false)
+					s.input.SetValue(s.filter)
+					s.input.CursorEnd()
+					s.cursor = 0
 					return m, nil
 				}
 			}
@@ -201,9 +341,19 @@ func (m *model) updateCommands(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-// commandsBack cancels the editor or leaves the list.
+// commandsBack cancels the search, cancels the editor, or leaves the list.
+// A search (open or applied) is the first thing Esc clears — it returns to
+// the full list without leaving the page.
 func (m *model) commandsBack() bool {
-	if m.commands.step == cmdList {
+	s := &m.commands
+	if s.step == cmdList {
+		if s.searching || s.filter != "" {
+			s.searching = false
+			s.filter = ""
+			s.input = newInput("search", false)
+			s.cursor = 0
+			return true
+		}
 		return false
 	}
 	m.commands.reset()
@@ -211,7 +361,8 @@ func (m *model) commandsBack() bool {
 }
 
 func (s *commandsState) begin(id, name, body string) {
-	*s = commandsState{step: cmdName, editID: id, name: name, body: body, input: newInput("name", false)}
+	filter := s.filter
+	*s = commandsState{step: cmdName, editID: id, name: name, body: body, input: newInput("name", false), filter: filter}
 	s.input.SetValue(name)
 }
 
@@ -309,7 +460,12 @@ func (s *commandsState) confirmDelete(m *model) {
 	s.reset()
 }
 
-func (s *commandsState) reset() { *s = commandsState{} }
+// reset returns to the list and clears the editor, keeping the applied search
+// filter so a save/delete round-trip lands back on the same narrow list.
+func (s *commandsState) reset() {
+	filter := s.filter
+	*s = commandsState{filter: filter}
+}
 
 func commandScopeLabel(d *vault.Data, c vault.Command) string {
 	if c.ProfileID == "" {

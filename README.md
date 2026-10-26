@@ -170,6 +170,10 @@ client on the real terminal; it is meant for use at the shell prompt, since
 remote output is hidden while it is open. `Ctrl+P` is always captured by the
 client in a TUI shell session (the CLI `vpsctl shell` leaves it untouched).
 
+The Commands page itself has a search: `/` filters the list as you type,
+`t/<text>` matches titles only, `c/<text>` commands only, anything else both.
+Enter keeps the filter, Esc clears it and returns to the full list.
+
 Exit codes are stable: `2` unreachable or busy, `3` authentication/identity,
 `4` file too large, `5` command ran but the connection dropped.
 
