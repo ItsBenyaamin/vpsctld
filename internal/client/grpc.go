@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -68,28 +69,44 @@ func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 			return nil, dctx.Err()
 		}
 	}
-	stream, err := tunnel.NewTunnelClient(cc).Session(ctx)
+	// The stream outlives this call, so it gets its own cancelable context:
+	// deadlines and Close must be able to interrupt a blocked RecvMsg.
+	sctx, scancel := context.WithCancel(ctx)
+	stream, err := tunnel.NewTunnelClient(cc).Session(sctx)
 	if err != nil {
+		scancel()
 		_ = cc.Close()
 		return nil, err
 	}
-	return &grpcClientConn{stream: stream, cc: cc}, nil
+	return &grpcClientConn{stream: stream, cc: cc, cancel: scancel}, nil
 }
 
 // grpcClientConn adapts the client side of the Tunnel.Session stream to
 // net.Conn: Read reassembles across Chunk messages, Write chunks into ≤16 KiB
 // Sends.
+//
+// Deadlines are real. A blocked RecvMsg cannot be interrupted except by
+// cancelling the stream, and a cancelled gRPC stream cannot be revived, so an
+// expired deadline kills the stream and marks it expired; subsequent I/O
+// reports os.ErrDeadlineExceeded. That matches how the client uses deadlines:
+// they guard the opening exchange, and a timeout there always abandons the
+// connection.
 type grpcClientConn struct {
 	stream tunnel.Tunnel_SessionClient
 	cc     *grpc.ClientConn
-	buf    []byte
+	cancel context.CancelFunc
+
+	mu      sync.Mutex
+	timer   *time.Timer
+	expired bool
+	buf     []byte
 }
 
 func (g *grpcClientConn) Read(p []byte) (int, error) {
 	for len(g.buf) == 0 {
 		var ch tunnel.Chunk
 		if err := g.stream.RecvMsg(&ch); err != nil {
-			return 0, err
+			return 0, g.ioErr(err)
 		}
 		g.buf = ch.Data
 	}
@@ -106,7 +123,7 @@ func (g *grpcClientConn) Write(p []byte) (int, error) {
 			n = protocol.GRPCChunkSize
 		}
 		if err := g.stream.SendMsg(&tunnel.Chunk{Data: p[:n]}); err != nil {
-			return written - len(p), err
+			return written - len(p), g.ioErr(err)
 		}
 		p = p[n:]
 	}
@@ -114,15 +131,69 @@ func (g *grpcClientConn) Write(p []byte) (int, error) {
 }
 
 func (g *grpcClientConn) Close() error {
+	g.mu.Lock()
+	if g.timer != nil {
+		g.timer.Stop()
+		g.timer = nil
+	}
+	g.mu.Unlock()
+	g.cancel() // unblock a RecvMsg waiting on another goroutine
 	_ = g.stream.CloseSend()
+	if g.cc == nil {
+		return nil
+	}
 	return g.cc.Close()
 }
 
-// ponytail: no-op deadlines — the session context (DialGRPC caller's ctx)
-// bounds every read; grpc owns its transport connection.
-func (g *grpcClientConn) SetDeadline(time.Time) error      { return nil }
-func (g *grpcClientConn) SetReadDeadline(time.Time) error  { return nil }
-func (g *grpcClientConn) SetWriteDeadline(time.Time) error { return nil }
+func (g *grpcClientConn) SetDeadline(t time.Time) error      { return g.arm(t) }
+func (g *grpcClientConn) SetReadDeadline(t time.Time) error  { return g.arm(t) }
+func (g *grpcClientConn) SetWriteDeadline(t time.Time) error { return g.arm(t) }
+
+// arm (re)sets the single deadline timer. Zero clears it, as net.Conn
+// specifies. An already-expired stream stays expired: the cancel that made
+// the blocked call return is irreversible.
+func (g *grpcClientConn) arm(t time.Time) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.timer != nil {
+		g.timer.Stop()
+		g.timer = nil
+	}
+	if t.IsZero() || g.expired {
+		return nil
+	}
+	if d := time.Until(t); d > 0 {
+		g.timer = time.AfterFunc(d, func() {
+			g.mu.Lock()
+			g.timer = nil
+			g.expireLocked()
+			g.mu.Unlock()
+		})
+		return nil
+	}
+	g.expireLocked()
+	return nil
+}
+
+func (g *grpcClientConn) expireLocked() {
+	if g.expired {
+		return
+	}
+	g.expired = true
+	g.cancel()
+}
+
+// ioErr maps a stream failure after a deadline fired onto net.Conn's timeout
+// shape, keeping the gRPC cause visible.
+func (g *grpcClientConn) ioErr(err error) error {
+	g.mu.Lock()
+	expired := g.expired
+	g.mu.Unlock()
+	if !expired {
+		return err
+	}
+	return &errOpenTimeout{cause: err}
+}
 
 func (g *grpcClientConn) LocalAddr() net.Addr  { return grpcAddr("local") }
 func (g *grpcClientConn) RemoteAddr() net.Addr { return grpcAddr("mux") }

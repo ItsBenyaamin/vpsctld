@@ -99,13 +99,10 @@ func streamRunner(dial dialFn) runFn {
 		defer func() { _ = conn.Close() }()
 		// opID is pinned by the caller: one op_id spans every attempt and
 		// protocol so the server dedups re-execution (spec §5.9).
-		s, err := Open(conn, verifier, protocol.Hello{
+		s, err := openSession(conn, verifier, protocol.Hello{
 			Session: "run", OpID: opID, Cmd: cmd, Term: termEnv(),
 		})
 		if err != nil {
-			return 0, false, err
-		}
-		if err := awaitAck(conn); err != nil {
 			return 0, false, err
 		}
 		s.Clear()
@@ -311,12 +308,8 @@ func openShell(ctx context.Context, p vault.Profile, verifier []byte, pairs []di
 		if wdt, hgt, err := term.GetSize(int(os.Stdin.Fd())); err == nil && wdt > 0 && hgt > 0 {
 			cols, rows = wdt, hgt
 		}
-		s, err := Open(c, verifier, protocol.Hello{Session: "shell", Cols: cols, Rows: rows, Term: termEnv(), ShellID: shellID})
+		s, err := openSession(c, verifier, protocol.Hello{Session: "shell", Cols: cols, Rows: rows, Term: termEnv(), ShellID: shellID})
 		if err != nil {
-			_ = c.Close()
-			return err
-		}
-		if err := awaitAck(c); err != nil {
 			_ = c.Close()
 			return err
 		}

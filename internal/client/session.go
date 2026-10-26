@@ -1,8 +1,10 @@
 package client
 
 import (
+	"fmt"
 	"io"
 	"net"
+	"os"
 	"time"
 
 	"vpscontroller/internal/protocol"
@@ -12,6 +14,58 @@ import (
 // and ack — on every session (spec §6.3). A silent server on an
 // established connection must fail the attempt, never hang the command.
 const handshakeTimeout = 10 * time.Second
+
+// openWindow is the caller-level backstop for the same exchange. SetDeadline
+// covers transports that implement it, but a stream that ignores deadlines
+// (or stalls before it can honor one) would otherwise block the failover walk
+// forever — and, in the TUI, hold the terminal with no way out. Test-overridable.
+var openWindow = handshakeTimeout
+
+// errOpenTimeout reports a leg that accepted a connection but never finished
+// the opening exchange. It unwraps to os.ErrDeadlineExceeded, so it reads as
+// an ordinary timeout and stays transport-class: the walk moves on.
+type errOpenTimeout struct{ cause error }
+
+func (e *errOpenTimeout) Error() string {
+	if e.cause != nil {
+		return fmt.Sprintf("opening session: %v (%v)", os.ErrDeadlineExceeded, e.cause)
+	}
+	return fmt.Sprintf("opening session: %v", os.ErrDeadlineExceeded)
+}
+
+func (e *errOpenTimeout) Unwrap() error   { return os.ErrDeadlineExceeded }
+func (e *errOpenTimeout) Timeout() bool   { return true }
+func (e *errOpenTimeout) Temporary() bool { return true }
+
+// openSession runs the challenge, Hello and Ack under openWindow and returns
+// the authenticated session. Without the bound a transport that never answers
+// would hang the shell before raw mode is ever entered — the terminal would
+// look connected but accept no keys and no detach. On timeout the connection
+// is closed, which is what unblocks a read that ignored the handshake
+// deadline; the stalled attempt's result is dropped, never used.
+func openSession(rw io.ReadWriteCloser, verifier []byte, hello protocol.Hello) (*Session, error) {
+	type opened struct {
+		s   *Session
+		err error
+	}
+	done := make(chan opened, 1)
+	go func() {
+		s, err := Open(rw, verifier, hello)
+		if err == nil {
+			err = awaitAck(rw)
+		}
+		done <- opened{s: s, err: err}
+	}()
+	t := time.NewTimer(openWindow)
+	defer t.Stop()
+	select {
+	case r := <-done:
+		return r.s, r.err
+	case <-t.C:
+		_ = rw.Close()
+		return nil, &errOpenTimeout{}
+	}
+}
 
 // Session is an authenticated client session: the challenge is answered and
 // the Hello is on the wire. It owns the two things every opening ceremony

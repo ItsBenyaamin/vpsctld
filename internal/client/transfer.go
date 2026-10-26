@@ -117,10 +117,7 @@ func openTransferSession(ctx context.Context, p vault.Profile, verifier []byte,
 				return err
 			}
 			st := connCloser(ctx, c)
-			hs, err := Open(c, verifier, hello)
-			if err == nil {
-				err = awaitAck(c)
-			}
+			hs, err := openSession(c, verifier, hello)
 			if err != nil {
 				st()
 				_ = c.Close()
