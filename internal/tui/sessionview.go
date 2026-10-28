@@ -152,6 +152,48 @@ func (s *sessionViewState) header() string {
 		hintJoin(hint("Esc", "back")) + "\n\n"
 }
 
+// wrapErr breaks an error into lines of at most width cells. A failed walk
+// now reports EVERY attempt ("ws://host:80: 502; wss://host:443: 404; …"),
+// which is several KB on one logical line — unwrapped it floods the pane
+// (and splitTail, which counts \n only, would keep the whole blob). Breaks
+// at spaces when it can; over-long tokens (URLs, addresses) are hard-split.
+func wrapErr(text string, width int) string {
+	if width < 8 {
+		return text
+	}
+	var b strings.Builder
+	for i, line := range strings.Split(text, "\n") {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		col := 0
+		for _, word := range strings.Split(line, " ") {
+			w := []rune(word)
+			for len(w) > width { // one token wider than the pane
+				if col > 0 {
+					b.WriteByte('\n')
+					col = 0
+				}
+				b.WriteString(string(w[:width]))
+				b.WriteByte('\n')
+				w = w[width:]
+			}
+			word = string(w)
+			if col > 0 && col+1+len(w) > width {
+				b.WriteByte('\n')
+				col = 0
+			}
+			if col > 0 {
+				b.WriteByte(' ')
+				col++
+			}
+			b.WriteString(word)
+			col += len(w)
+		}
+	}
+	return b.String()
+}
+
 func (s *sessionViewState) view(m *model) string {
 	if s.disconnectModal {
 		return m.dialog(s.disconnectSel.inner())
@@ -170,7 +212,7 @@ func (s *sessionViewState) view(m *model) string {
 			dimStyle.Render("address: "+orDash(s.connect)) + "\n\n" +
 			s.protoSel.inner())
 	}
-	_, rows := m.paneSize()
+	cols, rows := m.paneSize()
 	// Body only — the header (title + hints) sits outside the tail-fit so
 	// it is never scrolled away. Prior transcript (continue) renders first.
 	var b strings.Builder
@@ -190,7 +232,7 @@ func (s *sessionViewState) view(m *model) string {
 	case connConnecting:
 		b.WriteString(dimStyle.Render("address: "+orDash(s.connect)+"  connecting…") + "\n")
 		for _, l := range s.connLogs {
-			b.WriteString(dimStyle.Render(l) + "\n")
+			b.WriteString(dimStyle.Render(wrapErr(l, cols)) + "\n")
 		}
 	case connConnected:
 		if len(s.entries) == 0 {
@@ -204,9 +246,9 @@ func (s *sessionViewState) view(m *model) string {
 	case connFailed:
 		// Every dial action/result stays visible, one per line.
 		for _, l := range s.connLogs {
-			b.WriteString(dimStyle.Render(l) + "\n")
+			b.WriteString(dimStyle.Render(wrapErr(l, cols)) + "\n")
 		}
-		b.WriteString(errStyle.Render(s.connErr) + "\n\n")
+		b.WriteString(errStyle.Render(wrapErr(s.connErr, cols)) + "\n\n")
 		if s.mode == svShell {
 			b.WriteString(dimStyle.Render("Enter: retry") + "\n\n")
 		}
@@ -224,7 +266,7 @@ func (s *sessionViewState) view(m *model) string {
 			fmt.Fprintf(&b, "[exit %d]\n", e.code)
 		}
 		if e.err != "" {
-			b.WriteString(errStyle.Render(e.err) + "\n")
+			b.WriteString(errStyle.Render(wrapErr(e.err, cols)) + "\n")
 		}
 	}
 	// Run mode has a REPL input line; shell mode never shows one — the

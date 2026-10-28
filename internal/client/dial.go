@@ -78,6 +78,7 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 	try func(ctx context.Context, addr string) (io.ReadWriteCloser, error)) (io.ReadWriteCloser, error) {
 	targets := dialTargets(p, connect)
+	var tried []cause
 	var last error
 	var identityOnDomain bool
 	var domainIdentityFailed bool // sticky: set on any domain identity failure
@@ -87,6 +88,10 @@ func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 			return c, nil
 		}
 		last = err
+		// Label by address: a cause like "tls: bad record MAC" or a grpc
+		// deadline says nothing about WHICH leg it came from, and a walk
+		// failure has to name both legs to be diagnosable.
+		tried = append(tried, cause{label: addr, err: err})
 		// dialTLS/DialWS wrap genuine identity failures with
 		// ErrServerIdentity (the x509 type itself is not in the chain —
 		// %v — so errors.Is is the reliable check).
@@ -120,7 +125,7 @@ func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 		// already-long identity message.
 		return nil, ErrServerIdentityDomain
 	}
-	return nil, last
+	return nil, collapse(tried)
 }
 
 // DialEnroll opens the bootstrap path: same TLS, but WITHOUT a client

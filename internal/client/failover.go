@@ -163,6 +163,7 @@ func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 		seenProto = pr.Proto
 	}
 	var last error
+	var causes []cause
 	for i, pair := range pairs {
 		if err := ctx.Err(); err != nil {
 			return pair.Proto, err
@@ -201,11 +202,16 @@ func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 			onNotice(pair.Proto, err, next)
 		}
 		last = err
+		// Keep every cause, not just the newest: "all protocols
+		// unreachable: <one cause>" is what makes a multi-protocol walk
+		// undebuggable from a single log line.
+		causes = append(causes, cause{label: pair.Proto + "@" + pair.Addr, err: err})
 	}
-	if last == nil {
-		last = ErrUnreachable
+	joined := collapse(causes)
+	if joined == nil {
+		joined = ErrUnreachable
 	}
-	return "", fmt.Errorf("%w: %w", ErrUnreachable, last)
+	return "", fmt.Errorf("%w: %w", ErrUnreachable, joined)
 }
 
 // nextAttempt returns the next eligible protocol after index i and whether

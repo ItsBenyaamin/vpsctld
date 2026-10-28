@@ -64,6 +64,7 @@ type filesState struct {
 }
 
 func (s *filesState) view(m *model) string {
+	cols, _ := m.paneSize()
 	switch s.step {
 	case filesDir:
 		return m.dialog(s.dirSel.inner())
@@ -116,7 +117,7 @@ func (s *filesState) view(m *model) string {
 		out += "  " + dimStyle.Render("local: "+s.local) + "\n"
 		out += "  " + dimStyle.Render("remote: "+s.remote) + "\n\n"
 		for _, l := range s.visibleLogs() {
-			out += "  " + dimStyle.Render(l) + "\n"
+			out += "  " + dimStyle.Render(wrapErr(l, cols)) + "\n"
 		}
 		if s.phase != "" {
 			out += "\n  " + valueStyle.Render(s.phase+"…") + "\n"
@@ -132,7 +133,7 @@ func (s *filesState) view(m *model) string {
 		out += "  " + dimStyle.Render("remote: "+s.remote) + "\n\n"
 		if s.err != "" {
 			out += errStyle.Render("transfer failed") + "\n"
-			out += errStyle.Render(s.err) + "\n"
+			out += errStyle.Render(wrapErr(s.err, cols)) + "\n"
 		} else {
 			out += progressLine(s.progTotal, s.progTotal, s.started, m.progressWidth()) + "\n"
 			what := "sha256 verified"

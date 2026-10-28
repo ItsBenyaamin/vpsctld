@@ -109,18 +109,20 @@ type wsnDialOptions struct {
 }
 
 func dialWSNClear(ctx context.Context, addr string, attempts []wsnAttempt, o wsnDialOptions) (io.ReadWriteCloser, error) {
-	var last error
+	var tried []cause
 	for _, a := range attempts {
 		c, err := dialWSNOnce(ctx, addr, a, o)
 		if err == nil {
 			return c, nil
 		}
-		last = err
+		// Each attempt error already names its carriage (scheme://host:port),
+		// so no label: the joined message reads as one line per carriage.
+		tried = append(tried, cause{err: err})
 		if ctx.Err() != nil {
 			break
 		}
 	}
-	return nil, last
+	return nil, collapse(tried)
 }
 
 func dialWSNOnce(ctx context.Context, addr string, a wsnAttempt, o wsnDialOptions) (io.ReadWriteCloser, error) {
