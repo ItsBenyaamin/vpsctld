@@ -497,6 +497,16 @@ func (f *frameWriter) touchLocked() {
 	}
 }
 
+// boundWrite bounds the next write on the transport when it has deadlines.
+// Streaming handlers arm it per chunk so a client that vanished mid-download
+// cannot park a write in the kernel forever (the idle timer only closes a
+// connection between writes, never during one).
+func (f *frameWriter) boundWrite(d time.Duration) {
+	if c, ok := f.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = c.SetWriteDeadline(time.Now().Add(d))
+	}
+}
+
 func (f *frameWriter) stopIdle() {
 	f.tmu.Lock()
 	defer f.tmu.Unlock()

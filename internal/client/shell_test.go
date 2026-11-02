@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -26,6 +27,119 @@ func TestRunShellPumpsDetach(t *testing.T) {
 	_, err := runShellPumps(c1, stdinCh, done, nil, io.Discard, nil, nil)
 	if err != errDetach {
 		t.Fatalf("err = %v, want errDetach", err)
+	}
+}
+
+// Ctrl+] must work even when the socket write path is stuck: the peer never
+// reads, so the first Stdin frame parks the writer. Detach is independent of
+// that queue — this is the wedge that made a frozen shell impossible to leave.
+func TestRunShellPumpsDetachWhileWriteBlocked(t *testing.T) {
+	c1, c2 := net.Pipe() // c2 never reads: the first frame blocks the writer
+	defer c2.Close()
+	stdinCh := make(chan []byte, 4)
+	stdinCh <- bytes.Repeat([]byte("x"), 32<<10)
+	done := make(chan struct{})
+	defer close(done)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := runShellPumps(c1, stdinCh, done, nil, io.Discard, nil, nil)
+		errCh <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // let the first chunk reach the stalled writer
+	stdinCh <- []byte{detachByte}
+
+	select {
+	case err := <-errCh:
+		if err != errDetach {
+			t.Fatalf("err = %v, want errDetach", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Ctrl+] did not detach while a write was stalled")
+	}
+}
+
+// Ctrl+] must also put an explicit TypeDetach on the wire: a proxy in front of
+// the daemon can keep the backend connection open after our close, so the
+// frame is what frees the server-side slot immediately.
+func TestRunShellPumpsSendsDetachFrame(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	stdinCh := make(chan []byte, 1)
+	stdinCh <- []byte{detachByte}
+	done := make(chan struct{})
+	defer close(done)
+
+	types := make(chan protocol.Type, 8)
+	go func() {
+		for {
+			typ, _, err := protocol.ReadFrame(c2)
+			if err != nil {
+				return
+			}
+			types <- typ
+		}
+	}()
+	errCh := make(chan error, 1)
+	go func() { _, err := runShellPumps(c1, stdinCh, done, nil, io.Discard, nil, nil); errCh <- err }()
+
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case typ := <-types:
+			if typ == protocol.TypeDetach {
+				if err := <-errCh; err != errDetach {
+					t.Fatalf("err = %v, want errDetach", err)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("no TypeDetach frame reached the peer")
+		}
+	}
+}
+
+// A live shell emits keepalive pings so a silent transport cannot masquerade
+// as an alive one for the whole read timeout.
+func TestRunShellPumpsSendsKeepalive(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	stdinCh := make(chan []byte)
+	done := make(chan struct{})
+	defer close(done)
+	timing := shellTiming{pingEvery: 10 * time.Millisecond, readTimeout: time.Minute}
+	go func() { _, _ = runShellTimed(c1, stdinCh, done, nil, io.Discard, nil, nil, timing) }()
+
+	_ = c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	typ, _, err := protocol.ReadFrame(c2)
+	if err != nil {
+		t.Fatalf("read keepalive: %v", err)
+	}
+	if typ != protocol.TypePing {
+		t.Fatalf("first frame %#02x, want TypePing", typ)
+	}
+}
+
+// A peer that goes silent must surface as "connection lost" (the reconnect
+// path), not as an eternal block.
+func TestRunShellPumpsReadTimeoutIsConnectionLost(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	stdinCh := make(chan []byte)
+	done := make(chan struct{})
+	defer close(done)
+	timing := shellTiming{pingEvery: time.Minute, readTimeout: 100 * time.Millisecond}
+
+	start := time.Now()
+	_, err := runShellTimed(c1, stdinCh, done, nil, io.Discard, nil, nil, timing)
+	if err == nil || !strings.Contains(err.Error(), "connection lost") {
+		t.Fatalf("err = %v, want connection lost", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("read timeout took %v", d)
 	}
 }
 
@@ -161,9 +275,12 @@ func TestRunShellPumpsPalette(t *testing.T) {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 	var got []string
-	for i := 0; i < 2; i++ {
+	for len(got) < 2 {
 		select {
 		case f := <-frames:
+			if f.typ == protocol.TypePing { // liveness preamble, not input
+				continue
+			}
 			if f.typ != protocol.TypeStdin {
 				t.Fatalf("frame type = %d, want stdin", f.typ)
 			}

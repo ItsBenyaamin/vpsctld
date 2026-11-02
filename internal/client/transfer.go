@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"vpscontroller/internal/protocol"
 	"vpscontroller/internal/vault"
@@ -27,6 +28,65 @@ type Progress func(done, total int64)
 type TransferOptions struct {
 	Progress Progress
 	Notice   func(proto string, cause error, next string)
+}
+
+// A transfer that stops making progress must not block forever. Session.Clear
+// removes the handshake deadline once the transfer is under way, and nothing
+// re-arms one, so a path that silently stops delivering bytes (ISP filtering,
+// a proxy that quit forwarding, a killed NAT entry) leaves the client parked in
+// the kernel's Write until a human kills it — the reported "upload works only
+// half way and hangs". TCP will not surface an error for that: it keeps
+// retransmitting for ~15 minutes.
+//
+// transferStall bounds one chunk in either direction. On expiry the attempt is
+// abandoned and putStream/Get re-dial through the normal failover walk; the
+// server's .part offset makes the retry lossless, so the second attempt resumes
+// where the first stopped instead of restarting the file.
+// transferVerdict bounds the wait for the server's hash verdict, which is
+// slower than a chunk (it fsyncs and re-reads the whole file) but still finite.
+// Variables so tests can shrink them.
+var (
+	transferStall      = 30 * time.Second
+	transferVerdict    = 2 * time.Minute
+	transferAttempts   = 3
+	transferRetryDelay = time.Second
+)
+
+// stall marks an attempt that died because the transport stopped moving bytes
+// rather than because the server refused the request. Only a stall may be
+// resumed: a refusal (busy, too large, bad target) would be refused again.
+type stall struct{ err error }
+
+func (s stall) Error() string { return s.err.Error() }
+
+func (s stall) Unwrap() error { return s.err }
+
+// stalled tags a transport-side failure as resumable.
+func stalled(err error) error {
+	if err == nil {
+		return nil
+	}
+	return stall{err: err}
+}
+
+func isStall(err error) bool {
+	var s stall
+	return errors.As(err, &s)
+}
+
+// boundWrite arms a deadline for the next write on transports that expose one.
+// A transport without deadlines keeps the previous blocking behavior.
+func boundWrite(rw io.ReadWriteCloser, d time.Duration) {
+	if c, ok := rw.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = c.SetWriteDeadline(time.Now().Add(d))
+	}
+}
+
+// boundRead arms a deadline for the next read, same rules as boundWrite.
+func boundRead(rw io.ReadWriteCloser, d time.Duration) {
+	if c, ok := rw.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = c.SetReadDeadline(time.Now().Add(d))
+	}
 }
 
 // sanitizeDownloadName validates a server-supplied download filename before
@@ -153,11 +213,35 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 		false, "", opts)
 }
 
-// putStream is the shared upload path: hash the source, dial (with
-// failover), offer it, honor the server's resume offset, stream the missing
-// bytes, then wait for the server's verdict. unzip/zipMode make the server
-// treat the payload as a folder archive instead of a plain file.
+// putStream uploads with resume across stalled attempts: each attempt that
+// dies on a dead transport is retried through the failover walk, and the
+// server's acked .part offset means the retry only sends what is still
+// missing. A refusal (busy, too large, bad target) stops at once.
 func putStream(ctx context.Context, p vault.Profile, verifier []byte, src io.ReadSeeker,
+	size int64, name, remotePath string, unzip bool, zipMode string,
+	opts TransferOptions) error {
+	for attempt := 1; ; attempt++ {
+		err := putStreamOnce(ctx, p, verifier, src, size, name, remotePath, unzip, zipMode, opts)
+		if err == nil {
+			return nil
+		}
+		if !isStall(err) {
+			return err
+		}
+		if attempt >= transferAttempts {
+			return fmt.Errorf("upload stalled after %d attempts — the path stopped delivering data: %w", attempt, err)
+		}
+		if !sleepFn(ctx, transferRetryDelay) {
+			return ctx.Err()
+		}
+	}
+}
+
+// putStreamOnce is one upload attempt. It hashes the source, dials (with
+// failover), offers it, honors the server's resume offset, streams the
+// missing bytes, then waits for the server's verdict. unzip/zipMode make the
+// server treat the payload as a folder archive instead of a plain file.
+func putStreamOnce(ctx context.Context, p vault.Profile, verifier []byte, src io.ReadSeeker,
 	size int64, name, remotePath string, unzip bool, zipMode string,
 	opts TransferOptions) error {
 	wantSHA, err := fileSHA256(src)
@@ -213,20 +297,25 @@ func putStream(ctx context.Context, p vault.Profile, verifier []byte, src io.Rea
 		if _, err := io.ReadFull(src, buf[:n]); err != nil {
 			return err
 		}
+		// A dead path parks this Write in the kernel forever; bounding it
+		// turns the hang into a resume (see transferStall).
+		boundWrite(rw, transferStall)
 		if err := s.WriteFrame(protocol.TypeFileChunk, protocol.EncodeChunk(off, buf[:n])); err != nil {
-			return err
+			return fmt.Errorf("sending chunk at %d: %w", off, stalled(err))
 		}
 		off += n
 		if opts.Progress != nil {
 			opts.Progress(off, size)
 		}
 	}
+	boundWrite(rw, transferVerdict)
 	if err := s.WriteJSON(protocol.TypeFileDone, protocol.FileDone{SHA256: wantSHA}); err != nil {
-		return err
+		return stalled(err)
 	}
+	boundRead(rw, transferVerdict)
 	typ, payload, err := protocol.ReadFrame(rw)
 	if err != nil {
-		return fmt.Errorf("waiting for server: %w", err)
+		return fmt.Errorf("waiting for server: %w", stalled(err))
 	}
 	switch typ {
 	case protocol.TypeExit:
@@ -245,10 +334,31 @@ func putStream(ctx context.Context, p vault.Profile, verifier []byte, src io.Rea
 	}
 }
 
-// Get streams the remote path into localPath (spec §5.7). When localPath is
-// an existing directory the server-offered filename is sanitized and joined
-// under it; a partial local file resumes the transfer from its size.
+// Get downloads with resume across stalled attempts: the local partial file
+// is the resume state, so a stalled read is retried instead of hanging.
 func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, localPath string, opts TransferOptions) error {
+	for attempt := 1; ; attempt++ {
+		err := getOnce(ctx, p, verifier, remotePath, localPath, opts)
+		if err == nil {
+			return nil
+		}
+		if !isStall(err) {
+			return err
+		}
+		if attempt >= transferAttempts {
+			return fmt.Errorf("download stalled after %d attempts — the path stopped delivering data: %w", attempt, err)
+		}
+		if !sleepFn(ctx, transferRetryDelay) {
+			return ctx.Err()
+		}
+	}
+}
+
+// getOnce is one download attempt: dial, offer metadata, honor the local
+// partial size as the resume offset, then stream chunks to disk. When
+// localPath is an existing directory the server-offered filename is sanitized
+// and joined under it.
+func getOnce(ctx context.Context, p vault.Profile, verifier []byte, remotePath, localPath string, opts TransferOptions) error {
 	rw, s, stop, err := openTransferSession(ctx, p, verifier, protocol.Hello{
 		Session: "get", Name: remotePath,
 	}, opts)
@@ -258,9 +368,10 @@ func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, loca
 	defer rw.Close()
 	defer stop()
 	// The server offers metadata first: sanitized basename + size.
+	boundRead(rw, transferStall)
 	typ, payload, err := protocol.ReadFrame(rw)
 	if err != nil {
-		return fmt.Errorf("waiting for server: %w", err)
+		return fmt.Errorf("waiting for server: %w", stalled(err))
 	}
 	if typ == protocol.TypeError {
 		return mapWireError(payload)
@@ -287,8 +398,9 @@ func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, loca
 		}
 		partial = min(fi.Size(), offer.Size)
 	}
+	boundWrite(rw, transferStall)
 	if err := s.WriteJSON(protocol.TypeFileAck, protocol.FileAck{Offset: partial}); err != nil {
-		return err
+		return stalled(err)
 	}
 	s.Clear()
 
@@ -315,9 +427,10 @@ func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, loca
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		boundRead(rw, transferStall)
 		typ, payload, err := protocol.ReadFrame(rw)
 		if err != nil {
-			return fmt.Errorf("connection lost during transfer: %w", err)
+			return fmt.Errorf("connection lost during transfer: %w", stalled(err))
 		}
 		switch typ {
 		case protocol.TypeFileChunk:
@@ -350,7 +463,17 @@ func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, loca
 				return fmt.Errorf("incomplete transfer: got %d of %d bytes", want, offer.Size)
 			}
 			if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), done.SHA256) {
-				return errors.New("sha256 mismatch")
+				// The acked prefix does not match the server's file — either the
+				// remote changed since an earlier attempt or the local copy is
+				// damaged. Every later resume re-hashes this same prefix and
+				// fails forever, so the only recoverable outcome is to discard it
+				// now and let the next attempt start from zero (the server's put
+				// path already drops its .part file for the same reason).
+				_ = f.Close()
+				if rerr := os.Remove(dest); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+					return fmt.Errorf("sha256 mismatch — could not discard %s: %w", dest, rerr)
+				}
+				return fmt.Errorf("sha256 mismatch — discarded the partial file %s, run the transfer again to restart", dest)
 			}
 			return f.Sync()
 		case protocol.TypeError:

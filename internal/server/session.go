@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"time"
 
 	"vpscontroller/internal/protocol"
 )
@@ -75,4 +76,15 @@ func (s session) readFrame() (protocol.Type, []byte, error) {
 	typ, payload, err := protocol.ReadFrame(s.rw)
 	s.fw.touch()
 	return typ, payload, err
+}
+
+// boundRead bounds the next read on the transport when it supports deadlines.
+// Streaming handlers arm it per frame: a transfer whose client vanished must
+// free the single session slot instead of sitting in Read until the idle
+// close. Transports without deadlines (tests, plain wrappers) keep the old
+// blocking behavior.
+func (s session) boundRead(d time.Duration) {
+	if c, ok := s.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = c.SetReadDeadline(time.Now().Add(d))
+	}
 }

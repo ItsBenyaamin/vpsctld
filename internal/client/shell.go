@@ -33,6 +33,28 @@ const paletteByte = 0x10
 // treats it as a clean stop — never a reconnect.
 var errDetach = errors.New("detached")
 
+// shellTiming is the client liveness pair. The remote answers each ping with
+// a pong, so a live link is never silent for a whole readTimeout; a half-open
+// transport (NAT/proxy drop, dead peer) turns into a normal "connection lost"
+// and the reconnect path instead of blocking forever.
+type shellTiming struct {
+	pingEvery   time.Duration
+	readTimeout time.Duration
+}
+
+// defaultShellTiming is production's pair; tests pass their own.
+var defaultShellTiming = shellTiming{pingEvery: 15 * time.Second, readTimeout: 45 * time.Second}
+
+// shellOutboundQueue bounds stdin chunks waiting for the socket. The writer
+// goroutine is the only caller of FrameWriter.Write, so a blocked socket can
+// never stop the stdin consumer from processing Ctrl+].
+const shellOutboundQueue = 64
+
+// detachSignalGrace bounds how long Ctrl+] waits for the TypeDetach frame to
+// reach the wire. A healthy link flushes it immediately; a wedged one must
+// not delay the local detach by more than this.
+const detachSignalGrace = 300 * time.Millisecond
+
 // ShellHooks are shellLoop's extension points: pinned transport, the
 // keystroke clock that gates reconnects, the TUI's reconnect notice, an
 // optional renderer for retry notices (spec §6.3), an optional tee that
@@ -79,6 +101,7 @@ func termEnv() string { return "xterm-256color" }
 func startStdinPump(onLocal func()) (<-chan []byte, func()) {
 	ch := make(chan []byte, 32)
 	stopCh := make(chan struct{})
+	finished := make(chan struct{})
 	// captured once: tests may swap os.Stdin after we start.
 	var r io.Reader = os.Stdin
 	var cancelRead func()
@@ -87,6 +110,7 @@ func startStdinPump(onLocal func()) (<-chan []byte, func()) {
 		cancelRead = func() { _ = cr.Cancel() }
 	}
 	go func() {
+		defer close(finished)
 		defer close(ch)
 		buf := make([]byte, 4096)
 		for {
@@ -112,6 +136,14 @@ func startStdinPump(onLocal func()) (<-chan []byte, func()) {
 		close(stopCh)
 		if cancelRead != nil {
 			cancelRead()
+		}
+		// Bounded wait for the reader to let go of os.Stdin. The TUI
+		// re-reads the same fd after a handover; a leftover reader steals
+		// keys forever (the frozen-TUI bug). A read that cannot be cancelled
+		// only delays the handover, it does not wedge it.
+		select {
+		case <-finished:
+		case <-time.After(500 * time.Millisecond):
 		}
 	}
 	return ch, stop
@@ -185,17 +217,28 @@ func watchResize(sig <-chan os.Signal, fw *protocol.FrameWriter, fd int, done <-
 	}
 }
 
-// runShellPumps is the live shell session after Ack: raw mode, the stdin
-// consumer (Ctrl+] detach, Ctrl+P palette), the resize watcher, and the
-// filtered output loop. stdinCh is the long-lived pump from shellLoop; done
-// is closed by the caller when this connection ends so the consumers stop
-// before a reconnect's new pump starts (no two consumers racing for the
-// same bytes). onLocal (nil-safe) fires on every local keystroke —
-// shellLoop's idle-detach clock (spec §6.3). out is where remote output
-// lands (nil = os.Stdout); tee additionally receives the same bytes (the
-// TUI's transcript recorder) even while the palette owns the screen;
-// palette nil leaves Ctrl+P alone for the remote.
+// readDeadliner is the read-side half of net.Conn the stream transports
+// implement. Transports without deadlines (a plain io.ReadWriteCloser) simply
+// keep the old blocking behavior.
+type readDeadliner interface{ SetReadDeadline(time.Time) error }
+
+// runShellPumps runs one live shell connection with production liveness
+// timings.
 func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan struct{}, onLocal func(), out io.Writer, tee io.Writer, palette *shellpalette.Config) (int, error) {
+	return runShellTimed(rw, stdinCh, done, onLocal, out, tee, palette, defaultShellTiming)
+}
+
+// runShellTimed is runShellPumps with explicit liveness timings — raw mode,
+// the stdin consumer (Ctrl+] detach, Ctrl+P palette), the resize watcher, and
+// the filtered output loop. stdinCh is the long-lived pump from shellLoop;
+// done is closed by the caller when this connection ends so the consumers stop
+// before a reconnect's new pump starts (no two consumers racing for the same
+// bytes). onLocal (nil-safe) fires on every local keystroke — shellLoop's
+// idle-detach clock (spec §6.3). out is where remote output lands (nil =
+// os.Stdout); tee additionally receives the same bytes (the TUI's transcript
+// recorder) even while the palette owns the screen; palette nil leaves Ctrl+P
+// alone for the remote.
+func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan struct{}, onLocal func(), out io.Writer, tee io.Writer, palette *shellpalette.Config, timing shellTiming) (int, error) {
 	fw := protocol.NewFrameWriter(rw)
 	if out == nil {
 		out = os.Stdout
@@ -215,11 +258,82 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 	// detach from a transport loss.
 	detached := make(chan struct{})
 
+	// The only path to the connection's write side. The stdin consumer below
+	// only enqueues, so Ctrl+] is still processed while a write is stuck
+	// behind a full socket buffer (the freeze that made detach impossible).
+	// Bounded: when the remote stops reading, excess local input is dropped
+	// instead of growing without bound.
+	outbound := make(chan []byte, shellOutboundQueue)
+	enqueue := func(p []byte) {
+		if len(p) == 0 {
+			return
+		}
+		select {
+		case outbound <- p:
+		default: // transport not keeping up — drop rather than stall detach
+		}
+	}
+	// detachReq asks the writer to put TypeDetach on the wire; detachSent
+	// closes once it is written. A proxy in front of the daemon may keep its
+	// backend connection open after our close, so this explicit frame is what
+	// frees the server-side session immediately. One goroutine owns both
+	// stdin and detach (two consumers of outbound would reorder keystrokes).
+	detachReq := make(chan struct{}, 1)
+	detachSent := make(chan struct{})
+	go func() {
+		defer close(detachSent)
+		for {
+			// Detach wins over queued input: it must not wait behind a paste.
+			select {
+			case <-done:
+				return
+			case <-detachReq:
+				_ = fw.Write(protocol.TypeDetach, nil)
+				return
+			default:
+			}
+			select {
+			case <-done:
+				return
+			case <-detachReq:
+				_ = fw.Write(protocol.TypeDetach, nil)
+				return
+			case p := <-outbound:
+				if err := fw.Write(protocol.TypeStdin, p); err != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	// Liveness: pings keep the server's idle watchdog fed and let the server
+	// notice a client that vanished behind a proxy (a transport read there
+	// never errors). The first ping is immediate so the server arms its
+	// watchdog right away; the per-read deadline below turns a silent
+	// half-open transport into a normal reconnect instead of an eternal block.
+	go func() {
+		if err := fw.Write(protocol.TypePing, nil); err != nil {
+			return
+		}
+		t := time.NewTicker(timing.pingEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				if err := fw.Write(protocol.TypePing, nil); err != nil {
+					return
+				}
+			}
+		}
+	}()
+
 	// stdin consumer: local input → Stdin frames; Ctrl+] detaches and
 	// Ctrl+P opens the command palette (when the TUI configured one). The
 	// palette reads keys from the same channel, so no second reader ever
-	// touches os.Stdin. Stops on done (connection over) or write failure —
-	// the producer keeps running for the next connection.
+	// touches os.Stdin. Stops on done (connection over) — the producer keeps
+	// running for the next connection.
 	var paletteActive atomic.Bool
 	go func() {
 		keys := &stdinKeys{ch: stdinCh}
@@ -234,9 +348,19 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 				stop := false
 				for i, b := range data {
 					if b == detachByte {
-						if i > 0 {
-							_ = fw.Write(protocol.TypeStdin, data[:i])
+						// Tell the server explicitly, bounded: a wedged
+						// socket must never delay the detach itself.
+						select {
+						case detachReq <- struct{}{}:
+						default:
 						}
+						select {
+						case <-detachSent:
+						case <-time.After(detachSignalGrace):
+						}
+						// Detach is independent of the outbound queue: close
+						// the connection now (a stuck writer then errors out)
+						// and let the read loop report errDetach.
 						close(detached)
 						_ = rw.Close()
 						return
@@ -244,35 +368,23 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 					if palette == nil || b != paletteByte {
 						continue
 					}
-					if i > 0 {
-						if err := fw.Write(protocol.TypeStdin, data[:i]); err != nil {
-							return
-						}
-					}
+					enqueue(data[:i])
 					keys.pending = append([]byte(nil), data[i+1:]...)
 					paletteActive.Store(true)
 					line, ok := shellpalette.Run(palette, keys, paletteWriter)
 					paletteActive.Store(false)
 					if ok && line != "" {
-						if err := fw.Write(protocol.TypeStdin, []byte(line+"\n")); err != nil {
-							return
-						}
+						enqueue([]byte(line + "\n"))
 					}
-					if len(keys.pending) > 0 {
-						if err := fw.Write(protocol.TypeStdin, keys.pending); err != nil {
-							return
-						}
-						keys.pending = nil
-					}
+					enqueue(keys.pending)
+					keys.pending = nil
 					stop = true
 					break
 				}
 				if stop {
 					continue
 				}
-				if err := fw.Write(protocol.TypeStdin, data); err != nil {
-					return
-				}
+				enqueue(data)
 			}
 		}
 	}()
@@ -291,6 +403,9 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 	// audit.md M-2.
 	filter := newPTYFilter()
 	for {
+		if rd, ok := rw.(readDeadliner); ok {
+			_ = rd.SetReadDeadline(time.Now().Add(timing.readTimeout))
+		}
 		typ, payload, err := protocol.ReadFrame(rw)
 		if err != nil {
 			select {

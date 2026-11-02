@@ -29,6 +29,10 @@ const (
 
 	TypePing Type = 0x30
 	TypePong Type = 0x31
+	// TypeDetach is the client's explicit "I am leaving this shell" signal:
+	// the server tears the session down now instead of waiting for a
+	// transport close that a proxy may never propagate (spec §4.9).
+	TypeDetach Type = 0x32
 )
 
 // MaxPayload is the absolute ceiling for any frame payload (1 MiB).
@@ -45,6 +49,7 @@ var validTypes = map[Type]bool{
 	TypeStdin: true, TypeStdout: true, TypeResize: true, TypeExit: true, TypeError: true,
 	TypeFileOffer: true, TypeFileChunk: true, TypeFileAck: true, TypeFileDone: true,
 	TypePing: true, TypePong: true,
+	TypeDetach: true,
 }
 
 // maxPayloadFor returns the per-type payload cap (spec §4.3, §5.6).

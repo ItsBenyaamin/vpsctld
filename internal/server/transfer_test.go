@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"vpscontroller/internal/client"
 	"vpscontroller/internal/config"
@@ -446,5 +448,73 @@ func TestTransferPutIntoDirectory(t *testing.T) {
 	}
 	if got := fileSHA(t, renamed); got != wantSHA {
 		t.Fatalf("renamed sha = %s, want %s", got, wantSHA)
+	}
+}
+
+// A put whose client stops sending mid-stream must free the single session
+// slot at the transfer read deadline. The idle watchdog only fires between
+// writes, so without the deadline a wedged transfer holds the slot for the
+// whole idle window and every other connection is refused as busy.
+func TestPutStalledReadFreesSlot(t *testing.T) {
+	old := transferFrameTimeout
+	t.Cleanup(func() { transferFrameTimeout = old })
+	transferFrameTimeout = 150 * time.Millisecond
+
+	core, dev := testCore(t) // IdleSec 600: only the transfer deadline can free this
+	meta := ConnMeta{NeedsChallenge: true, PeerSerial: dev.Serial, PeerPub: dev.TlsPub}
+	cli, done := startConn(core, meta)
+	defer cli.Close()
+
+	target := filepath.Join(t.TempDir(), "stalled.bin")
+	payload := []byte("staged before the client vanished")
+
+	challenge(t, cli)
+	hello(t, cli, protocol.Hello{
+		Session: "put", OpID: hexOpID(t), Name: target, Size: int64(len(payload)),
+	})
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeAck {
+		t.Fatalf("want ack, got %#02x", typ)
+	}
+	if err := protocol.WriteJSON(cli, protocol.TypeFileOffer, protocol.Offer{
+		Name: target, Size: int64(len(payload)), Offset: int64(len(payload)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeFileAck {
+		t.Fatalf("want file ack, got %#02x", typ)
+	}
+	if err := protocol.WriteFrame(cli, protocol.TypeFileChunk,
+		protocol.EncodeChunk(0, payload)); err != nil {
+		t.Fatal(err)
+	}
+	// Now go silent: the server's next frame read must time out.
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("stalled put ended the session without an error")
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("stalled put error = %v, want deadline exceeded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stalled put kept the session slot past the transfer deadline")
+	}
+
+	// The slot must be free again right away, not after the idle close.
+	cli2, done2 := startConn(core, meta)
+	challenge(t, cli2)
+	hello(t, cli2, protocol.Hello{
+		Session: "put", OpID: hexOpID(t), Name: target, Size: int64(len(payload)),
+	})
+	if typ, p := readFrameT(t, cli2); typ != protocol.TypeAck {
+		_ = cli2.Close()
+		t.Fatalf("session refused after the slot was freed: %#02x %s", typ, p)
+	}
+	_ = cli2.Close()
+	select {
+	case <-done2:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second session did not exit after close")
 	}
 }

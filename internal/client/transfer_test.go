@@ -1,11 +1,19 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -86,5 +94,322 @@ func TestSanitizeDownloadName(t *testing.T) {
 	}
 	if got, err := sanitizeDownloadName("notes.txt"); err != nil || got != "notes.txt" {
 		t.Errorf("sanitizeDownloadName(notes.txt) = %q, %v", got, err)
+	}
+}
+
+// A download whose local prefix no longer matches the remote file must not
+// poison the destination: the bad copy is discarded on the hash failure, so
+// the retry starts from zero. Before the fix the partial file survived, every
+// later attempt re-acked offset == size, the server streamed nothing, and
+// sha256 mismatched forever until the user deleted the file by hand.
+func TestGetDiscardsCorruptPartialSoRetrySucceeds(t *testing.T) {
+	remote := bytes.Repeat([]byte("vpsctl-get-payload!"), 128)
+	sum := sha256.Sum256(remote)
+	sha := hex.EncodeToString(sum[:])
+
+	old := protoDials
+	t.Cleanup(func() { protoDials = old })
+	protoDials = map[string]dialFn{
+		"tcp": pipeDialer(func(srv net.Conn, _ int) {
+			defer srv.Close()
+			scriptHandshake(t, srv)
+			if err := protocol.WriteJSON(srv, protocol.TypeAck, protocol.Ack{}); err != nil {
+				t.Errorf("ack: %v", err)
+				return
+			}
+			if err := protocol.WriteJSON(srv, protocol.TypeFileOffer, protocol.Offer{
+				Name: "remote.bin", Size: int64(len(remote)), SHA256: sha,
+			}); err != nil {
+				t.Errorf("offer: %v", err)
+				return
+			}
+			var ack protocol.FileAck
+			if err := protocol.ReadJSON(srv, protocol.TypeFileAck, &ack); err != nil {
+				t.Errorf("file ack: %v", err)
+				return
+			}
+			if ack.Offset < 0 || ack.Offset > int64(len(remote)) {
+				t.Errorf("ack offset = %d, want 0..%d", ack.Offset, len(remote))
+				return
+			}
+			if err := protocol.WriteFrame(srv, protocol.TypeFileChunk,
+				protocol.EncodeChunk(ack.Offset, remote[ack.Offset:])); err != nil {
+				t.Errorf("chunk: %v", err)
+				return
+			}
+			if err := protocol.WriteJSON(srv, protocol.TypeFileDone, protocol.FileDone{SHA256: sha}); err != nil {
+				t.Errorf("done: %v", err)
+			}
+		}),
+	}
+	p := vault.Profile{Host: "vps.example.com", IP: "203.0.113.7"}
+
+	dest := filepath.Join(t.TempDir(), "remote.bin")
+	// A stale prefix: an earlier copy of a file that has since changed.
+	if err := os.WriteFile(dest, bytes.Repeat([]byte{0xAA}, 512), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := Get(context.Background(), p, []byte("verifier"), "/var/log/remote.bin", dest, TransferOptions{})
+	if err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("first get err = %v, want sha256 mismatch", err)
+	}
+	if _, serr := os.Stat(dest); !os.IsNotExist(serr) {
+		t.Fatalf("corrupt partial must be discarded, stat err = %v", serr)
+	}
+
+	// The retry must complete instead of re-hashing the same bad prefix.
+	if err := Get(context.Background(), p, []byte("verifier"), "/var/log/remote.bin", dest, TransferOptions{}); err != nil {
+		t.Fatalf("retry get: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, remote) {
+		t.Fatalf("retried download = %d bytes, want %d", len(got), len(remote))
+	}
+}
+
+// shrinkTransferTiming makes transfer timing test-fast: a stall is measured in
+// milliseconds and retries do not really sleep.
+func shrinkTransferTiming(t *testing.T) {
+	t.Helper()
+	oldStall, oldVerdict, oldAttempts := transferStall, transferVerdict, transferAttempts
+	oldDelay, oldSleep := transferRetryDelay, sleepFn
+	t.Cleanup(func() {
+		transferStall, transferVerdict, transferAttempts = oldStall, oldVerdict, oldAttempts
+		transferRetryDelay, sleepFn = oldDelay, oldSleep
+	})
+	transferStall = 200 * time.Millisecond
+	transferVerdict = time.Second
+	transferAttempts = 3
+	transferRetryDelay = 0
+	sleepFn = func(context.Context, time.Duration) bool { return true }
+}
+
+// A path that stops accepting bytes mid-upload used to park the client in a
+// blocking Write for the kernel's whole retransmission window: the reported
+// "upload works only half way and hangs". The write deadline must turn that
+// into a stalled attempt, and the retry must resume from the server-acked
+// .part offset instead of restarting the file.
+func TestPutResumesAfterStalledWrite(t *testing.T) {
+	shrinkTransferTiming(t)
+
+	payload := bytes.Repeat([]byte("0123456789"), 20000) // 200000 B = 3 chunks + 3392
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	old := protoDials
+	t.Cleanup(func() { protoDials = old })
+	// Attempt 0 parks here after its first chunk, so the client's next Write
+	// has no reader and must hit the deadline. Cleanup releases it.
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+
+	var (
+		mu    sync.Mutex
+		got   = make([]byte, len(payload))
+		dials int
+	)
+	record := func(off int64, data []byte) {
+		mu.Lock()
+		copy(got[off:], data)
+		mu.Unlock()
+	}
+	protoDials = map[string]dialFn{
+		"tcp": pipeDialer(func(srv net.Conn, n int) {
+			defer srv.Close()
+			mu.Lock()
+			dials++
+			mu.Unlock()
+			scriptHandshake(t, srv)
+			if err := protocol.WriteJSON(srv, protocol.TypeAck, protocol.Ack{}); err != nil {
+				t.Errorf("ack: %v", err)
+				return
+			}
+			typ, fpayload, err := protocol.ReadFrame(srv)
+			if err != nil || typ != protocol.TypeFileOffer {
+				t.Errorf("offer frame = %#02x %v", typ, err)
+				return
+			}
+			if n == 0 {
+				if err := protocol.WriteJSON(srv, protocol.TypeFileAck, protocol.FileAck{Offset: 0}); err != nil {
+					t.Errorf("file ack: %v", err)
+					return
+				}
+				typ, fpayload, err = protocol.ReadFrame(srv)
+				if err != nil || typ != protocol.TypeFileChunk {
+					t.Errorf("first chunk = %#02x %v", typ, err)
+					return
+				}
+				off, data, derr := protocol.DecodeChunk(fpayload)
+				if derr != nil || off != 0 {
+					t.Errorf("first chunk off = %d err = %v", off, derr)
+					return
+				}
+				record(off, data)
+				<-gate // stop reading: the client's next write stalls
+				return
+			}
+			// Retry: ack the one chunk attempt 0 staged, then take the rest.
+			if err := protocol.WriteJSON(srv, protocol.TypeFileAck, protocol.FileAck{Offset: protocol.FileChunkSize}); err != nil {
+				t.Errorf("resume ack: %v", err)
+				return
+			}
+			want := int64(protocol.FileChunkSize)
+			for {
+				typ, fpayload, err = protocol.ReadFrame(srv)
+				if err != nil {
+					t.Errorf("frame after resume: %v", err)
+					return
+				}
+				if typ == protocol.TypeFileDone {
+					var done protocol.FileDone
+					if json.Unmarshal(fpayload, &done) != nil || done.SHA256 != wantSHA {
+						t.Errorf("file done = %s, want %s", done.SHA256, wantSHA)
+					}
+					if err := protocol.WriteJSON(srv, protocol.TypeExit, protocol.ExitMsg{}); err != nil {
+						t.Errorf("exit: %v", err)
+					}
+					return
+				}
+				if typ != protocol.TypeFileChunk {
+					t.Errorf("unexpected frame %#02x after resume", typ)
+					return
+				}
+				off, data, derr := protocol.DecodeChunk(fpayload)
+				if derr != nil {
+					t.Errorf("chunk decode: %v", derr)
+					return
+				}
+				if off != want {
+					t.Errorf("resumed chunk off = %d, want %d", off, want)
+					return
+				}
+				record(off, data)
+				want = off + int64(len(data))
+			}
+		}),
+	}
+	p := vault.Profile{Host: "vps.example.com", IP: "203.0.113.7"}
+	local := filepath.Join(t.TempDir(), "src.bin")
+	if err := os.WriteFile(local, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Put(context.Background(), p, []byte("verifier"), local, "/root/src.bin", TransferOptions{}); err != nil {
+		t.Fatalf("put after stall: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if dials != 2 {
+		t.Fatalf("dials = %d, want 2 (one stalled attempt + one resume)", dials)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("server assembled %d/%d bytes, content mismatch", len(got), len(payload))
+	}
+}
+
+// The download side has the same failure mode: a server that stops streaming
+// leaves the client blocked in Read. The deadline must abandon the attempt and
+// the local partial file must be the resume state for the retry.
+func TestGetResumesAfterStalledRead(t *testing.T) {
+	shrinkTransferTiming(t)
+
+	payload := bytes.Repeat([]byte("vpsctl-get-payload"), 10000) // 170000 B = 2 chunks + 38928
+	sum := sha256.Sum256(payload)
+	sha := hex.EncodeToString(sum[:])
+
+	old := protoDials
+	t.Cleanup(func() { protoDials = old })
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+
+	var (
+		mu     sync.Mutex
+		dials  int
+		resume int64
+	)
+	protoDials = map[string]dialFn{
+		"tcp": pipeDialer(func(srv net.Conn, n int) {
+			defer srv.Close()
+			mu.Lock()
+			dials++
+			mu.Unlock()
+			scriptHandshake(t, srv)
+			if err := protocol.WriteJSON(srv, protocol.TypeAck, protocol.Ack{}); err != nil {
+				t.Errorf("ack: %v", err)
+				return
+			}
+			if err := protocol.WriteJSON(srv, protocol.TypeFileOffer, protocol.Offer{
+				Name: "remote.bin", Size: int64(len(payload)), SHA256: sha,
+			}); err != nil {
+				t.Errorf("offer: %v", err)
+				return
+			}
+			var ack protocol.FileAck
+			if err := protocol.ReadJSON(srv, protocol.TypeFileAck, &ack); err != nil {
+				t.Errorf("file ack: %v", err)
+				return
+			}
+			if n == 0 {
+				if ack.Offset != 0 {
+					t.Errorf("first ack offset = %d, want 0", ack.Offset)
+					return
+				}
+				if err := protocol.WriteFrame(srv, protocol.TypeFileChunk,
+					protocol.EncodeChunk(0, payload[:protocol.FileChunkSize])); err != nil {
+					t.Errorf("chunk: %v", err)
+					return
+				}
+				<-gate // stop streaming: the client's next Read must time out
+				return
+			}
+			mu.Lock()
+			resume = ack.Offset
+			mu.Unlock()
+			if ack.Offset != protocol.FileChunkSize {
+				t.Errorf("resume ack offset = %d, want %d", ack.Offset, protocol.FileChunkSize)
+				return
+			}
+			off := ack.Offset
+			for off < int64(len(payload)) {
+				n := int64(protocol.FileChunkSize)
+				if remain := int64(len(payload)) - off; remain < n {
+					n = remain
+				}
+				if err := protocol.WriteFrame(srv, protocol.TypeFileChunk,
+					protocol.EncodeChunk(off, payload[off:off+n])); err != nil {
+					t.Errorf("resume chunk at %d: %v", off, err)
+					return
+				}
+				off += n
+			}
+			if err := protocol.WriteJSON(srv, protocol.TypeFileDone, protocol.FileDone{SHA256: sha}); err != nil {
+				t.Errorf("done: %v", err)
+			}
+		}),
+	}
+	p := vault.Profile{Host: "vps.example.com", IP: "203.0.113.7"}
+	dest := filepath.Join(t.TempDir(), "remote.bin")
+
+	if err := Get(context.Background(), p, []byte("verifier"), "/var/log/remote.bin", dest, TransferOptions{}); err != nil {
+		t.Fatalf("get after stall: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("download = %d bytes, want %d", len(got), len(payload))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if dials != 2 {
+		t.Fatalf("dials = %d, want 2", dials)
+	}
+	if resume != protocol.FileChunkSize {
+		t.Fatalf("resumed at %d, want %d", resume, protocol.FileChunkSize)
 	}
 }

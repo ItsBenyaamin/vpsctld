@@ -13,11 +13,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"vpscontroller/internal/atomicfile"
 	"vpscontroller/internal/config"
 	"vpscontroller/internal/protocol"
 )
+
+// transferFrameTimeout bounds one frame read/write while a transfer streams.
+// A client that vanishes mid-upload leaves the daemon blocked in Read with no
+// data; the idle watchdog only fires on writes, so without this the single
+// session slot stays taken until the ten-minute idle close. Every chunk
+// re-arms it, so it only fires when the path genuinely stops delivering.
+// A variable so tests can shrink it.
+var transferFrameTimeout = 60 * time.Second
 
 // transferFail is the transfer refusal exit: the session's single Error
 // frame plus TypeExit(1) — a completed op (spec §5.7).
@@ -171,6 +180,7 @@ func (c *Core) handlePut(cc connCtx) error {
 		if err := s.ctx.Err(); err != nil {
 			return err // .part survives — the next attempt resumes from it
 		}
+		s.boundRead(transferFrameTimeout)
 		typ, payload, err := s.readFrame()
 		if err != nil {
 			return err
@@ -270,12 +280,14 @@ func (c *Core) handleGet(cc connCtx) error {
 	if fi.Size() > live.MaxTransferBytes {
 		return s.transferFail("file too large")
 	}
+	s.fw.boundWrite(transferFrameTimeout)
 	if err := s.fw.json(protocol.TypeFileOffer, protocol.Offer{
 		Name: filepath.Base(src), Size: fi.Size(),
 	}); err != nil {
 		return err
 	}
 	var ack protocol.FileAck
+	s.boundRead(transferFrameTimeout)
 	if err := protocol.ReadJSON(s.rw, protocol.TypeFileAck, &ack); err != nil {
 		return err
 	}
@@ -325,6 +337,9 @@ func streamFile(ctx context.Context, r io.ReadSeeker, size, offset int64, fw *fr
 		if _, err := hash.Write(buf[:n]); err != nil {
 			return "", err
 		}
+		// Bound each chunk: a client that vanishes mid-download leaves this
+		// Write parked in the kernel, holding the single session slot.
+		fw.boundWrite(transferFrameTimeout)
 		if err := fw.write(protocol.TypeFileChunk, protocol.EncodeChunk(off, buf[:n])); err != nil {
 			return "", err
 		}

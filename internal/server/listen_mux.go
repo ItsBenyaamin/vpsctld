@@ -130,10 +130,30 @@ func (c *Core) ListenMux(ctx context.Context, dataDir, bind string, port int) (n
 			if err != nil {
 				return // listener closed
 			}
+			enableTCPKeepAlive(conn)
 			go c.handleConn(ctx, conn, tlsCfg)
 		}
 	}()
 	return ln, nil
+}
+
+// tcpKeepAlivePeriod is the idle time before the kernel probes a peer. A
+// vanished client (power loss, dropped Wi-Fi) then turns into a read error
+// instead of leaving a half-open socket holding the single session slot until
+// the app-level idle timeout.
+const tcpKeepAlivePeriod = 30 * time.Second
+
+// enableTCPKeepAlive arms kernel keepalive probes on an accepted connection.
+// Best-effort: transports without support (wrapped conns, tests) are ignored.
+func enableTCPKeepAlive(conn net.Conn) {
+	type keepAliver interface {
+		SetKeepAlive(bool) error
+		SetKeepAlivePeriod(time.Duration) error
+	}
+	if ka, ok := conn.(keepAliver); ok {
+		_ = ka.SetKeepAlive(true)
+		_ = ka.SetKeepAlivePeriod(tcpKeepAlivePeriod)
+	}
 }
 
 func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config) {
