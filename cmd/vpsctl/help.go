@@ -28,6 +28,14 @@ ADDRESS SELECTION
   otherwise the IP. If the preferred address fails, the other is tried
   automatically before giving up. --connect pins one for that invocation.
 
+  --dial-host <addr> is stronger: it dials exactly that address (a
+  DNS-spoof / bad-egress escape) while the certificate is still verified
+  against the enrolled domain. It applies to setup, shell, run, put and
+  get for that one invocation; "vpsctl set --dial-host" stores it in the
+  profile. The port is 443 and SNI stays the profile's Host, so an origin
+  fronted by nginx works even when the public DNS points elsewhere.
+  Write host:port to dial a non-standard port instead of 443.
+
 COMMANDS
   setup       Enroll a device against a server's client.enroll file.
               Asks for the connection passphrase, which decrypts the
@@ -85,6 +93,15 @@ EXAMPLES
 
   vpsctl shell --connect ip
       Open a shell, dialing the server's IP rather than its domain.
+
+  vpsctl shell --dial-host 203.0.113.7
+      Dial that exact address on 443 with the domain as SNI — the escape
+      hatch when the network stalls on the app port or public DNS points
+      at a proxy that breaks the connection. The certificate is still
+      verified against the enrolled domain.
+
+  vpsctl set --profile laptop --dial-host 203.0.113.7
+      Store that pin in the profile so every later command uses it.
 
   vpsctl run --profile laptop -- df -h /
       Report remote disk usage.

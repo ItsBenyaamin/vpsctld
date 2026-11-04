@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"vpscontroller/internal/client"
 	"vpscontroller/internal/config"
 	"vpscontroller/internal/display"
 	"vpscontroller/internal/vault"
@@ -292,6 +293,9 @@ func (m *model) saveField(i int, raw string) error {
 		}
 		pr.WSPath = v
 	case 4:
+		if err := client.ValidateDialHost(v); err != nil {
+			return err
+		}
 		pr.DialHostOverride = v
 	}
 	pr.UpdatedAt = nowUTC()
@@ -300,7 +304,7 @@ func (m *model) saveField(i int, raw string) error {
 
 func (m *model) toggleProfileBool(i int) {
 	p, ok := m.selectedProfile()
-	if !ok || i != 3 {
+	if !ok || i < 0 || i >= len(profileFields) || !profileFields[i].toggle {
 		return
 	}
 	d := m.store.Data()

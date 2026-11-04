@@ -82,6 +82,70 @@ func TestDialTargetsParameterBeatsProfile(t *testing.T) {
 	}
 }
 
+// A dial pin is the strongest instruction: it names exactly one address, so
+// the walk must not append the profile's own domain/IP as an in-dial
+// fallback. The cert identity stays the domain (dialServerName), and a bare
+// address dials 443 (the proxy/origin door the pin exists to reach).
+func TestDialTargetsHonorsDialPin(t *testing.T) {
+	base := vault.Profile{
+		Host: "edge.example.com", IP: "203.0.113.7",
+		ReverseProxy: true, Port: 8443,
+	}
+	pins := []struct {
+		name  string
+		apply func(*vault.Profile)
+		host  string
+		port  int
+	}{
+		{"session pin", func(p *vault.Profile) { p.ConnectDialHost = "198.51.100.9" }, "198.51.100.9", 443},
+		{"stored override", func(p *vault.Profile) { p.DialHostOverride = "198.51.100.9" }, "198.51.100.9", 443},
+		{"pin with explicit port", func(p *vault.Profile) { p.ConnectDialHost = "198.51.100.9:19996" }, "198.51.100.9", 19996},
+		{"pin by hostname", func(p *vault.Profile) { p.ConnectDialHost = "vps.internal" }, "vps.internal", 443},
+	}
+	for _, c := range pins {
+		t.Run(c.name, func(t *testing.T) {
+			p := base
+			c.apply(&p)
+			got := dialTargets(p, "")
+			if len(got) != 1 || got[0] != c.host {
+				t.Fatalf("dialTargets() = %v, want exactly [%s]", got, c.host)
+			}
+			if n := dialPort(p, got[0]); n != c.port {
+				t.Fatalf("dialPort(%q) = %d, want %d", got[0], n, c.port)
+			}
+			if sn := dialServerName(p, got[0]); sn != "edge.example.com" {
+				t.Fatalf("dialServerName() = %q, want the enrolled domain", sn)
+			}
+			if trustSystemFor(p, got[0]) {
+				t.Fatal("a dial pin must never widen TLS to system roots")
+			}
+		})
+	}
+}
+
+// The session pin (--dial-host) must beat the stored override for that
+// invocation, and both must beat the Connect preference.
+func TestDialPinPrecedence(t *testing.T) {
+	p := vault.Profile{
+		Host: "edge.example.com", IP: "203.0.113.7",
+		DialHostOverride: "198.51.100.9", ConnectDialHost: "198.51.100.10", Connect: "ip",
+	}
+	if got := p.DialHost(); got != "198.51.100.10" {
+		t.Fatalf("DialHost() = %q, want the session pin", got)
+	}
+	if got := p.DialPin(); got != "198.51.100.10" {
+		t.Fatalf("DialPin() = %q, want the session pin", got)
+	}
+	p.ConnectDialHost = ""
+	if got := p.DialHost(); got != "198.51.100.9" {
+		t.Fatalf("DialHost() = %q, want the stored override", got)
+	}
+	p.DialHostOverride = ""
+	if got := p.DialHost(); got != "203.0.113.7" {
+		t.Fatalf("DialHost() = %q, want the Connect ip pin", got)
+	}
+}
+
 // TestDialPort: the one-number port model. --port is the app port (bind +
 // every dial), except the reverse-proxied DOMAIN — that one address dials
 // 443, the proxy's standard port. Host==IP and domain-without-proxy profiles
@@ -502,5 +566,34 @@ func TestDialServerName(t *testing.T) {
 	bare := vault.Profile{IP: "10.0.0.1"}
 	if got := dialServerName(bare, bare.IP); got != bare.IP {
 		t.Fatalf("dialServerName(bare ip) = %q, want %q", got, bare.IP)
+	}
+}
+
+// A pin on 443 is the HTTPS/proxy door: the walk must order wsn first (its
+// Noise frames ride through an HTTP front) and drop raw tcp, exactly as the
+// reverse-proxied domain leg does. A pin on a custom port is a direct daemon
+// and keeps the normal tcp-first order.
+func TestDialPairsPinnedProxyPort(t *testing.T) {
+	p := vault.Profile{
+		Host: "edge.example.com", IP: "203.0.113.7", Port: 8443,
+		ConnectDialHost: "198.51.100.9",
+	}
+	pairs := dialPairs(p, "", "", nil)
+	if len(pairs) == 0 {
+		t.Fatal("no pairs")
+	}
+	if pairs[0].Addr != "198.51.100.9" || pairs[0].Proto != "wsn" {
+		t.Fatalf("first pair = %+v, want wsn on the pinned address", pairs[0])
+	}
+	for _, pr := range pairs {
+		if pr.Proto == "tcp" {
+			t.Fatalf("raw tcp kept on a 443 pin: %+v", pairs)
+		}
+	}
+
+	p.ConnectDialHost = "198.51.100.9:8443"
+	pairs = dialPairs(p, "", "", nil)
+	if len(pairs) == 0 || pairs[0].Proto != "tcp" {
+		t.Fatalf("custom-port pin lost the tcp-first order: %+v", pairs)
 	}
 }

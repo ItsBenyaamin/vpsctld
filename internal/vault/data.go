@@ -27,19 +27,36 @@ type Profile struct {
 	// profile state, so it never reaches the vault file or a LAN sync.
 	Connect string `json:"-"`
 
+	// ConnectDialHost is the per-invocation --dial-host pin: dial this address
+	// instead of resolving Host/IP, while the cert identity stays Host. Like
+	// Connect it is session-only — never serialized to the vault file.
+	ConnectDialHost string `json:"-"`
+
 	// DialProto pins the transport for single-dial entries (RunOnce/Put/Get)
 	// to one protocol ("tcp" etc). Session-only, like Connect — the
 	// retry/walk paths (retryRun/shellLoop) pin via their own arguments.
 	DialProto string `json:"-"`
 }
 
-// DialHost is the address to actually connect to: the explicit override when
-// set, else the Connect pin ("ip"/"domain"), else the domain (Host), else the
-// public IP. TLS identity is unaffected — that comes from IdentityHost, so
-// the cert is verified against the domain even when we dial by IP.
+// DialPin is the explicit "dial this exact address" pin, if any: the
+// per-invocation --dial-host first, then the stored profile override. The
+// value is host or host:port; empty when neither is set. TLS identity is
+// never taken from here — see IdentityHost.
+func (p Profile) DialPin() string {
+	if p.ConnectDialHost != "" {
+		return p.ConnectDialHost
+	}
+	return p.DialHostOverride
+}
+
+// DialHost is the address to actually connect to: the dial pin when set
+// (session --dial-host, then the stored profile override), else the Connect
+// pin ("ip"/"domain"), else the domain (Host), else the public IP. TLS
+// identity is unaffected — that comes from IdentityHost, so the cert is
+// verified against the domain even when we dial by an arbitrary address.
 func (p Profile) DialHost() string {
-	if p.DialHostOverride != "" {
-		return p.DialHostOverride
+	if pin := p.DialPin(); pin != "" {
+		return pin
 	}
 	switch p.Connect {
 	case "ip":

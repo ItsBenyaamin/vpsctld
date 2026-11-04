@@ -2,7 +2,10 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"strconv"
+	"strings"
 
 	"vpscontroller/internal/vault"
 )
@@ -43,8 +46,17 @@ func legFor(p vault.Profile, addr string) leg {
 		Port:        dialPort(p, addr),
 		ServerName:  dialServerName(p, addr),
 		TrustSystem: trustSystemFor(p, addr),
-		Proxied:     isDomainDial(p, addr),
+		Proxied:     isDomainDial(p, addr) || pinOnProxyPort(p),
 	}
+}
+
+// pinOnProxyPort reports whether the dial pin targets 443 — the standard
+// HTTPS door a proxy or origin front listens on. Such a leg behaves like a
+// proxied domain for ordering: raw tcp cannot traverse an HTTP front, and
+// wsn's Noise frames do, so wsn goes first.
+func pinOnProxyPort(p vault.Profile) bool {
+	pin := p.DialPin()
+	return pin != "" && pinPort(pin) == 443
 }
 
 // dialHostLeg is legFor on the address the profile actually connects to
@@ -55,7 +67,9 @@ func dialHostLeg(p vault.Profile) leg {
 }
 
 // dialTargets returns the addresses to try for a profile, in order.
-// Two pin styles, deliberately different:
+// Three pin styles, different precedence:
+//   - --dial-host (ConnectDialHost): hard single address — no failover within
+//     the pair walk (used for DNS-spoof / bad-egress cases).
 //   - connect PARAM non-empty ("domain"/"ip"): reorder preference, BOTH
 //     addresses kept — enroll/setup show and try a fallback (wsn design §3).
 //   - p.Connect FIELD set (pair-walk attempt pin): exactly that address —
@@ -65,6 +79,9 @@ func dialHostLeg(p vault.Profile) leg {
 // No pin (auto) prefers the domain when the server is reverse-proxied and
 // the IP otherwise.
 func dialTargets(p vault.Profile, connect string) []string {
+	if pin := p.DialPin(); pin != "" {
+		return []string{pinHost(pin)}
+	}
 	var domain, ip string
 	if p.Host != "" && p.Host != p.IP {
 		domain = p.Host
@@ -121,12 +138,65 @@ func dialTargets(p vault.Profile, connect string) []string {
 	return order
 }
 
+// pinHost and pinPort split a dial pin into its address and TCP port. Bare
+// addresses use 443 — the HTTPS/proxy door the pin exists to reach — and an
+// explicit host:port keeps that port, so a daemon on a custom port stays
+// reachable without a proxy.
+func pinHost(pin string) string {
+	if h, _, err := net.SplitHostPort(pin); err == nil && h != "" {
+		return h
+	}
+	return pin
+}
+
+func pinPort(pin string) int {
+	if _, ps, err := net.SplitHostPort(pin); err == nil {
+		if n, err := strconv.Atoi(ps); err == nil && n > 0 && n < 65536 {
+			return n
+		}
+	}
+	return 443
+}
+
+// ValidateDialHost checks the syntax of a --dial-host value without touching
+// the network: empty (unset), an IP literal, a bare hostname, or host:port.
+// It is safe to call from a UI goroutine; whether the address is reachable
+// and whether its certificate matches the pinned CA are settled by the dial.
+func ValidateDialHost(d string) error {
+	if d == "" {
+		return nil
+	}
+	host := d
+	if h, ps, err := net.SplitHostPort(d); err == nil {
+		n, err := strconv.Atoi(ps)
+		if err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("dial host %q has an invalid port", d)
+		}
+		host = h
+	} else if strings.Count(d, ":") > 1 {
+		// More than one colon without brackets is an unbracketed IPv6
+		// literal; accept it as a bare address.
+		host = d
+	}
+	if host == "" {
+		return fmt.Errorf("dial host %q is missing a host", d)
+	}
+	if strings.ContainsAny(host, " /") {
+		return fmt.Errorf("dial host %q is not an address", d)
+	}
+	return nil
+}
+
 // dialPort is the TCP port to dial for addr (the one-number port model):
 // the reverse-proxied DOMAIN dials 443 — the proxy's standard port — and
 // every other address dials the app port. A profile whose host is its own IP
 // (or has no distinct domain) never gets the 443 shortcut: there is no proxy
-// in front of a bare address.
+// in front of a bare address. A dial pin (--dial-host or the stored override)
+// bypasses the profile's address:port entirely, so it dials its own port.
 func dialPort(p vault.Profile, addr string) int {
+	if pin := p.DialPin(); pin != "" {
+		return pinPort(pin)
+	}
 	if p.ReverseProxy && addr == p.Host && p.Host != p.IP {
 		return 443
 	}
@@ -143,6 +213,11 @@ func isDomainDial(p vault.Profile, addr string) bool {
 // actually says a reverse proxy fronts the domain. Direct-domain profiles
 // stay pinned to ServerVerifyCA even though they dial a DNS name.
 func trustSystemFor(p vault.Profile, addr string) bool {
+	if p.DialPin() != "" {
+		// We are explicitly dialing an arbitrary address; never widen to
+		// system roots — the pinned CA is the whole point.
+		return false
+	}
 	return p.ReverseProxy && isDomainDial(p, addr)
 }
 
@@ -150,8 +225,13 @@ func trustSystemFor(p vault.Profile, addr string) bool {
 // The IP leg verifies the IP SAN and omits SNI: some paths (and one user's
 // new provider) drop a domain SNI sent to a non-standard port. The cert
 // carries both SANs under the same pinned CA, so this does not loosen
-// identity — only which SAN we match.
+// identity — only which SAN we match. A dial pin dials an address the
+// profile did not resolve; it carries the cert identity as SNI so TLS
+// verifies Host even though we connect to an arbitrary host/IP.
 func dialServerName(p vault.Profile, addr string) string {
+	if p.DialPin() != "" {
+		return p.IdentityHost()
+	}
 	if addr == p.IP && p.IP != "" && p.IP != p.Host {
 		return p.IP
 	}
@@ -204,9 +284,10 @@ func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto s
 	for _, addr := range addrs {
 		lg := legFor(p, addr)
 		hasIP := p.IP != "" && p.IP != p.Host
-		skipTCP := p.ReverseProxy && pinnedProto != "tcp" && lg.Proxied && hasIP
+		proxied := p.ReverseProxy || pinOnProxyPort(p)
+		skipTCP := proxied && pinnedProto != "tcp" && lg.Proxied && hasIP
 		legProtos := protos
-		if p.ReverseProxy && pinnedProto == "" && lg.Proxied {
+		if proxied && pinnedProto == "" && lg.Proxied {
 			legProtos = wsnFirst(protos)
 		}
 		for _, proto := range legProtos {

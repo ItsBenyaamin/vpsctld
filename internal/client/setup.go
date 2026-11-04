@@ -77,6 +77,7 @@ type SetupOpts struct {
 	NoiseFingerprint string // expected Noise fingerprint; requires Fingerprint
 	Add              bool   // enroll into an existing vault
 	Connect          string // "domain"/"ip"/"" — pins the address used for enrollment and stored on the profile
+	DialHost         string // dial this address for enrollment and store it on the profile
 	DeviceName       string // empty → prompt
 	Stdin            io.Reader
 	Stdout           io.Writer
@@ -120,6 +121,10 @@ func Setup(o SetupOpts) error {
 	if err != nil {
 		return err
 	}
+	// --dial-host is operator intent, not a one-off: keep it on the stored
+	// profile so later commands reach the same origin. The enrollment dial
+	// above already used it (setupTarget put it on the ephemeral profile).
+	profile.DialHostOverride = o.DialHost
 	store, err := setupStore(o, p, path, deviceName)
 	if err != nil {
 		return err
@@ -204,6 +209,7 @@ func setupTarget(o SetupOpts, p *Prompter, out io.Writer) (setupPlan, error) {
 	}
 	eph := setupEndpoint{Profile: vault.Profile{
 		Host: e.Host, IP: e.IP, ReverseProxy: e.ReverseProxy, Port: e.Port, Connect: connect,
+		DialHostOverride: o.DialHost, // profile-level DNS-spoof pin, stored with the profile
 	}}
 	eph.Targets = dialTargets(eph.Profile, connect)
 	if len(eph.Targets) > 0 {

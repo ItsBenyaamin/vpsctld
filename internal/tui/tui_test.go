@@ -1160,3 +1160,53 @@ func TestSettingsProfileEditSaves(t *testing.T) {
 		t.Fatalf("Host changed to %q — must stay read-only", p.Host)
 	}
 }
+
+// The profile settings' Dial host field writes the stored override (the
+// client then dials it on 443 with the enrolled domain as SNI) and rejects
+// malformed values before saving. It also proves the Reverse proxy toggle is
+// still reachable at its current index — an index drift here silently made
+// the toggle a no-op.
+func TestSettingsProfileDialHostAndToggle(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{ID: "vps", Name: "vps", Host: "example.com", IP: "203.0.113.7", Port: 8443}}
+		d.Settings.DefaultProfile = "vps"
+	})
+	tm, m := newTestModel(t, path)
+	boot(t, tm)
+	tm.Type("7")
+	// Settings → Profile.
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+	waitFor(t, tm, "Dial host")
+
+	// Save an address.
+	if err := m.saveField(4, "198.51.100.9"); err != nil {
+		t.Fatalf("save dial host: %v", err)
+	}
+	if err := m.saveField(4, "bad host/name"); err == nil {
+		t.Fatal("malformed dial host was accepted")
+	}
+
+	// Toggle is at index 2 in profileFields; it must actually flip.
+	p, ok := m.selectedProfile()
+	if !ok {
+		t.Fatal("no selected profile")
+	}
+	before := p.ReverseProxy
+	m.toggleProfileBool(2)
+	after, _ := m.selectedProfile()
+	if after.ReverseProxy == before {
+		t.Fatal("reverse-proxy toggle did nothing")
+	}
+
+	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	tm.WaitFinished(t, teatest.WithFinalTimeout(2*time.Second))
+
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if got := st.Data().Profiles[0].DialHostOverride; got != "198.51.100.9" {
+		t.Fatalf("stored dial host = %q, want 198.51.100.9", got)
+	}
+}

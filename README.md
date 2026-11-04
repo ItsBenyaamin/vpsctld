@@ -213,6 +213,33 @@ The other behavior worth knowing: if the domain's TLS identity fails
 falls back to `wsn` on the domain. An identity failure on the IP is
 terminal, because there is no proxy in that path to explain it.
 
+### When the network stalls on the app port
+
+Some ISPs and corporate middleboxes throttle or silently drop a long-lived
+TLS stream on a non-standard port (the classic symptom: a small command
+works, but an upload freezes around 16–64 KiB). The same server reached as
+ordinary HTTPS on 443 usually carries it fine.
+
+`--dial-host` is the escape hatch. It points the client at an exact address
+while the TLS identity stays the enrolled domain:
+
+```sh
+vpsctl put --profile laptop --dial-host 203.0.113.7 ./big.tar.gz /root/
+vpsctl set --profile laptop --dial-host 203.0.113.7   # persist it
+```
+
+What it changes: the dial address, and the port becomes `443` (the
+proxy/origin door) regardless of `--port`. What it does not change: SNI and
+certificate verification remain the profile's `--host`, against the pinned
+CA — so a man-in-the-middle at that address still fails.
+
+The address may be an IP literal or any hostname. Passing a hostname is
+effectively a per-profile DNS override (dial `vps.internal` while the cert
+says `vps.example.com`).
+
+`vpsctl setup --dial-host` does the same during enrollment, and the TUI
+Settings → Profile → *Dial host* field edits the stored value.
+
 ## 6. Putting nginx in front
 
 ### Direct (no proxy)

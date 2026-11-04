@@ -91,10 +91,10 @@ func fail(err error) (int, error) { return client.ExitCode(err), err }
 
 // unlock prompts for the vault password and resolves the requested profile
 // plus its cached verifier (Argon2id once per CLI invocation — spec §6.2).
-// connect pins the dial address ("domain"/"ip"/"") by storing it on the
-// in-memory copy only — it is never persisted, so it cannot leak into the
-// vault or a sync.
-func unlock(p *client.Prompter, profileName, connect string) (*vault.Store, vault.Profile, []byte, error) {
+// connect pins the dial address ("domain"/"ip"/"") and connectDialHost pins a
+// single spoofed address, both on the in-memory copy only — never persisted,
+// so they cannot leak into the vault or a sync.
+func unlock(p *client.Prompter, profileName, connect, connectDialHost string) (*vault.Store, vault.Profile, []byte, error) {
 	s, err := client.OpenVault(p)
 	if err != nil {
 		return nil, vault.Profile{}, nil, err
@@ -105,6 +105,7 @@ func unlock(p *client.Prompter, profileName, connect string) (*vault.Store, vaul
 		return nil, vault.Profile{}, nil, err
 	}
 	prof.Connect = connect
+	prof.ConnectDialHost = connectDialHost
 	return s, prof, authKDF(prof), nil
 }
 
@@ -139,6 +140,35 @@ func checkConnect(c string) error {
 	default:
 		return fmt.Errorf("unsupported connect target: %q (want domain or ip)", c)
 	}
+}
+
+func dialHostFlag(fs *flag.FlagSet) *string {
+	return fs.String("dial-host", "", "dial this address, or host:port, instead of host/ip (cert identity unchanged)")
+}
+
+// checkDialHost validates --dial-host: syntax via client.ValidateDialHost,
+// plus a resolution check — the pin sends a known name somewhere else (DNS
+// override), and a name that resolves nowhere would just burn the dial
+// deadline. The PINNED CA still has to accept the certificate, so a wrong
+// target fails the handshake rather than silently weakening identity.
+func checkDialHost(d string) error {
+	if err := client.ValidateDialHost(d); err != nil {
+		return err
+	}
+	if d == "" {
+		return nil
+	}
+	host := d
+	if h, _, err := net.SplitHostPort(d); err == nil {
+		host = h
+	}
+	if net.ParseIP(host) != nil {
+		return nil
+	}
+	if _, err := net.LookupHost(host); err != nil {
+		return fmt.Errorf("--dial-host %q does not resolve", d)
+	}
+	return nil
 }
 
 // stdinIsTTY reports whether r is an interactive terminal — gates the
@@ -203,11 +233,12 @@ type cmdSession struct {
 	verifier []byte
 }
 
-// openSession resolves the dial pins (--connect/--protocol, prompted when
-// stdin is a TTY and the flag is empty — promptDial=false skips it, for
-// one-shot transfers and renew), unlocks the vault, and selects the
-// profile, deriving the verifier once per invocation (Argon2id, spec §6.2).
-func openSession(stdin io.Reader, stdout io.Writer, profileFlag, connect, pin string, promptDial bool) (*cmdSession, error) {
+// openSession resolves the dial pins (--connect/--protocol/--dial-host,
+// prompted when stdin is a TTY and the flag is empty — promptDial=false
+// skips it, for one-shot transfers and renew), unlocks the vault, and
+// selects the profile, deriving the verifier once per invocation (Argon2id,
+// spec §6.2).
+func openSession(stdin io.Reader, stdout io.Writer, profileFlag, connect, pin, connectDialHost string, promptDial bool) (*cmdSession, error) {
 	p := client.NewPrompter(stdin, stdout)
 	if promptDial {
 		var err error
@@ -216,7 +247,7 @@ func openSession(stdin io.Reader, stdout io.Writer, profileFlag, connect, pin st
 			return nil, err
 		}
 	}
-	s, prof, verifier, err := unlock(p, profileFlag, connect)
+	s, prof, verifier, err := unlock(p, profileFlag, connect, connectDialHost)
 	if err != nil {
 		return nil, err
 	}
@@ -234,15 +265,19 @@ func cmdSetup(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	noiseFP := fs.String("noise-fingerprint", "", "expected Noise SHA-256 (requires --fingerprint)")
 	add := fs.Bool("add", false, "enroll this machine as another device")
 	connect := connectFlag(fs)
+	dialHost := fs.String("dial-host", "", "dial this address for enrollment (cert identity unchanged)")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if err := checkConnect(*connect); err != nil {
 		return 1, err
 	}
+	if err := checkDialHost(*dialHost); err != nil {
+		return 1, err
+	}
 	if err := client.Setup(client.SetupOpts{
 		EnrollPath: *enroll, Fingerprint: *fp, NoiseFingerprint: *noiseFP,
-		Add: *add, Connect: *connect,
+		Add: *add, Connect: *connect, DialHost: *dialHost,
 		Stdin: stdin, Stdout: stdout,
 	}); err != nil {
 		return fail(err)
@@ -284,6 +319,9 @@ func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	}
 	if *port != 0 && (*port < 1 || *port > 65535) {
 		return 1, errors.New("--port must be between 1 and 65535")
+	}
+	if err := checkDialHost(*dialHost); err != nil {
+		return 1, err
 	}
 	var rp bool
 	if *reverseProxy != "" {
@@ -347,6 +385,7 @@ func cmdShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	profile := fs.String("profile", "", "profile name")
 	pin := pinFlag(fs)
 	connect := connectFlag(fs)
+	dialHost := dialHostFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
@@ -356,7 +395,10 @@ func cmdShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if err := checkConnect(*connect); err != nil {
 		return 1, err
 	}
-	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, true)
+	if err := checkDialHost(*dialHost); err != nil {
+		return 1, err
+	}
+	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, *dialHost, true)
 	if err != nil {
 		return fail(err)
 	}
@@ -379,6 +421,7 @@ func cmdRun(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	profile := fs.String("profile", "", "profile name")
 	pin := pinFlag(fs)
 	connect := connectFlag(fs)
+	dialHost := dialHostFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
@@ -388,11 +431,14 @@ func cmdRun(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	if err := checkConnect(*connect); err != nil {
 		return 1, err
 	}
+	if err := checkDialHost(*dialHost); err != nil {
+		return 1, err
+	}
 	cmdArgs := fs.Args()
 	if len(cmdArgs) == 0 {
-		return 1, errors.New("usage: vpsctl run --profile <p> [--protocol X] -- cmd")
+		return 1, errors.New("usage: vpsctl run --profile <p> [--protocol X] [--dial-host addr] -- cmd")
 	}
-	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, true)
+	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, *dialHost, true)
 	if err != nil {
 		return fail(err)
 	}
@@ -431,6 +477,7 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	profile := fs.String("profile", "", "profile name")
 	pin := pinFlag(fs)
 	connect := connectFlag(fs)
+	dialHost := dialHostFlag(fs)
 	var zipFolder *bool
 	var zipMode *string
 	if isPut {
@@ -444,6 +491,9 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		return 1, err
 	}
 	if err := checkConnect(*connect); err != nil {
+		return 1, err
+	}
+	if err := checkDialHost(*dialHost); err != nil {
 		return 1, err
 	}
 	mode := client.ConflictRefuse
@@ -461,13 +511,13 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	pos := fs.Args()
 	if len(pos) == 0 || len(pos) > 2 {
 		if isPut {
-			return 1, fmt.Errorf("usage: vpsctl put --profile <p> [--protocol X] [--zip [--zip-mode refuse|merge|replace]] <local> [remote]")
+			return 1, fmt.Errorf("usage: vpsctl put --profile <p> [--protocol X] [--zip [--zip-mode refuse|merge|replace]] [--dial-host addr] <local> [remote]")
 		}
-		return 1, fmt.Errorf("usage: vpsctl get --profile <p> [--protocol X] <remote> [local]")
+		return 1, fmt.Errorf("usage: vpsctl get --profile <p> [--protocol X] [--dial-host addr] <remote> [local]")
 	}
 	// One-shot transfers skip the interactive dial prompt (pipes and e2e
 	// stay prompt-free anyway).
-	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, false)
+	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, *dialHost, false)
 	if err != nil {
 		return fail(err)
 	}
@@ -543,7 +593,7 @@ func cmdRenew(ctx context.Context, args []string, stdin io.Reader, stdout io.Wri
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	cs, err := openSession(stdin, stdout, *profile, "", "", false)
+	cs, err := openSession(stdin, stdout, *profile, "", "", "", false)
 	if err != nil {
 		return fail(err)
 	}
@@ -867,8 +917,20 @@ func cmdPurge(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 		fmt.Fprintln(stdout, "cancelled — vault kept")
 		return 0, nil
 	}
-	if err := os.RemoveAll(filepath.Dir(path)); err != nil {
+	// Remove the vault and its lock file, then the directory only if purge
+	// emptied it: the config directory can hold unrelated files, and
+	// RemoveAll on the parent would delete those too — with no undo.
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fail(err)
+	}
+	if err := os.Remove(path + ".lock"); err != nil && !os.IsNotExist(err) {
+		return fail(err)
+	}
+	dir := filepath.Dir(path)
+	if entries, rerr := os.ReadDir(dir); rerr == nil && len(entries) == 0 {
+		if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+			return fail(err)
+		}
 	}
 	fmt.Fprintf(stdout, "removed %s\n", path)
 	return 0, nil
