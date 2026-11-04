@@ -29,6 +29,19 @@ const (
 	// MessageSizeLimit, so every handshake frame enforces this cap.
 	maxDatagram = 1100
 
+	// handshakeFrameWide is the [2B BE len] escape value: a frame whose
+	// length prefix equals this carries the real length in four following
+	// bytes, so a one-shot bulk reply can exceed the 16-bit prefix. msg1
+	// never uses it (it stays bounded by maxDatagram on both ends), and a
+	// legacy peer that cannot read it is one that never sent a bulk reply
+	// either — the shape preserves byte-compat for every exchange that
+	// existed before the bulk one-shot.
+	handshakeFrameWide = 0xFFFF
+	// maxHandshakeExt bounds a wide handshake frame (a one-shot bulk reply
+	// is at most the server's maxHTTPResponse). Matches the one-shot client
+	// reply reader in client/httpbulk.go.
+	maxHandshakeExt = 64 << 20
+
 	// maxChunk is the largest plaintext sealed into one stream frame; wire
 	// frame = [2B BE len][noise message].
 	maxChunk = 16 << 10
@@ -261,9 +274,7 @@ func (s *Stream) readFrame() ([]byte, error) {
 		return nil, fmt.Errorf("noiseconn: frame authentication failed: %w", err)
 	}
 	return pt, nil
-}
-
-// writeHandshakeFrame writes [2B BE len][message], bounded by maxDatagram.
+}// writeHandshakeFrame writes [2B BE len][message], bounded by maxDatagram.
 func writeHandshakeFrame(w io.Writer, msg []byte) error {
 	if len(msg) == 0 || len(msg) > maxDatagram {
 		return fmt.Errorf("noiseconn: handshake frame of %d bytes out of range", len(msg))
@@ -274,13 +285,60 @@ func writeHandshakeFrame(w io.Writer, msg []byte) error {
 	return writeFull(w, buf)
 }
 
+// writeHandshakeFrameWide writes msg in the extensible shape: small frames
+// keep the bare [2B len][msg] layout; anything larger emits the 0xFFFF
+// escape ([2B 0xFFFF][4B BE len][msg]) so a one-shot bulk reply can carry
+// its full size under one frame. Legacy readers never see it unless their
+// peer actually ships a wide frame — no retreat for existing flows.
+func writeHandshakeFrameWide(w io.Writer, msg []byte) error {
+	if len(msg) == 0 {
+		return fmt.Errorf("noiseconn: empty handshake frame")
+	}
+	if len(msg) > maxHandshakeExt {
+		return fmt.Errorf("noiseconn: handshake frame of %d bytes out of range", len(msg))
+	}
+	if len(msg) <= maxDatagram {
+		return writeHandshakeFrame(w, msg)
+	}
+	var hdr [6]byte
+	binary.BigEndian.PutUint16(hdr[:2], handshakeFrameWide)
+	binary.BigEndian.PutUint32(hdr[2:], uint32(len(msg)))
+	if err := writeFull(w, hdr[:]); err != nil {
+		return err
+	}
+	return writeFull(w, msg)
+}
+
+// readHandshakeFrame reads one handshake frame bounded by maxDatagram (msg1
+// sites: the server's request split and tests).
 func readHandshakeFrame(r io.Reader) ([]byte, error) {
+	return readHandshakeFrameUpTo(r, maxDatagram)
+}
+
+// readHandshakeFrameUpTo reads one handshake frame, honoring the 0xFFFF
+// escape up to limit bytes.
+func readHandshakeFrameUpTo(r io.Reader, limit int) ([]byte, error) {
 	var hdr [2]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
 	}
 	n := binary.BigEndian.Uint16(hdr[:])
-	if n == 0 || n > maxDatagram {
+	if n == handshakeFrameWide {
+		var wide [4]byte
+		if _, err := io.ReadFull(r, wide[:]); err != nil {
+			return nil, err
+		}
+		size := binary.BigEndian.Uint32(wide[:])
+		if size == 0 || int(size) > limit {
+			return nil, fmt.Errorf("noiseconn: handshake frame of %d bytes out of range", size)
+		}
+		msg := make([]byte, size)
+		if _, err := io.ReadFull(r, msg); err != nil {
+			return nil, err
+		}
+		return msg, nil
+	}
+	if n == 0 || int(n) > limit {
 		return nil, fmt.Errorf("noiseconn: handshake frame of %d bytes out of range", n)
 	}
 	msg := make([]byte, n)

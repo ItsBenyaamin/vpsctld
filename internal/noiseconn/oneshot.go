@@ -14,8 +14,10 @@ import (
 // msg1 carries no payload; the request payload is sealed beside it under
 // HKDF(verifier, transcript) — the transcript (Noise h right after msg1) is
 // public on the wire, so the key also mixes in the verifier only both sides
-// know. The response frames ride inside msg2's Noise payload (encrypted
-// under keys an observer cannot derive).
+// know. Response frames ride inside msg2's Noise payload when they are
+// small; the one-shot bulk reply (larger than flynn/noise's MaxMsgLen) rides
+// beside msg2, sealed under the same key at nonce 1 (the request used nonce
+// 0 — one seal per key+nonce, never two).
 
 // oneshotKeyInfo labels the HKDF expansion of (verifier, transcript) into the
 // one-shot request-payload key (plan T13).
@@ -27,11 +29,15 @@ func SealKey(verifier, transcript []byte) ([]byte, error) {
 }
 
 // ClientOneShot is one request's IK state: msg1 already written, payload
-// sealed beside it, msg2 consumed from the response body.
+// sealed beside it, msg2 (plus an optional bulk sidecar frame) consumed from
+// the response body. key is the shared seal key derived right after msg1 —
+// the fixed one-script transcript point — saved so Finish, which runs after
+// msg2 has moved h, still opens under the same key.
 type ClientOneShot struct {
 	hs       *noise.HandshakeState
 	verifier []byte
 	msg1     []byte
+	key      []byte
 }
 
 // NewClientOneShot starts a fresh handshake (fresh ephemeral per call —
@@ -45,7 +51,11 @@ func NewClientOneShot(clientStatic *noise.DHKey, serverStaticPub [32]byte, verif
 	if err != nil {
 		return nil, errHandshake(err)
 	}
-	return &ClientOneShot{hs: hs, verifier: verifier, msg1: msg1}, nil
+	key, err := SealKey(verifier, hs.ChannelBinding())
+	if err != nil {
+		return nil, err
+	}
+	return &ClientOneShot{hs: hs, verifier: verifier, msg1: msg1, key: key}, nil
 }
 
 // Transcript is the channel binding pinned right after msg1 — what the
@@ -55,13 +65,13 @@ func (c *ClientOneShot) Transcript() []byte {
 	return c.hs.ChannelBinding()
 }
 
+// oneShotRespNonce is the sidecar nonce: the request sealed at nonce 0, the
+// reply at nonce 1 — same key, never the same nonce.
+const oneShotRespNonce = 1
+
 // Body builds the request body: framed msg1 ‖ sealed payload.
 func (c *ClientOneShot) Body(payload []byte) ([]byte, error) {
-	key, err := SealKey(c.verifier, c.hs.ChannelBinding())
-	if err != nil {
-		return nil, err
-	}
-	pa, err := NewPacketAEAD(key)
+	pa, err := NewPacketAEAD(c.key)
 	if err != nil {
 		return nil, err
 	}
@@ -73,11 +83,13 @@ func (c *ClientOneShot) Body(payload []byte) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// Finish consumes the response body (framed msg2) and returns the response
-// frames decrypted from msg2's payload. A wrong pinned server key or a
+// Finish consumes the response body and returns the response frames: the
+// inline shape (frames inside msg2) or the bulk sidecar shape (msg2 empty,
+// frames in a trailing wide AEAD frame). A wrong pinned server key or a
 // tampered response fails here.
 func (c *ClientOneShot) Finish(respBody []byte) ([]byte, error) {
-	msg2, err := readHandshakeFrame(bytes.NewReader(respBody))
+	r := bytes.NewReader(respBody)
+	msg2, err := readHandshakeFrameUpTo(r, maxHandshakeExt)
 	if err != nil {
 		return nil, err
 	}
@@ -88,13 +100,26 @@ func (c *ClientOneShot) Finish(respBody []byte) ([]byte, error) {
 	if cs1 == nil || cs2 == nil {
 		return nil, errHandshake(errors.New("handshake incomplete"))
 	}
-	return payload, nil
+	if r.Len() == 0 {
+		return payload, nil // the legacy inline reply
+	}
+	sealed, err := readHandshakeFrameUpTo(r, maxHandshakeExt)
+	if err != nil {
+		return nil, err
+	}
+	pa, err := NewPacketAEAD(c.key)
+	if err != nil {
+		return nil, err
+	}
+	return pa.Open(oneShotRespNonce, sealed)
 }
 
-// ServerOneShot is one request's responder state.
+// ServerOneShot is one request's responder state; key is pinned like the
+// client's (same derivation point, both sides agree).
 type ServerOneShot struct {
 	hs       *noise.HandshakeState
 	verifier []byte
+	key      []byte
 }
 
 // NewServerOneShot completes the responder half of msg1 and returns the
@@ -114,7 +139,11 @@ func NewServerOneShot(msg1 []byte, serverStatic *noise.DHKey, verifier []byte) (
 	}
 	var pub [32]byte
 	copy(pub[:], peer)
-	return &ServerOneShot{hs: hs, verifier: verifier}, pub, nil
+	key, err := SealKey(verifier, hs.ChannelBinding())
+	if err != nil {
+		return nil, zero, err
+	}
+	return &ServerOneShot{hs: hs, verifier: verifier, key: key}, pub, nil
 }
 
 // Transcript mirrors ClientOneShot.Transcript.
@@ -125,26 +154,44 @@ func (s *ServerOneShot) Transcript() []byte {
 // OpenRequest decrypts the sealed request payload (keyed by verifier +
 // transcript — a wrong verifier fails authentication here).
 func (s *ServerOneShot) OpenRequest(sealed []byte) ([]byte, error) {
-	key, err := SealKey(s.verifier, s.hs.ChannelBinding())
-	if err != nil {
-		return nil, err
-	}
-	pa, err := NewPacketAEAD(key)
+	pa, err := NewPacketAEAD(s.key)
 	if err != nil {
 		return nil, err
 	}
 	return pa.Open(0, sealed)
 }
 
-// Respond seals frames into msg2's Noise payload and returns the framed
-// msg2 — the entire HTTP response body.
+// Respond seals the reply frames and returns the entire HTTP response body.
+// Small replies ride inside msg2's Noise payload (the pre-bulk shape); a
+// one-shot bulk reply exceeds MaxMsgLen, so msg2 stays payload-empty while
+// the frames ride beside it in a wide AEAD sidecar frame (unsealed by
+// Finish's trailing-bytes branch).
 func (s *ServerOneShot) Respond(frames []byte) ([]byte, error) {
-	msg2, _, _, err := s.hs.WriteMessage(nil, frames)
+	if len(frames)+128 <= noise.MaxMsgLen {
+		msg2, _, _, err := s.hs.WriteMessage(nil, frames)
+		if err != nil {
+			return nil, errHandshake(err)
+		}
+		var b bytes.Buffer
+		if err := writeHandshakeFrameWide(&b, msg2); err != nil {
+			return nil, err
+		}
+		return b.Bytes(), nil
+	}
+	pa, err := NewPacketAEAD(s.key)
+	if err != nil {
+		return nil, err
+	}
+	sidecar := pa.Seal(oneShotRespNonce, frames)
+	msg2, _, _, err := s.hs.WriteMessage(nil, nil)
 	if err != nil {
 		return nil, errHandshake(err)
 	}
 	var b bytes.Buffer
 	if err := writeHandshakeFrame(&b, msg2); err != nil {
+		return nil, err
+	}
+	if err := writeHandshakeFrameWide(&b, sidecar); err != nil {
 		return nil, err
 	}
 	return b.Bytes(), nil
