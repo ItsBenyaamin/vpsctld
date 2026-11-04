@@ -522,6 +522,12 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		return fail(err)
 	}
 	defer cs.close()
+	// Transfers honor the --protocol pin the way run/shell do: without it
+	// the pin never reaches the transfer's failover walk, so a `put
+	// --protocol http` bulk command would silently walk every transport.
+	if cs.pin != "" {
+		cs.profile.DialProto = cs.pin
+	}
 	progress := func(done, total int64) {
 		fmt.Fprintf(stderr, "\r%d/%d bytes", done, total)
 	}
