@@ -209,6 +209,13 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 	if !fi.Mode().IsRegular() {
 		return errors.New("not a regular file — refused")
 	}
+	// The one-shot bulk carriage: --protocol http opts the transfer into a
+	// single sealed POST (httpbulk.go) — the escape for paths whose WebSocket
+	// bulk is clamped by mid-flow inspection while plain HTTP bodies pass.
+	if p.DialProto == "http" {
+		return putHTTP(ctx, p, verifier, src, fi.Size(), filepath.Base(localPath), remotePath,
+			false, "", opts)
+	}
 	return putStream(ctx, p, verifier, src, fi.Size(), filepath.Base(localPath), remotePath,
 		false, "", opts)
 }
@@ -220,6 +227,12 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 func putStream(ctx context.Context, p vault.Profile, verifier []byte, src io.ReadSeeker,
 	size int64, name, remotePath string, unzip bool, zipMode string,
 	opts TransferOptions) error {
+	// PutArchive inherits the bulk escape the same way Put opts in: one
+	// sealed POST carries the whole archive (unzip/zipMode reach the server
+	// through the Hello).
+	if p.DialProto == "http" {
+		return putHTTP(ctx, p, verifier, src, size, name, remotePath, unzip, zipMode, opts)
+	}
 	for attempt := 1; ; attempt++ {
 		err := putStreamOnce(ctx, p, verifier, src, size, name, remotePath, unzip, zipMode, opts)
 		if err == nil {
@@ -337,6 +350,11 @@ func putStreamOnce(ctx context.Context, p vault.Profile, verifier []byte, src io
 // Get downloads with resume across stalled attempts: the local partial file
 // is the resume state, so a stalled read is retried instead of hanging.
 func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, localPath string, opts TransferOptions) error {
+	// One-shot bulk download (httpbulk.go): --protocol http rides the clear
+	// POST/reply pair instead of the clamp-prone WebSocket bulk.
+	if p.DialProto == "http" {
+		return getHTTP(ctx, p, verifier, remotePath, localPath, opts)
+	}
 	for attempt := 1; ; attempt++ {
 		err := getOnce(ctx, p, verifier, remotePath, localPath, opts)
 		if err == nil {

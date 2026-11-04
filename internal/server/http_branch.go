@@ -27,13 +27,18 @@ import (
 
 func init() { setBranchHTTP((*Core).handleHTTPClear) }
 
-// maxHTTPBody bounds one request before authentication. The clear transport
-// only carries short run commands; large file bodies use the TLS sessions.
-const maxHTTPBody = 1 << 20
+// maxHTTPBody bounds one request before authentication. A clear-transport
+// one-shot carries a bounded run command — and since the one-shot put bulk
+// extension (below), an entire staged upload whose whole sealed body still
+// has to fit: the cap stays an order of magnitude under the config transfer
+// cap so a budget-blocked peer cannot push unbounded memory through.
+const maxHTTPBody = 64 << 20
 
 // maxHTTPResponse bounds the buffered reply so a command cannot make the
-// daemon hold arbitrary output in memory before it is sealed.
-const maxHTTPResponse = 16 << 20
+// daemon hold arbitrary output in memory before it is sealed. One-shot get
+// streams the whole offered file inside msg2, so this cap — not
+// MaxTransferBytes — bounds what a one-shot download can carry.
+const maxHTTPResponse = 64 << 20
 
 func (c *Core) handleHTTPClear(ctx context.Context, conn net.Conn, br *bufio.Reader) error {
 	// classification window over — the request/server timeouts take over.
@@ -124,14 +129,24 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		c.authFail(hostOf(r.RemoteAddr)) // H1: sealed payload fails to open
 		return
 	}
-	h, err := parseHTTPPayload(so.Transcript(), plaintext, c.verifier)
+	h, rest, err := parseHTTPPayload(so.Transcript(), plaintext, c.verifier)
 	if err != nil {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		log.Printf("authentication failed from %s: %v", hostOf(r.RemoteAddr), err)
 		c.authFail(hostOf(r.RemoteAddr)) // H1: transcript HMAC failure
 		return
 	}
+	// The one-shot transfer bulk extension: a put session reads its
+	// FileOffer/Chunk/Done frames from the client's leftover payload; a get
+	// session synthesizes its resume ack from the Hello (the write-only
+	// client cannot ship one) and files its chunks straight into the
+	// response. run/shell keep the write-only rw (their one request has no
+	// post-Hello frames).
 	resp := &respConn{}
+	rw := &oneShotDataConn{wr: resp, rd: bytes.NewReader(rest)}
+	if h.Session == "get" {
+		rw = &oneShotDataConn{wr: resp, rd: bytes.NewReader(rest), synth: oneShotFileAck(h.Offset)}
+	}
 	fw := newFrameWriter(resp)
 	meta := ConnMeta{
 		PassphraseOK: true, // HMAC(verifier, transcript) proven above
@@ -140,7 +155,7 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		NoisePeer:    peer,
 		ClientIP:     hostOf(r.RemoteAddr),
 	}
-	_ = c.serveAfterHello(connCtx{ctx: ctx, fw: fw, rw: resp, h: h}, meta, msg1)
+	_ = c.serveAfterHello(connCtx{ctx: ctx, fw: fw, rw: rw, h: h}, meta, msg1)
 
 	body2, err := so.Respond(resp.Bytes())
 	if err != nil {
@@ -178,42 +193,47 @@ func (c *Core) acceptOneShot(msg1 []byte) (*noiseconn.ServerOneShot, [32]byte, e
 func seenKey(msg1 []byte) [32]byte {
 	n := min(len(msg1), 32)
 	return sha256.Sum256(msg1[:n])
-}
-
-// parseHTTPPayload validates the sealed payload frames: the transcript HMAC
-// (auth as strong as the TLS challenge) then a strict Hello.
-func parseHTTPPayload(transcript, plaintext, verifier []byte) (protocol.Hello, error) {
+}// parseHTTPPayload validates the sealed payload frames: the transcript HMAC
+// (auth as strong as the TLS challenge) then a strict Hello. The bytes after
+// the Hello are returned as rest — one-shot put carries the transfer's
+// FileOffer/Chunk/Done frames there, and serveHTTPClear replays them to the
+// put handler from memory.
+func parseHTTPPayload(transcript, plaintext, verifier []byte) (protocol.Hello, []byte, error) {
 	var zero protocol.Hello
 	r := bytes.NewReader(plaintext)
 	typ, mac, err := protocol.ReadFrame(r)
 	if err != nil {
-		return zero, fmt.Errorf("%w: response frame read: %w", errAuthFailed, err)
+		return zero, nil, fmt.Errorf("%w: response frame read: %w", errAuthFailed, err)
 	}
 	if typ != protocol.TypeResponse {
-		return zero, fmt.Errorf("%w: frame type=%#x, want response", errAuthFailed, byte(typ))
+		return zero, nil, fmt.Errorf("%w: frame type=%#x, want response", errAuthFailed, byte(typ))
 	}
 	if !auth.Verify(verifier, transcript, mac) {
 		// The expected value is never logged (audit L-1): auth logs must
 		// not become an oracle for the verifier-derived HMAC.
-		return zero, fmt.Errorf("%w: hmac mismatch transcript=%x got=%x (len %d, want 32)",
+		return zero, nil, fmt.Errorf("%w: hmac mismatch transcript=%x got=%x (len %d, want 32)",
 			errAuthFailed, transcript, mac, len(mac))
 	}
 	typ, helloJSON, err := protocol.ReadFrame(r)
 	if err != nil || typ != protocol.TypeHello {
 		// err may be nil when only the type is wrong; %v keeps the message flat.
-		return zero, fmt.Errorf("%w: hello frame: type=%#x err=%v", errAuthFailed, byte(typ), err)
+		return zero, nil, fmt.Errorf("%w: hello frame: type=%#x err=%v", errAuthFailed, byte(typ), err)
 	}
 	// Round-trip through ReadJSON so the strict Hello validation (op_id,
 	// ts) is one code path for every transport.
 	var buf bytes.Buffer
 	if err := protocol.WriteFrame(&buf, protocol.TypeHello, helloJSON); err != nil {
-		return zero, err
+		return zero, nil, err
 	}
 	var h protocol.Hello
 	if err := protocol.ReadJSON(&buf, protocol.TypeHello, &h); err != nil {
-		return zero, err
+		return zero, nil, err
 	}
-	return h, nil
+	rest, err := io.ReadAll(r)
+	if err != nil {
+		return zero, nil, err
+	}
+	return h, rest, nil
 }
 
 // respConn collects response frames in memory — the rw an http one-shot
@@ -231,3 +251,55 @@ func (r *respConn) Write(p []byte) (int, error) {
 }
 func (r *respConn) Close() error  { return nil }
 func (r *respConn) Bytes() []byte { return r.buf.Bytes() }
+
+// WatchLossFree reports that reader loss cannot happen — there is no live
+// client socket to watch; session.watchLoss skips these conns so a one-shot
+// reader winding down is never mistaken for a vanished peer.
+func (r *respConn) WatchLossFree() bool { return true }
+
+// oneShotDataConn is an http one-shot rw for the bulk put/get sessions: reads
+// come from the client's leftover sealed payload frames, writes go into the
+// one-shot response through the shared respConn so the whole reply is inside
+// msg2. When the payload reader drains without FileDone (put truncated
+// client-side or framing broke), reads hit EOF and the handler fails the way
+// a vanished session client would. one-shot get reads nothing but its
+// resume ack: it is synthesized from the Hello's offset (oneShotFileAck).
+type oneShotDataConn struct {
+	wr    *respConn
+	rd    io.Reader
+	synth []byte
+}
+
+func (r *oneShotDataConn) Read(p []byte) (int, error) {
+	if len(r.synth) > 0 {
+		n := min(len(r.synth), len(p))
+		copy(p, r.synth[:n])
+		r.synth = r.synth[n:]
+		return n, nil
+	}
+	if r.rd != nil {
+		return r.rd.Read(p)
+	}
+	return 0, io.EOF
+}
+
+func (r *oneShotDataConn) Write(p []byte) (int, error) { return r.wr.Write(p) }
+func (r *oneShotDataConn) Close() error { return nil }
+func (r *oneShotDataConn) Bytes() []byte {
+	return r.wr.Bytes()
+}
+
+// WatchLossFree: same as respConn — no client socket to watch.
+func (r *oneShotDataConn) WatchLossFree() bool { return true }
+
+// oneShotFileAck frames the resume ack a one-shot get synthesizes from the
+// Hello (the write-only client cannot deliver a FileAck over the wire). It
+// is the same TLS-session ack frame shape, so handleGet's normal read path
+// receives it.
+func oneShotFileAck(offset int64) []byte {
+	var b bytes.Buffer
+	if err := protocol.WriteJSON(&b, protocol.TypeFileAck, protocol.FileAck{Offset: offset}); err != nil {
+		return nil
+	}
+	return b.Bytes()
+}

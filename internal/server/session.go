@@ -51,11 +51,12 @@ func (s session) fail(msg string, code int) error {
 
 // watchLoss cancels when the client disappears: any read error means the
 // peer is gone, and a ctx-bound child must not outlive the session (a lost
-// client otherwise leaves a silent command running forever). respConn (HTTP
-// one-shot) is write-only — its Read is immediate EOF, so watching there
-// would kill every command; those requests carry their own cancellation.
+// client otherwise leaves a silent command running forever). Conns whose
+// garbage reads are in-memory rather than a live socket — the http one-shot
+// rw — report WatchLossFree and are skipped; those requests carry their own
+// cancellation.
 func (s session) watchLoss(cancel context.CancelFunc) {
-	if _, writeOnly := s.rw.(*respConn); writeOnly {
+	if c, ok := s.rw.(interface{ WatchLossFree() bool }); ok && c.WatchLossFree() {
 		return
 	}
 	go func() {
