@@ -7,6 +7,8 @@ import (
 	"os"
 	"time"
 
+	"vpscontroller/internal/hardening"
+	"vpscontroller/internal/noiseconn"
 	"vpscontroller/internal/protocol"
 )
 
@@ -52,7 +54,11 @@ func openSession(rw io.ReadWriteCloser, verifier []byte, hello protocol.Hello) (
 	go func() {
 		s, err := Open(rw, verifier, hello)
 		if err == nil {
-			err = awaitAck(rw)
+			var caps []string
+			caps, err = awaitAckCaps(rw)
+			if err == nil {
+				err = enableHardened(rw, caps)
+			}
 		}
 		done <- opened{s: s, err: err}
 	}()
@@ -65,6 +71,28 @@ func openSession(rw io.ReadWriteCloser, verifier []byte, hello protocol.Hello) (
 		_ = rw.Close()
 		return nil, &errOpenTimeout{}
 	}
+}
+
+// enableHardened switches the connection to hardened AEAD framing when the
+// server advertised it in the Ack and this transport can supply a channel
+// binding. Both sides switch at the same point (immediately after the Ack),
+// so nothing else on the wire changes.
+func enableHardened(rw io.ReadWriteCloser, caps []string) error {
+	if !protocol.HasCap(caps, protocol.CapHardened) {
+		return nil
+	}
+	c, ok := rw.(*hardening.Conn)
+	if !ok {
+		return nil
+	}
+	if err := c.Enable(true, noiseconn.DefaultHardenedOptions()); err != nil {
+		return fmt.Errorf("hardened framing: %w", err)
+	}
+	// Operator-visible proof that this session upgraded: the server log is
+	// on the other machine, and a silently ignored cap looks identical to a
+	// working one. VPSCTL_DEBUG=1 shows it on stderr.
+	debugf("hardened framing %s active", protocol.CapHardened)
+	return nil
 }
 
 // Session is an authenticated client session: the challenge is answered and
@@ -115,6 +143,14 @@ func (s *Session) Clear() {
 	if s.nc != nil {
 		_ = s.nc.SetDeadline(time.Time{})
 	}
+}
+
+// Hardened reports whether this session switched to hardened AEAD framing.
+// It is the client-side answer to "did hf1 actually engage on this
+// connection?", independent of what the server logged.
+func (s *Session) Hardened() bool {
+	c, ok := s.rw.(*hardening.Conn)
+	return ok && c.Enabled()
 }
 
 // WriteJSON writes a structured frame for this session.

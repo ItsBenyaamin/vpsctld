@@ -25,8 +25,13 @@ import (
 // data; the idle watchdog only fires on writes, so without this the single
 // session slot stays taken until the ten-minute idle close. Every chunk
 // re-arms it, so it only fires when the path genuinely stops delivering.
+//
+// It must stay BELOW the client's per-chunk bound (client transferStall,
+// 30s): the client abandons a stalled chunk and reconnects almost at once,
+// and if this daemon still held the slot the resume would be refused as
+// "server busy". Giving up first frees the slot before the retry arrives.
 // A variable so tests can shrink it.
-var transferFrameTimeout = 60 * time.Second
+var transferFrameTimeout = 20 * time.Second
 
 // transferFail is the transfer refusal exit: the session's single Error
 // frame plus TypeExit(1) — a completed op (spec §5.7).

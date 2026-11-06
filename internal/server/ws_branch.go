@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"vpscontroller/internal/protocol"
 )
 
 // The WebSocket branch behind the mux's TLS endpoint (spec §5.5, plan T11):
@@ -106,6 +108,12 @@ func (c *Core) serveWS(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return false
 	}
+	// coder/websocket defaults to a 32 KiB message limit; a FileChunk frame
+	// is 64 KiB plus its offset prefix, so the default would kill the first
+	// message of a large transfer with a 1009 close. One ws message is
+	// exactly one protocol frame (wsConn.Write), so the frame ceiling is the
+	// right bound.
+	ws.SetReadLimit(protocol.MaxPayload + 5)
 	meta := ConnMeta{NeedsChallenge: true, ClientIP: hostOf(conn.RemoteAddr().String())}
 	if tc := tlsUnderlying(conn); tc != nil {
 		meta = connMetaFromTLS(tc)

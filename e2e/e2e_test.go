@@ -571,12 +571,21 @@ func TestE2EShellReconnect(t *testing.T) {
 	// Restart the server — connection drops.
 	srv.restart(t)
 
-	// Wait for reconnect backoff, then send another command.
-	time.Sleep(1500 * time.Millisecond)
-	if _, err := io.WriteString(stdinW, "echo after-restart\n"); err != nil {
-		t.Fatal(err)
-	}
-	waitForOutput(t, shellOut, "after-restart", 15*time.Second)
+	// The command must land on the RESTARTED shell: a keystroke typed while
+	// the client still believes the old connection is live is written to a
+	// dead socket and dropped, so one write during the detection window is
+	// not enough (this is what made the test flaky under -race). Re-send
+	// until the new shell echoes it, bounded by the wait's own deadline.
+	go func() {
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := io.WriteString(stdinW, "echo after-restart\n"); err != nil {
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}()
+	waitForOutput(t, shellOut, "after-restart", 20*time.Second)
 }
 
 // helpers shared by the matrix tests.

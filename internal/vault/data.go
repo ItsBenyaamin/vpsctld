@@ -38,6 +38,17 @@ type Profile struct {
 	DialProto string `json:"-"`
 }
 
+// ApplyConnect returns p with the stored dial override dropped when an
+// explicit --connect preference is given. The flag is this run's choice and
+// must not be silently overridden by a pin left on the profile; a session
+// --dial-host is more specific still and always wins.
+func (p Profile) ApplyConnect(connect string) Profile {
+	if connect != "" && p.ConnectDialHost == "" {
+		p.DialHostOverride = ""
+	}
+	return p
+}
+
 // DialPin is the explicit "dial this exact address" pin, if any: the
 // per-invocation --dial-host first, then the stored profile override. The
 // value is host or host:port; empty when neither is set. TLS identity is

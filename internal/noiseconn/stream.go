@@ -82,7 +82,12 @@ type Stream struct {
 	wmu    sync.Mutex
 	closed atomic.Bool
 	rbuf   []byte // decrypted bytes not yet consumed by Read
+	bind   []byte // IK handshake hash, for hardened framing
 }
+
+// ChannelBinding returns the IK handshake hash. Both ends compute the same
+// value, so it can key hardened framing without any extra round trip.
+func (s *Stream) ChannelBinding() []byte { return s.bind }
 
 // ClientStream runs the IK initiator handshake over rw and returns the
 // encrypted stream plus the handshake hash (channel binding). A wrong pinned
@@ -119,7 +124,8 @@ func clientStream(r io.Reader, w io.Writer, clientStatic *noise.DHKey, serverSta
 	if cs1 == nil || cs2 == nil {
 		return nil, nil, errHandshake(errors.New("handshake incomplete"))
 	}
-	return &Stream{r: r, w: w, closer: closer, send: cs1, recv: cs2}, hs.ChannelBinding(), nil
+	binding := append([]byte(nil), hs.ChannelBinding()...)
+	return &Stream{r: r, w: w, closer: closer, send: cs1, recv: cs2, bind: binding}, hs.ChannelBinding(), nil
 }
 
 // ServerStream runs the IK responder handshake over rw. It returns the
@@ -161,7 +167,8 @@ func serverStream(r io.Reader, w io.Writer, serverStatic *noise.DHKey, closer io
 	var pub [32]byte
 	copy(pub[:], clientPub)
 	// Split(): cs1 encrypts initiator→responder, cs2 responder→initiator.
-	return &Stream{r: r, w: w, closer: closer, send: cs2, recv: cs1}, pub, hs.ChannelBinding(), nil
+	binding := append([]byte(nil), hs.ChannelBinding()...)
+	return &Stream{r: r, w: w, closer: closer, send: cs2, recv: cs1, bind: binding}, pub, hs.ChannelBinding(), nil
 }
 
 // Read returns decrypted plaintext, transparently pulling the next frame as
@@ -274,7 +281,7 @@ func (s *Stream) readFrame() ([]byte, error) {
 		return nil, fmt.Errorf("noiseconn: frame authentication failed: %w", err)
 	}
 	return pt, nil
-}// writeHandshakeFrame writes [2B BE len][message], bounded by maxDatagram.
+} // writeHandshakeFrame writes [2B BE len][message], bounded by maxDatagram.
 func writeHandshakeFrame(w io.Writer, msg []byte) error {
 	if len(msg) == 0 || len(msg) > maxDatagram {
 		return fmt.Errorf("noiseconn: handshake frame of %d bytes out of range", len(msg))

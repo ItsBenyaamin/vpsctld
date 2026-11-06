@@ -34,10 +34,13 @@ type InitOptions struct {
 	MaxConnectionsPerIP int
 	MaxHandshakes       int
 	Passphrase          string
-	GenPassphrase       bool
-	EnrollOut           string
-	Force               bool
-	Out                 io.Writer // defaults to os.Stdout
+	// Hardened enables hardened AEAD framing (hf1) on streams. Off by default
+	// so a freshly installed daemon keeps the legacy wire for old clients.
+	Hardened      bool
+	GenPassphrase bool
+	EnrollOut     string
+	Force         bool
+	Out           io.Writer // defaults to os.Stdout
 }
 
 // alphabet is the generator's base32 alphabet (≈120 bits over 24 chars).
@@ -230,6 +233,7 @@ func persistInit(o InitOptions, passphrase string, m *initMaterial) (string, err
 			MaxConnections:      o.MaxConnections,
 			MaxConnectionsPerIP: o.MaxConnectionsPerIP,
 			MaxHandshakes:       o.MaxHandshakes,
+			Hardened:            o.Hardened,
 			Salt:                m.salt,
 			Authorized:          []config.Device{},
 		}

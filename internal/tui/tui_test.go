@@ -506,6 +506,55 @@ func TestWizardRejectsWrongPassphrase(t *testing.T) {
 	}
 }
 
+// TestWizardEnrollRunsAsCommand: the device-name step must hand the tea loop a
+// COMMAND that enrolls and posts the outcome to the funnel. The old shape
+// pushed a func() tea.Msg VALUE into the funnel instead — no handler executes
+// that, so the wizard closed and the enrollment silently never ran.
+func TestWizardEnrollRunsAsCommand(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "client.enroll")
+	// Port 1 on loopback: refused immediately, so EnrollProfile fails fast
+	// without a server.
+	if err := pki.WriteEnrollFile(p, pki.EnrollFile{Version: 1, Host: "127.0.0.1", Port: 1}, testEnrollPass); err != nil {
+		t.Fatal(err)
+	}
+	m := &model{waiting: make(chan tea.Msg, 16)}
+	m.profiles = profilesState{wizard: true, step: stepPath, pos: 1, total: 4, input: newInput("path", false)}
+	m = enterWizard(m, p)
+	m = enterWizard(m, testEnrollPass) // → fingerprint
+	m = enterWizard(m, "y")            // → device name
+	if m.profiles.step != stepDevice {
+		t.Fatalf("step = %d, want stepDevice", m.profiles.step)
+	}
+
+	m.profiles.input.SetValue("laptop")
+	_, cmd := m.updateProfiles(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("device step returned no command — enrollment would never run")
+	}
+	msg := cmd()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok || len(batch) == 0 {
+		t.Fatalf("device step cmd produced %T, want a batch carrying the enroll command", msg)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		batch[0]()
+	}()
+	select {
+	case got := <-m.waiting:
+		if _, isFunc := got.(func() tea.Msg); isFunc {
+			t.Fatal("funnel received a bare closure — nothing executes it")
+		}
+		if _, ok := got.(errMsg); !ok {
+			t.Fatalf("funnel message = %T, want errMsg for the unreachable target", got)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("enrollment never posted a result to the funnel")
+	}
+	<-done
+}
+
 // TestGoHomeKeepsSidebarCursor: esc from a page returns to Home but leaves
 // the sidebar cursor on the item you entered from (not reset to Home).
 func TestGoHomeKeepsSidebarCursor(t *testing.T) {

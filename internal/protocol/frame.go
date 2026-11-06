@@ -104,6 +104,17 @@ func ReadJSON(r io.Reader, want Type, v any) error {
 	return nil
 }
 
+// DecodeAck decodes an Ack payload, tolerating an empty body so an older
+// server's bare ack still parses (it simply advertises no capabilities).
+func DecodeAck(payload []byte) Ack {
+	var ack Ack
+	if len(payload) == 0 {
+		return ack
+	}
+	_ = json.Unmarshal(payload, &ack)
+	return ack
+}
+
 // EncodeChunk prefixes data with an 8-byte BE offset (spec §5.6 FileChunk).
 func EncodeChunk(offset int64, data []byte) []byte {
 	out := binary.BigEndian.AppendUint64(nil, uint64(offset))

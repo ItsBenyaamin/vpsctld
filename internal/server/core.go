@@ -21,6 +21,8 @@ import (
 
 	"vpscontroller/internal/auth"
 	"vpscontroller/internal/config"
+	"vpscontroller/internal/hardening"
+	"vpscontroller/internal/noiseconn"
 	"vpscontroller/internal/protocol"
 )
 
@@ -174,6 +176,10 @@ func (c *Core) authSucceed(ip string) {
 // deadline → challenge → Hello(+ts) → enroll | identity gate → session
 // matrix → slot → Ack+dedup → dispatch. rw is always closed on return.
 func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMeta) error {
+	// Everything below reads and writes through this wrapper, so the same
+	// handle can switch to hardened framing right after the Ack without the
+	// transport code knowing about it. It is byte-transparent until then.
+	rw = hardening.Wrap(rw)
 	defer rw.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -249,6 +255,11 @@ type connCtx struct {
 	entry *opEntry
 	h     protocol.Hello
 	nonce []byte
+	// release frees the single session slot. It is idempotent and set by
+	// serveAfterHello after admission; handlers whose result the client acts
+	// on immediately (renew) call it before their first response frame so a
+	// follow-up session cannot race the deferred release.
+	release func()
 }
 
 // serveAfterHello is everything ServeConn does after the Hello frame —
@@ -322,7 +333,10 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 		log.Printf("session busy — rejected %s from %s", h.Session, meta.ClientIP)
 		return errBusy
 	}
-	defer release()
+	var releaseOnce sync.Once
+	releaseSlot := func() { releaseOnce.Do(release) }
+	defer releaseSlot()
+	cc.release = releaseSlot
 	log.Printf("session %s ok from %s serial=%q", h.Session, meta.ClientIP, meta.PeerSerial)
 
 	// 8. Ack + at-most-once dedup (spec §5.9): first sight owns execution;
@@ -334,8 +348,33 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 		c.authFail(meta.ClientIP)
 		return errAuthFailed
 	}
-	if err := cc.fw.json(protocol.TypeAck, protocol.Ack{OpID: h.OpID}); err != nil {
+	// Hardened framing (hf1) is opt-in and advertised only when this
+	// transport can supply a channel binding both ends can compute; the
+	// switch happens immediately after the Ack, at a stream offset both
+	// peers agree on (an older client ignores the cap and stays legacy).
+	ack := protocol.Ack{OpID: h.OpID}
+	hardened := c.cfg != nil && c.cfg.Hardened
+	if hardened {
+		if _, err := hardening.BindingOf(cc.rw); err != nil {
+			hardened = false
+		}
+	}
+	if hardened {
+		ack.Caps = []string{protocol.CapHardened}
+	}
+	if err := cc.fw.json(protocol.TypeAck, ack); err != nil {
 		return err
+	}
+	if hardened {
+		hc, ok := cc.rw.(*hardening.Conn)
+		if !ok {
+			return errors.New("hardened framing: connection is not wrapped")
+		}
+		if err := hc.Enable(false, noiseconn.DefaultHardenedOptions()); err != nil {
+			log.Printf("hardened framing failed from %s: %v", meta.ClientIP, err)
+			return err
+		}
+		log.Printf("hardened framing on from %s (%s)", meta.ClientIP, h.Session)
 	}
 	if !isNew {
 		if h.Session == "shell" {

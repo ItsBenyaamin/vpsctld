@@ -57,7 +57,11 @@ type server struct {
 
 // startServer runs vpsctld init + server in t.TempDir() and waits for the
 // TCP mux to accept connections. Returns the bound server and a stop func.
-func startServer(t *testing.T) *server {
+func startServer(t *testing.T) *server { return startServerInit(t) }
+
+// startServerInit is startServer with extra `vpsctld init` flags (for
+// example --hardened), so a test can pin the daemon's wire policy.
+func startServerInit(t *testing.T, initArgs ...string) *server {
 	t.Helper()
 	bin := buildBinaries(t)
 
@@ -69,13 +73,13 @@ func startServer(t *testing.T) *server {
 	// (pki.VerifyPassphrasePolicy) and is what every client setup will use.
 	initIn := strings.NewReader(connPass + "\n" + connPass + "\n")
 	initOut := &bytes.Buffer{}
-	initCmd := exec.Command(bin.vpsctld, "init",
+	initCmd := exec.Command(bin.vpsctld, append([]string{"init",
 		"--data-dir", dataDir,
 		"--host", "127.0.0.1",
 		"--port", strconv.Itoa(tcpPort),
 		"--bind", "127.0.0.1",
 		"--out", enrollPath,
-	)
+	}, initArgs...)...)
 	initCmd.Stdin = initIn
 	initCmd.Stdout = initOut
 	initCmd.Stderr = initOut
@@ -196,9 +200,15 @@ func setupClient(t *testing.T, srv *server, cfgDir, deviceName, fingerprint stri
 // password on stdin. Returns stdout+stderr and the exit code.
 func runClient(t *testing.T, cfgDir string, args ...string) (string, int) {
 	t.Helper()
+	return runClientEnv(t, cfgDir, nil, args...)
+}
+
+// runClientEnv is runClient with extra environment entries (KEY=VALUE).
+func runClientEnv(t *testing.T, cfgDir string, extraEnv []string, args ...string) (string, int) {
+	t.Helper()
 	bin := buildBinaries(t)
 	cmd := exec.Command(bin.vpsctl, args...)
-	cmd.Env = clientEnv(cfgDir)
+	cmd.Env = append(clientEnv(cfgDir), extraEnv...)
 	cmd.Stdin = strings.NewReader(vaultPass + "\n")
 	var out bytes.Buffer
 	cmd.Stdout = &out

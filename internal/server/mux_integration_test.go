@@ -131,7 +131,12 @@ func (f *muxFixture) enroll(name string) vault.Profile {
 		f.t.Fatal(err)
 	}
 	return vault.Profile{
-		ID: name, Name: name,
+		// Unique per fixture: the client's process-lifetime lastGood map
+		// is keyed by profile ID, so a shared "laptop" would leak a
+		// remembered (addr, protocol) across unrelated test servers — the
+		// wsn pair from one test promoted ahead of the tcp walk in the
+		// next (see TestMuxSPKIPinMismatchRejected).
+		ID: name + "@" + f.addr, Name: name,
 		Host: "127.0.0.1", Port: f.port,
 		ServerVerifyCA:  f.caPEM,
 		DeviceCert:      certPEM,
@@ -287,6 +292,10 @@ func TestMuxWrongVerifierRejected(t *testing.T) {
 func TestMuxSPKIPinMismatchRejected(t *testing.T) {
 	f := startMux(t)
 	p := f.enroll("laptop")
+	// Pin TLS: the SPKI check lives on the certificate path, while the
+	// unpinned walk would fall through to wsn (Noise identity, no pin) and
+	// legitimately succeed — same reason as TestMuxWrongServerCAIsIdentityFailure.
+	p.DialProto = "tcp"
 	attackerPub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

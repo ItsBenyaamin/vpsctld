@@ -145,6 +145,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	maxConns := fs.Int("max-connections", config.DefaultMaxConnections, "concurrent pre-auth connections server-wide")
 	maxConnsPerIP := fs.Int("max-connections-per-ip", config.DefaultMaxConnectionsPerIP, "concurrent pre-auth connections per non-loopback IP")
 	maxHandshakes := fs.Int("max-handshakes", config.DefaultMaxHandshakes, "concurrent connections inside handshake/classification")
+	hardened := fs.Bool("hardened", false, "enable hardened AEAD framing (hf1) for clients that support it")
 	gen := fs.Bool("gen-passphrase", false, "generate a 24-char passphrase and print it once")
 	out := fs.String("out", "", "enrollment file path (default <data-dir>/client.enroll)")
 	force := fs.Bool("force", false, "overwrite an existing install")
@@ -221,6 +222,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		MaxConnections:      *maxConns,
 		MaxConnectionsPerIP: *maxConnsPerIP,
 		MaxHandshakes:       *maxHandshakes,
+		Hardened:            *hardened,
 		Passphrase:          passphrase,
 		GenPassphrase:       *gen,
 		EnrollOut:           *out,
@@ -257,8 +259,13 @@ func cmdConfig(args []string, stdin io.Reader, stdout io.Writer) error {
 	maxConns := fs.Int("max-connections", 0, "concurrent pre-auth connections server-wide")
 	maxConnsPerIP := fs.Int("max-connections-per-ip", 0, "concurrent pre-auth connections per non-loopback IP")
 	maxHandshakes := fs.Int("max-handshakes", 0, "concurrent connections inside handshake/classification")
+	hardened := fs.Bool("hardened", false, "enable hardened AEAD framing (hf1) for clients that support it")
+	legacy := fs.Bool("no-hardened", false, "disable hardened AEAD framing (hf1)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *hardened && *legacy {
+		return errors.New("--hardened and --no-hardened are mutually exclusive")
 	}
 	for _, l := range []struct {
 		name string
@@ -274,8 +281,8 @@ func cmdConfig(args []string, stdin io.Reader, stdout io.Writer) error {
 		}
 	}
 	anyLimit := *maxSessions != 0 || *maxConns != 0 || *maxConnsPerIP != 0 || *maxHandshakes != 0
-	if *wsPath == "" && !anyLimit {
-		return errors.New("config requires at least one setting (--ws-path, --max-sessions, --max-connections, --max-connections-per-ip, --max-handshakes)")
+	if *wsPath == "" && !anyLimit && !*hardened && !*legacy {
+		return errors.New("config requires at least one setting (--ws-path, --max-sessions, --max-connections, --max-connections-per-ip, --max-handshakes, --hardened/--no-hardened)")
 	}
 	if *wsPath != "" {
 		if err := config.ValidateWSPath(*wsPath); err != nil {
@@ -301,6 +308,12 @@ func cmdConfig(args []string, stdin io.Reader, stdout io.Writer) error {
 	if *maxHandshakes != 0 {
 		cfg.MaxHandshakes = *maxHandshakes
 	}
+	if *hardened {
+		cfg.Hardened = true
+	}
+	if *legacy {
+		cfg.Hardened = false
+	}
 	if err := cfg.Save(*dataDir); err != nil {
 		return err
 	}
@@ -311,6 +324,12 @@ func cmdConfig(args []string, stdin io.Reader, stdout io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "ws path set to %s\n", *wsPath)
 		fmt.Fprintf(stdout, "restart vpsctld to apply it, then redistribute %s (clients and any proxy must match)\n", dest)
+	} else if *hardened || *legacy {
+		if *hardened {
+			fmt.Fprintln(stdout, "hardened framing enabled; restart vpsctld to apply it (clients that support hf1 pick it up automatically)")
+		} else {
+			fmt.Fprintln(stdout, "hardened framing disabled; restart vpsctld to apply it")
+		}
 	} else {
 		fmt.Fprintln(stdout, "limits updated; restart vpsctld to apply them")
 	}
@@ -545,11 +564,43 @@ func removeUnit(stdout io.Writer) error {
 	return systemctl("daemon-reload")
 }
 
+// checkRemovableDataDir refuses a --data-dir that does not look like a
+// vpsctld data directory, before the daemon is stopped or anything is
+// deleted. Both purge and uninstall run as root and RemoveAll is absolute:
+// a typo (or an empty flag value) would otherwise delete an unrelated tree —
+// "/", $HOME, /etc — irrecoverably.
+func checkRemovableDataDir(dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return errors.New("refusing to delete: empty --data-dir")
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if abs == string(filepath.Separator) || abs == filepath.Dir(abs) {
+		return fmt.Errorf("refusing to delete %q: not a data directory", abs)
+	}
+	if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+		if h, aerr := filepath.Abs(home); aerr == nil && abs == h {
+			return fmt.Errorf("refusing to delete %q: that is the home directory", abs)
+		}
+	}
+	// `init` writes config.json into the data directory; without it this is
+	// somebody else's tree.
+	if _, serr := os.Stat(filepath.Join(abs, "config.json")); serr != nil {
+		return fmt.Errorf("refusing to delete %s: no config.json — not a vpsctld data directory", abs)
+	}
+	return nil
+}
+
 func cmdPurge(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flag.NewFlagSet("purge", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	dataDir := fs.String("data-dir", "/etc/vpsctld", "data directory")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := checkRemovableDataDir(*dataDir); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "this stops the daemon and deletes the unit (%s)\n", unitPath)
@@ -579,6 +630,9 @@ func cmdUninstall(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs.SetOutput(stdout)
 	dataDir := fs.String("data-dir", "/etc/vpsctld", "data directory")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := checkRemovableDataDir(*dataDir); err != nil {
 		return err
 	}
 	exe, err := executable()

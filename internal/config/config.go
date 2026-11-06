@@ -31,23 +31,27 @@ type Device struct {
 
 // Server is the non-secret server config (config.json).
 type Server struct {
-	Host                string   `json:"host"`
-	IP                  string   `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
-	ReverseProxy        bool     `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
-	Bind                string   `json:"bind"`
-	DefaultProtocol     string   `json:"default_protocol"`
-	WSPath              string   `json:"ws_path,omitempty"` // WebSocket upgrade path (default /ws)
-	Port                int      `json:"port"`              // app port: TCP mux bind + the port clients dial
-	Salt                []byte   `json:"salt"`
-	HandshakeSec        int      `json:"handshake_sec"`
-	IdleSec             int      `json:"idle_sec"`
-	MaxSessions         int      `json:"max_sessions"`
-	MaxConnections      int      `json:"max_connections"`
-	MaxConnectionsPerIP int      `json:"max_connections_per_ip"`
-	MaxHandshakes       int      `json:"max_handshakes"`
-	MaxTransferBytes    int64    `json:"max_transfer_bytes"`
-	EnrollmentClosed    bool     `json:"enrollment_closed"` // H2 window
-	Authorized          []Device `json:"authorized"`
+	Host                string `json:"host"`
+	IP                  string `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
+	ReverseProxy        bool   `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
+	Bind                string `json:"bind"`
+	DefaultProtocol     string `json:"default_protocol"`
+	WSPath              string `json:"ws_path,omitempty"` // WebSocket upgrade path (default /ws)
+	Port                int    `json:"port"`              // app port: TCP mux bind + the port clients dial
+	Salt                []byte `json:"salt"`
+	HandshakeSec        int    `json:"handshake_sec"`
+	IdleSec             int    `json:"idle_sec"`
+	MaxSessions         int    `json:"max_sessions"`
+	MaxConnections      int    `json:"max_connections"`
+	MaxConnectionsPerIP int    `json:"max_connections_per_ip"`
+	MaxHandshakes       int    `json:"max_handshakes"`
+	MaxTransferBytes    int64  `json:"max_transfer_bytes"`
+	EnrollmentClosed    bool   `json:"enrollment_closed"` // H2 window
+	// Hardened enables hardened AEAD framing (hf1) on streams: the server
+	// advertises it in its Ack and both ends switch after the Ack. Off by
+	// default so an existing client keeps talking to an updated daemon.
+	Hardened   bool     `json:"hardened,omitempty"`
+	Authorized []Device `json:"authorized"`
 }
 
 func configPath(dir string) string { return filepath.Join(dir, "config.json") }

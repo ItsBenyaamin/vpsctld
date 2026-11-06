@@ -28,20 +28,27 @@ func RunOnce(ctx context.Context, p vault.Profile, verifier []byte, cmd string, 
 // awaitAck reads the first frame after Hello: Ack → nil, Error → mapped
 // wire error, anything else → protocol violation (spec §5.7).
 func awaitAck(r io.Reader) error {
+	_, err := awaitAckCaps(r)
+	return err
+}
+
+// awaitAckCaps reads the server's Ack and returns the capabilities it
+// advertised for the rest of this connection (empty for an older server).
+func awaitAckCaps(r io.Reader) ([]string, error) {
 	typ, payload, err := protocol.ReadFrame(r)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			return err
+			return nil, err
 		}
-		return fmt.Errorf("waiting for server: %w", err)
+		return nil, fmt.Errorf("waiting for server: %w", err)
 	}
 	switch typ {
 	case protocol.TypeAck:
-		return nil
+		return protocol.DecodeAck(payload).Caps, nil
 	case protocol.TypeError:
-		return mapWireError(payload)
+		return nil, mapWireError(payload)
 	default:
-		return fmt.Errorf("expected ack from server, got frame type 0x%02x", typ)
+		return nil, fmt.Errorf("expected ack from server, got frame type 0x%02x", typ)
 	}
 }
 

@@ -84,6 +84,7 @@ func Import(data []byte, passphrase string) (*Data, error) {
 		zero(key)
 		return nil, ErrBadPassphrase
 	}
+	zero(key) // the derived key is spent; don't leave it on the heap
 	var d Data
 	if err := json.Unmarshal(pt, &d); err != nil {
 		return nil, ErrNotExport

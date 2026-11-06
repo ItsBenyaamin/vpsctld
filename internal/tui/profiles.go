@@ -187,14 +187,23 @@ func (m *model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 		connect := m.profiles.connect
 		m.profiles.err = ""
 		m.profiles.wizard = false
-		m.waiting <- func() tea.Msg {
+		m.notice = "enrolling " + deviceName + "…"
+		// Enrollment dials the server (up to enrollTimeout), so it runs as a
+		// command off the UI goroutine and posts its outcome to the funnel.
+		// Pushing a func() tea.Msg VALUE into the funnel instead — the old
+		// shape of this block — handed the tea loop a message no handler
+		// knows: EnrollProfile never ran, the wizard closed, and the add
+		// silently did nothing.
+		ch := m.waiting
+		return m, tea.Batch(func() tea.Msg {
 			p, err := client.EnrollProfile(e, connPass, deviceName, connect)
 			if err != nil {
-				return errMsg{err}
+				ch <- errMsg{err}
+				return nil
 			}
-			return profileAddedMsg{p}
-		}
-		return m, m.awaitMsg()
+			ch <- profileAddedMsg{p}
+			return nil
+		}, m.awaitMsg())
 	}
 	return m, nil
 }

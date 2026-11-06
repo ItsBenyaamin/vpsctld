@@ -145,11 +145,12 @@ func (s *sessionViewState) modeLabel() string {
 	return "run"
 }
 
-// header is the fixed top block: title + the Esc-back hint row (spec: hints
-// live at the top of run/shell screens, only Esc back).
+// header is the fixed top block: title + the hint row (spec: hints live at
+// the top of run/shell screens). Ctrl+] is the only key the TUI can act on
+// while the terminal is handed over — it must be visible.
 func (s *sessionViewState) header() string {
 	return titleStyle.Render("session — "+s.modeLabel()) + "\n" +
-		hintJoin(hint("Esc", "back")) + "\n\n"
+		hintJoin(hint("Esc", "back"), hint("Ctrl+]", "detach")) + "\n\n"
 }
 
 // wrapErr breaks an error into lines of at most width cells. A failed walk

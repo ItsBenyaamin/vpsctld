@@ -77,6 +77,7 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 // it surfaces the cause directly.
 func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 	try func(ctx context.Context, addr string) (io.ReadWriteCloser, error)) (io.ReadWriteCloser, error) {
+	p = p.ApplyConnect(connect)
 	targets := dialTargets(p, connect)
 	var tried []cause
 	var last error

@@ -46,6 +46,10 @@ type TransferOptions struct {
 // slower than a chunk (it fsyncs and re-reads the whole file) but still finite.
 // Variables so tests can shrink them.
 var (
+	// A dead path parks this Write in the kernel forever; bounding it turns
+	// the hang into a resume (see transferStall). Keep this above the
+	// server's transferFrameTimeout (20s) so the server releases the single
+	// session slot before the retry arrives.
 	transferStall      = 30 * time.Second
 	transferVerdict    = 2 * time.Minute
 	transferAttempts   = 3

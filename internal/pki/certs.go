@@ -210,6 +210,10 @@ func newCA() (*x509.Certificate, ed25519.PublicKey, ed25519.PrivateKey, error) {
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
+		// Leaf certificates may not mint further CAs: MaxPathLenZero encodes
+		// an explicit 0, where leaving it unset only means "unconstrained".
+		MaxPathLen:     0,
+		MaxPathLenZero: true,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
 	if err != nil {

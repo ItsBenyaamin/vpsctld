@@ -93,7 +93,9 @@ func fail(err error) (int, error) { return client.ExitCode(err), err }
 // plus its cached verifier (Argon2id once per CLI invocation — spec §6.2).
 // connect pins the dial address ("domain"/"ip"/"") and connectDialHost pins a
 // single spoofed address, both on the in-memory copy only — never persisted,
-// so they cannot leak into the vault or a sync.
+// so they cannot leak into the vault or a sync. An explicit --connect also
+// drops a stored dial pin for this run: the flag is the operator's choice
+// now, and a stale pin must not silently override it.
 func unlock(p *client.Prompter, profileName, connect, connectDialHost string) (*vault.Store, vault.Profile, []byte, error) {
 	s, err := client.OpenVault(p)
 	if err != nil {
@@ -106,6 +108,9 @@ func unlock(p *client.Prompter, profileName, connect, connectDialHost string) (*
 	}
 	prof.Connect = connect
 	prof.ConnectDialHost = connectDialHost
+	if connect != "" && connectDialHost == "" {
+		prof.DialHostOverride = ""
+	}
 	return s, prof, authKDF(prof), nil
 }
 

@@ -10,9 +10,10 @@ import (
 
 // acquireLock flocks <vault>.lock non-blocking. A held lock → ErrLocked;
 // the kernel drops it automatically when the owner dies, so no stale-PID
-// bookkeeping is needed.
+// bookkeeping is needed. O_NOFOLLOW matches the vault file itself: the lock
+// must not be taken on a symlink planted in a writable vault directory (M-8).
 func acquireLock(vaultPath string) (*os.File, error) {
-	f, err := os.OpenFile(vaultPath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(vaultPath+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}

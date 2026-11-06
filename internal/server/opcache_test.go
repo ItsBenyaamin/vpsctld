@@ -165,3 +165,32 @@ func TestOpCacheMsg1ReplayRejected(t *testing.T) {
 		t.Fatal("different bytes rejected")
 	}
 }
+
+// A duplicate replays while a late writer (a pump still flushing as its
+// connection dies) records into the same entry: the slice must be read under
+// the entry lock, and once finish has closed the recorded set is sealed —
+// nothing recorded afterwards is ever replayed.
+func TestOpCacheReplayRacesLateRecord(t *testing.T) {
+	c := newOpCache()
+	e, _ := c.lookupOrReserve("late-writer")
+	frame := stdoutFrame(t, "sealed")
+	e.finish()
+
+	late := make(chan struct{})
+	go func() {
+		defer close(late)
+		for i := 0; i < 500; i++ {
+			e.record(frame)
+		}
+	}()
+	var buf bytes.Buffer
+	for i := 0; i < 500; i++ {
+		if err := e.replayTo(&buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-late
+	if buf.Len() != 0 {
+		t.Fatalf("%d bytes replayed from frames recorded after finish", buf.Len())
+	}
+}

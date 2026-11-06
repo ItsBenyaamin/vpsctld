@@ -597,3 +597,22 @@ func TestDialPairsPinnedProxyPort(t *testing.T) {
 		t.Fatalf("custom-port pin lost the tcp-first order: %+v", pairs)
 	}
 }
+
+// An explicit --connect must not be silently overridden by a pin left on the
+// profile: the flag is this run's choice. A session --dial-host still wins.
+func TestConnectParamSuppressesStoredPin(t *testing.T) {
+	p := vault.Profile{
+		Host: "edge.example.com", IP: "203.0.113.7", ReverseProxy: true,
+		Port: 8443, DialHostOverride: "198.51.100.9",
+	}
+	if got := dialTargets(p, "ip"); len(got) != 2 || got[0] != "203.0.113.7" {
+		t.Fatalf("--connect ip lost to the stored pin: %v", got)
+	}
+	if got := dialPort(p.ApplyConnect("ip"), "203.0.113.7"); got != 8443 {
+		t.Fatalf("port = %d, want the app port 8443 on the IP leg", got)
+	}
+	p.ConnectDialHost = "198.51.100.10"
+	if got := dialTargets(p, "ip"); len(got) != 1 || got[0] != "198.51.100.10" {
+		t.Fatalf("--dial-host lost to --connect: %v", got)
+	}
+}

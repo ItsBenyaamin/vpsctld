@@ -155,6 +155,13 @@ func (e *opEntry) record(f []byte) {
 		e.mu.Unlock()
 		return
 	}
+	if e.isDone() {
+		// Execution is over and replayTo is already reading: the recorded set
+		// is sealed at finish, so a late writer (a pump still flushing as the
+		// connection dies) must not append behind the reader's back.
+		e.mu.Unlock()
+		return
+	}
 	if e.size+len(f) > opEntryCap {
 		dropped := e.size
 		e.uncacheable = true
@@ -197,11 +204,15 @@ func (e *opEntry) sizeOf() int {
 	return e.size
 }
 
-// replayTo writes the recorded response frames. Frames are immutable once
-// done has closed (the owner recorded them all before finish, and every
-// reader observes that through <-e.done).
+// replayTo writes the recorded response frames. It copies the slice header
+// under e.mu: record can still run for a moment after finish closes, and
+// reading e.frames unlocked is a data race with that append (flagged by
+// -race). The copied range is stable — a later append writes past its len.
 func (e *opEntry) replayTo(w io.Writer) error {
-	for _, f := range e.frames {
+	e.mu.Lock()
+	frames := e.frames
+	e.mu.Unlock()
+	for _, f := range frames {
 		if _, err := w.Write(f); err != nil {
 			return err
 		}

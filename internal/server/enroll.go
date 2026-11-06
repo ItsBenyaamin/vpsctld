@@ -12,6 +12,23 @@ import (
 	"vpscontroller/internal/protocol"
 )
 
+// validDeviceName bounds the enrolled name (spec §5.3): it becomes the
+// certificate CN, the allowlist key, and a one-line entry in the auth log
+// and config.json, so it must stay printable and bounded — an unbounded or
+// control-character-bearing name lets one client inject fake log lines or
+// inflate the config file before it is even authorized.
+func validDeviceName(name string) bool {
+	if len(name) == 0 || len(name) > 64 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if c := name[i]; c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // handleEnroll signs a CSR for a passphrase-proven peer (spec §5.3). The
 // enroll path bypasses the identity gate (bootstrap: no cert exists yet) and
 // the session slot (bounded: one CSR, one response, then close) — but never
@@ -30,7 +47,7 @@ func (c *Core) handleEnroll(fw *frameWriter, h protocol.Hello, clientIP string) 
 		c.authFail(clientIP) // post-challenge rejects also burn (review #4)
 		return errEnrollClosed
 	}
-	if h.DeviceName == "" || len(h.CSR) == 0 || len(h.NoisePub) != 32 {
+	if h.DeviceName == "" || len(h.CSR) == 0 || len(h.NoisePub) != 32 || !validDeviceName(h.DeviceName) {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "invalid enrollment request"})
 		c.authFail(clientIP)
 		return errors.New("invalid enrollment request")
@@ -164,6 +181,12 @@ func (c *Core) handleRenew(cc connCtx, meta ConnMeta) error {
 		return err
 	}
 	log.Printf("device %q certificate renewed from %s serial=%s", name, meta.ClientIP, serial)
+	// The client acts on this response the moment it arrives and may open a
+	// new session immediately (renew followed by run). Free the slot before
+	// the answer goes out so the follow-up never sees a stale "busy".
+	if cc.release != nil {
+		cc.release()
+	}
 	if err := fw.write(protocol.TypeStdout, certPEM); err != nil {
 		return err
 	}

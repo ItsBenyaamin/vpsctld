@@ -37,6 +37,15 @@ type bufConn struct {
 	r *bufio.Reader
 }
 
+// TLSConn exposes the handshake-bearing connection so hardened framing can
+// key its channel binding from the TLS exporter (both ends compute it).
+func (b *bufConn) TLSConn() *tls.Conn {
+	if tc, ok := b.Conn.(*tls.Conn); ok {
+		return tc
+	}
+	return nil
+}
+
 // proxiedConn reports the PROXY-derived client address as its RemoteAddr so
 // every downstream consumer (per-IP caps, throttle keys, ConnMeta.ClientIP
 // in the TLS/ws/grpc/http branches) keys on the real client instead of the
@@ -417,7 +426,13 @@ func probePROXY(br *bufio.Reader, conn net.Conn, allow bool) string {
 		return socketHost()
 	}
 	total := 16 + int(binary.BigEndian.Uint16(head[14:16]))
-	full, err := br.Peek(total)
+	// Peek only the fixed part of the header — 16B plus at most a 36B
+	// address block. The advertised length may also carry TLVs far past the
+	// reader's buffer, and Peek(total) would then fail for every client
+	// behind the proxy, silently falling back to the socket's loopback
+	// address and losing per-IP throttle/cap accounting. Discard still
+	// consumes the whole header either way.
+	full, err := br.Peek(16 + min(total-16, 36))
 	if err != nil {
 		return socketHost()
 	}
@@ -428,9 +443,9 @@ func probePROXY(br *bufio.Reader, conn net.Conn, allow bool) string {
 		return socketHost()
 	}
 	switch {
-	case full[13]>>4 == 1 && total >= 16+12: // AF_INET: src(4) dst(4) ports(4)
+	case full[13]>>4 == 1 && len(full) >= 16+12: // AF_INET: src(4) dst(4) ports(4)
 		return net.IP(full[16:20]).String()
-	case full[13]>>4 == 2 && total >= 16+36: // AF_INET6: src(16) dst(16) ports(4)
+	case full[13]>>4 == 2 && len(full) >= 16+36: // AF_INET6: src(16) dst(16) ports(4)
 		return net.IP(full[16:32]).String()
 	}
 	return socketHost()

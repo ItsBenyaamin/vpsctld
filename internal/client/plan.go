@@ -79,6 +79,7 @@ func dialHostLeg(p vault.Profile) leg {
 // No pin (auto) prefers the domain when the server is reverse-proxied and
 // the IP otherwise.
 func dialTargets(p vault.Profile, connect string) []string {
+	p = p.ApplyConnect(connect)
 	if pin := p.DialPin(); pin != "" {
 		return []string{pinHost(pin)}
 	}
@@ -269,6 +270,7 @@ type dialPair struct {
 // frames are opaque to the front. The TLS transports stay behind it as
 // fallbacks; the IP leg is unchanged (pinned-CA TLS, no front).
 func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto string) bool) []dialPair {
+	p = p.ApplyConnect(connect)
 	protos := failoverOrder(pinnedProto)
 	if filter != nil {
 		kept := protos[:0:0]

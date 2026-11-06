@@ -12,6 +12,7 @@ import (
 	"github.com/coder/websocket"
 
 	"vpscontroller/internal/noiseconn"
+	"vpscontroller/internal/protocol"
 )
 
 // The cleartext Noise-WebSocket branch (wsn design §1): GET /ws (no TLS,
@@ -64,6 +65,9 @@ func (c *Core) serveWSNClear(ctx context.Context, w http.ResponseWriter, r *http
 	if err != nil {
 		return false
 	}
+	// Same frame-sized bound as the plain ws branch: a single ws message
+	// carries one protocol frame, never more.
+	ws.SetReadLimit(protocol.MaxPayload + 5)
 	raw := newWSConn(ctx, ws, conn)
 	client := hostOf(conn.RemoteAddr().String())
 	// Bound the Noise handshake itself — the mux window was cleared above

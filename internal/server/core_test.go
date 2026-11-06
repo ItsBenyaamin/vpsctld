@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -545,4 +546,197 @@ func TestShellShutsDownWhenClientDisconnects(t *testing.T) {
 	case <-time.After(6 * time.Second):
 		t.Fatal("shell session survived client disconnect")
 	}
+}
+
+// drainFrames consumes server frames in the background, like a real client:
+// the shell's output pump must stay healthy so the *input* path is the only
+// thing that can wedge. Exits when the connection closes.
+func drainFrames(cli net.Conn) {
+	go func() {
+		for {
+			if _, _, err := protocol.ReadFrame(cli); err != nil {
+				return
+			}
+		}
+	}()
+}
+
+// fillPTY sends 4 MiB of stdin — far past any PTY queue — and returns once the
+// flow stalls (a reader that blocks on the PTY) or the whole budget is sent (a
+// reader that keeps accepting and dropping). Either way the PTY writer is
+// parked on a full queue: this is the freeze.
+func fillPTY(t *testing.T, cli net.Conn) {
+	t.Helper()
+	const frames = 128 // 128 × 32 KiB = 4 MiB
+	buf := bytes.Repeat([]byte("x"), 32<<10)
+	var sent atomic.Int64
+	go func() {
+		_ = cli.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		for i := 0; i < frames; i++ {
+			if err := protocol.WriteFrame(cli, protocol.TypeStdin, buf); err != nil {
+				return
+			}
+			sent.Add(1)
+		}
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	last, stable := int64(-1), time.Now()
+	for time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		n := sent.Load()
+		if n >= frames {
+			return // every byte accepted (or dropped by the fixed reader)
+		}
+		if n != last {
+			last, stable = n, time.Now()
+			continue
+		}
+		if n > 0 && time.Since(stable) > 300*time.Millisecond {
+			return // wedged: nothing is accepting stdin any more
+		}
+	}
+	t.Fatal("stdin never backed up")
+}
+
+// A client that vanishes while its PTY input queue is full must still free the
+// single session slot promptly: the frame reader may never block on the PTY.
+func TestShellShutsDownWhenClientDisconnectsWithFullPTY(t *testing.T) {
+	c, dev := testCore(t)
+	cli, done := startConn(c, ConnMeta{NeedsChallenge: true, PeerSerial: dev.Serial, PeerPub: dev.TlsPub})
+	challenge(t, cli)
+	hello(t, cli, protocol.Hello{Session: "shell", OpID: hexOpID(t), Cols: 80, Rows: 24})
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeAck {
+		t.Fatalf("want Ack, got %#02x", typ)
+	}
+	drainFrames(cli)
+	defer cli.Close()
+
+	writeStdin(t, cli, "sleep 30\n") // foreground process that never reads stdin
+	fillPTY(t, cli)
+
+	start := time.Now()
+	_ = cli.Close()
+	select {
+	case <-done:
+	case <-time.After(6 * time.Second):
+		t.Fatal("shell survived a client disconnect behind a full PTY")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("disconnect teardown took %v", d)
+	}
+	release, ok := c.acquireSlot()
+	if !ok {
+		t.Fatal("session slot was not released")
+	}
+	release()
+}
+
+// The idle watchdog must also free the slot when the PTY is full: it only
+// closes the socket, so the frame reader has to notice and trigger teardown.
+func TestShellIdleFreesSlotWithFullPTY(t *testing.T) {
+	c, dev := testCore(t)
+	c.cfg.IdleSec = 1
+	cli, done := startConn(c, ConnMeta{NeedsChallenge: true, PeerSerial: dev.Serial, PeerPub: dev.TlsPub})
+	challenge(t, cli)
+	hello(t, cli, protocol.Hello{Session: "shell", OpID: hexOpID(t), Cols: 80, Rows: 24})
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeAck {
+		t.Fatalf("want Ack, got %#02x", typ)
+	}
+	drainFrames(cli)
+	defer cli.Close()
+
+	writeStdin(t, cli, "sleep 30\n")
+	fillPTY(t, cli)
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("idle close did not free the session slot behind a full PTY")
+	}
+	release, ok := c.acquireSlot()
+	if !ok {
+		t.Fatal("session slot was not released after idle")
+	}
+	release()
+}
+
+// shrinkLiveness shortens the watchdog for one test and restores it.
+func shrinkLiveness(t *testing.T, tick, timeout time.Duration) {
+	t.Helper()
+	oldTick, oldTimeout := shellLivenessTick, shellLivenessTimeout
+	shellLivenessTick, shellLivenessTimeout = tick, timeout
+	t.Cleanup(func() { shellLivenessTick, shellLivenessTimeout = oldTick, oldTimeout })
+}
+
+// A ping from the client proves it speaks end-to-end liveness; once it goes
+// silent the daemon must tear the shell down even though the transport (a
+// proxy in front of it) stays open. Without this the slot stays busy until the
+// ten-minute idle close — the deployed "server busy" leak.
+func TestShellLivenessTimeoutFreesSlot(t *testing.T) {
+	shrinkLiveness(t, 50*time.Millisecond, 200*time.Millisecond)
+	c, dev := testCore(t)
+	c.cfg.IdleSec = 600 // idle must not be what frees the slot
+	cli, done := startConn(c, ConnMeta{NeedsChallenge: true, PeerSerial: dev.Serial, PeerPub: dev.TlsPub})
+	challenge(t, cli)
+	hello(t, cli, protocol.Hello{Session: "shell", OpID: hexOpID(t), Cols: 80, Rows: 24})
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeAck {
+		t.Fatalf("want Ack, got %#02x", typ)
+	}
+	drainFrames(cli)
+	defer cli.Close() // never closed before the watchdog fires: the transport stays up
+
+	writeStdin(t, cli, "sleep 30\n")
+	fillPTY(t, cli) // also wedges the PTY so the reader-only path is exercised
+
+	if err := protocol.WriteFrame(cli, protocol.TypePing, nil); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("silent client behind an open transport kept the session alive")
+	}
+	release, ok := c.acquireSlot()
+	if !ok {
+		t.Fatal("session slot was not released after liveness timeout")
+	}
+	release()
+}
+
+// An explicit TypeDetach (the client's Ctrl+]) must free the slot at once,
+// without waiting for a transport close the proxy may never propagate.
+func TestShellDetachFreesSlotImmediately(t *testing.T) {
+	shrinkLiveness(t, time.Hour, time.Hour) // liveness must not be what frees it
+	c, dev := testCore(t)
+	c.cfg.IdleSec = 600
+	cli, done := startConn(c, ConnMeta{NeedsChallenge: true, PeerSerial: dev.Serial, PeerPub: dev.TlsPub})
+	challenge(t, cli)
+	hello(t, cli, protocol.Hello{Session: "shell", OpID: hexOpID(t), Cols: 80, Rows: 24})
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeAck {
+		t.Fatalf("want Ack, got %#02x", typ)
+	}
+	drainFrames(cli)
+	defer cli.Close()
+
+	writeStdin(t, cli, "sleep 30\n")
+	fillPTY(t, cli)
+
+	start := time.Now()
+	if err := protocol.WriteFrame(cli, protocol.TypeDetach, nil); err != nil {
+		t.Fatalf("detach: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("TypeDetach did not end the session")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("detach teardown took %v", d)
+	}
+	release, ok := c.acquireSlot()
+	if !ok {
+		t.Fatal("session slot was not released after detach")
+	}
+	release()
 }

@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/term"
 
+	"vpscontroller/internal/hardening"
 	"vpscontroller/internal/protocol"
 	"vpscontroller/internal/vault"
 )
@@ -77,11 +78,25 @@ type dialFn func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, erro
 // protoDials maps every stream protocol to its dialer. Tests swap entries
 // to inject dead/live transports without sockets (plan T16); http is not
 // here — it is one-shot (no stream), handled by protoFns.
+// wrapDial upgrades every dialed connection to a hardening.Conn. The wrapper
+// is byte-transparent until the session switches it on, which happens only
+// when the server advertised hardened framing in its Ack — so an unmodified
+// server keeps the legacy wire unchanged.
+func wrapDial(d dialFn) dialFn {
+	return func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
+		c, err := d(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return hardening.Wrap(c), nil
+	}
+}
+
 var protoDials = map[string]dialFn{
-	"tcp":  Dial,
-	"ws":   func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) { return DialWS(ctx, p) },
-	"grpc": func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) { return DialGRPC(ctx, p) },
-	"wsn":  DialWSN,
+	"tcp":  wrapDial(Dial),
+	"ws":   wrapDial(func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) { return DialWS(ctx, p) }),
+	"grpc": wrapDial(func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) { return DialGRPC(ctx, p) }),
+	"wsn":  wrapDial(DialWSN),
 }
 
 // runFn executes one full run over one protocol: acked reports whether a
@@ -199,10 +214,19 @@ func retryRun(ctx context.Context, o RunOptions) (int, error) {
 	return ExitCode(last), last
 }
 
-// isFatal stops shellLoop without retrying: identity failures and the
-// server-wide busy slot (spec §6.3).
+// isFatal stops shellLoop without retrying: identity failures, the
+// server-wide busy slot, and every authentication/authorization outcome
+// (spec §6.3). The auth class matters because a rejected challenge, a
+// revoked device or a closed enrollment window is identical on every
+// transport and on every reconnect — burning all maxShellAttempts (and
+// one challenge round-trip each) only delays the message the user needs.
 func isFatal(err error) bool {
-	return errors.Is(err, ErrServerIdentity) || errors.Is(err, ErrServerBusy)
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, ErrServerIdentity) || errors.Is(err, ErrServerBusy) ||
+		errors.Is(err, ErrAuthRejected) || errors.Is(err, ErrNotAuthorized) ||
+		errors.Is(err, ErrEnrollmentClosed)
 }
 
 // notHTTP is the shell/transfer protocol filter — http is one-shot, no PTY.

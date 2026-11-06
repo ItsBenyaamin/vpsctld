@@ -110,6 +110,14 @@ func TestStreamEcho(t *testing.T) {
 	if !bytes.Equal(clientHash, sr.hash) {
 		t.Fatalf("handshake hash mismatch:\nclient %x\nserver %x", clientHash, sr.hash)
 	}
+	// Hardened framing keys off this value: each stream must expose the same
+	// binding its handshake produced, on both ends.
+	if !bytes.Equal(cst.ChannelBinding(), clientHash) {
+		t.Fatalf("client stream binding %x != handshake hash %x", cst.ChannelBinding(), clientHash)
+	}
+	if !bytes.Equal(sr.stream.ChannelBinding(), sr.hash) {
+		t.Fatalf("server stream binding %x != handshake hash %x", sr.stream.ChannelBinding(), sr.hash)
+	}
 	if !bytes.Equal(sr.clientPub[:], ck.Public) {
 		t.Fatal("server extracted the wrong client static")
 	}

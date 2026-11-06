@@ -82,7 +82,6 @@ type Hello struct {
 	Proof      []byte `json:"proof,omitempty"`       // enroll: HMAC bound to nonce + CSR + NoisePub
 	Term       string `json:"term,omitempty"`        // shell/run: client TERM (clear, colors)
 	ShellID    string `json:"shell_id,omitempty"`    // shell: stable across reconnects — the server resumes the old cwd
-	OfferID    string `json:"offer_id,omitempty"`    // http multi-batch put binding (M9)
 	Unzip      bool   `json:"unzip,omitempty"`       // put: the upload is a folder archive
 	ZipMode    string `json:"zip_mode,omitempty"`    // put+unzip: "" refuse|merge|replace on an existing folder
 }
@@ -106,6 +105,23 @@ type ErrorMsg struct {
 // Ack acknowledges a Hello before execution (spec §5.6, §5.9).
 type Ack struct {
 	OpID string `json:"op_id"`
+	// Caps advertises optional carriage upgrades for the rest of this
+	// connection. It is additive: an older client ignores it, and a client
+	// that sees no caps keeps the legacy framing.
+	Caps []string `json:"caps,omitempty"`
+}
+
+// CapHardened advertises hardened AEAD framing (hf1) after the Ack.
+const CapHardened = "hf1"
+
+// HasCap reports whether caps contains want.
+func HasCap(caps []string, want string) bool {
+	for _, c := range caps {
+		if c == want {
+			return true
+		}
+	}
+	return false
 }
 
 // Offer describes a file transfer.

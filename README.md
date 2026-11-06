@@ -170,6 +170,12 @@ client on the real terminal; it is meant for use at the shell prompt, since
 remote output is hidden while it is open. `Ctrl+P` is always captured by the
 client in a TUI shell session (the CLI `vpsctl shell` leaves it untouched).
 
+A handed-over shell is a plain remote terminal: `Ctrl+C`, `Esc`, and `q` all
+go to the remote. The one local key is `Ctrl+]` — it detaches, closes the
+connection, and returns to the TUI (the server hangs up the remote shell,
+exactly like closing an ssh connection). Use it if a remote program stops
+reading its input and the session looks frozen.
+
 The Commands page itself has a search: `/` filters the list as you type,
 `t/<text>` matches titles only, `c/<text>` commands only, anything else both.
 Enter keeps the filter, Esc clears it and returns to the full list.
@@ -414,6 +420,7 @@ a leaked pairing code as full compromise of every enrolled device.
 | Symptom | Cause / fix |
 |---|---|
 | `server busy — another session is active` (exit 2) | One session at a time. Wait, or let the other session idle out (10 min). A hard-killed client can hold the slot until then. |
+| Shell looks frozen / keys do nothing | A remote program stopped reading its input. Press `Ctrl+]` to detach (the only local key while the terminal is handed over); if it still does not return, the read timeout ends the connection within 45 s. |
 | `enrollment closed` | `sudo vpsctld enrollment open`, enroll, then close it again. |
 | `cannot reach server at … (timed out after 15s)` | Firewall, wrong port, or the daemon is down. Check `systemctl status vpsctld` and the open ports. |
 | Identity/certificate error on the domain, IP works | The domain is behind a TLS-terminating proxy or points elsewhere. Use `--connect ip`, or let it fall back to `wsn`. |
@@ -436,6 +443,36 @@ a leaked pairing code as full compromise of every enrolled device.
 - Nothing listens on UDP. Only the single configured TCP port is opened.
 - A reverse proxy can terminate TLS, but `wsn` keeps identity end-to-end;
   the proxy never holds a key that can impersonate the server.
+
+### Hardened framing (`--hardened`)
+
+On a path where something inspects or throttles the connection, the plain
+frame stream is the most recognizable part of a session. `--hardened` adds a
+second, authenticated layer inside the existing tunnel: every frame after the
+Ack is sealed with ChaCha20-Poly1305 (AES-256-GCM under the `aesgcm` build
+tag), carries a random-length pad that is stripped before parsing, and is
+spaced by a token-bucket pacer. Keys come from the transport's own channel
+binding (the Noise handshake hash on `tcp`/`wsn`, a TLS exporter otherwise),
+so nothing new is exchanged on the wire.
+
+```sh
+sudo vpsctld init --hardened ...        # fresh install
+sudo vpsctld config --hardened          # existing install; restart to apply
+sudo vpsctld config --no-hardened       # back to the legacy wire
+```
+
+It is negotiated, not required: the server advertises `hf1` in its `Ack`, and
+a client only switches when it sees that cap. An older client, or a transport
+that cannot supply a channel binding (`ws`/`grpc`), keeps the legacy framing —
+so turning it on never locks out a device you have not updated, and rolling it
+back needs no client change. The throughput cost is one AEAD pass plus a cap
+of 8 MiB/s pacing.
+
+To confirm from the client that a session really upgraded, set
+`VPSCTL_DEBUG=1`; the client prints `hardened framing hf1 active` on stderr
+once the switch is live. With hardening off, or on `ws`/`grpc`, the line is
+absent.
+
 
 
 ## Development

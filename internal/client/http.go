@@ -27,6 +27,10 @@ import (
 // fresh IK msg1 + sealed (HMAC, Hello) payload, response frames sealed
 // inside msg2. Stateless: no session, no challenge round-trip.
 
+// maxHTTPReply bounds one one-shot reply read into memory; the server caps
+// its own buffer at the same size.
+const maxHTTPReply = 16 << 20
+
 // httpClient skips proxy env vars (a stray http_proxy must not see or
 // rewrite sealed bodies) and inherits ctx deadlines.
 var httpClient = &http.Client{
@@ -83,16 +87,23 @@ func RunHTTP(ctx context.Context, p vault.Profile, verifier []byte, cmd string, 
 // id across attempts and protocols, spec §5.9); acked reports whether the
 // sealed response carried an Ack.
 func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd string, w io.Writer) (code int, acked bool, err error) {
-	body, finish, err := BuildHTTPBody(p, verifier, protocol.Hello{
-		Session: "run", OpID: op, Ts: time.Now().Unix(), Cmd: cmd, Term: termEnv(),
-	})
-	if err != nil {
-		return 0, false, err
-	}
 	// The pair walk set p.Connect — pass "" so the field pin yields the
 	// pair's single address (the other address is a later walk group).
 	var last error
 	for _, addr := range dialTargets(p, "") {
+		// A FRESH handshake per address. msg1 carries this attempt's
+		// ephemeral, and the server's seen-cache keys on exactly those
+		// bytes (spec §5.9 layer 1): replaying one body would make the
+		// failover retry a byte-identical replay — answered 409
+		// "authentication failed", which the walk classifies as a wrong
+		// passphrase and stops, for a transport the first address never
+		// reached. The op_id is shared, so execution is still deduped.
+		body, finish, berr := BuildHTTPBody(p, verifier, protocol.Hello{
+			Session: "run", OpID: op, Ts: time.Now().Unix(), Cmd: cmd, Term: termEnv(),
+		})
+		if berr != nil {
+			return 0, false, berr
+		}
 		lg := legFor(p, addr)
 		u := url.URL{Scheme: "http", Host: net.JoinHostPort(v4Addr(lg.Addr), strconv.Itoa(lg.Port)), Path: "/"}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
@@ -105,10 +116,16 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 			last = err
 			continue
 		}
-		respBody, err := io.ReadAll(resp.Body)
+		// Bound the reply: over a proxied leg the front is unauthenticated
+		// until finish() verifies msg2, so an unbounded ReadAll would let
+		// it grow this process's memory without limit.
+		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPReply+1))
 		resp.Body.Close()
 		if err != nil {
 			return 0, false, err
+		}
+		if len(respBody) > maxHTTPReply {
+			return 0, false, fmt.Errorf("http response exceeds %d bytes", maxHTTPReply)
 		}
 		if resp.StatusCode != http.StatusOK {
 			return 0, false, httpWireError(resp.StatusCode, respBody)
