@@ -293,10 +293,14 @@ func (m *model) saveField(i int, raw string) error {
 		}
 		pr.WSPath = v
 	case 4:
-		if err := client.ValidateDialHost(v); err != nil {
+		d, err := client.NormalizeDialHost(v)
+		if err != nil {
 			return err
 		}
-		pr.DialHostOverride = v
+		if err := client.ValidateDialHost(d); err != nil {
+			return err
+		}
+		pr.DialHostOverride = d
 	}
 	pr.UpdatedAt = nowUTC()
 	return m.store.Save()

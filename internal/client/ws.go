@@ -18,6 +18,9 @@ import (
 // no magic is written. Identity failures wrap ErrServerIdentity, same as
 // Dial (spec §7, never retried).
 func DialWS(ctx context.Context, p vault.Profile) (net.Conn, error) {
+	if err := ValidateProfileDial(p); err != nil {
+		return nil, err
+	}
 	cert, err := tls.X509KeyPair(p.DeviceCert, p.DeviceKey)
 	if err != nil {
 		return nil, fmt.Errorf("device keypair: %w", err)

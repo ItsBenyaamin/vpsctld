@@ -147,6 +147,9 @@ func promoteLastGood(p vault.Profile, pairs []dialPair) []dialPair {
 func withFailover(ctx context.Context, p vault.Profile, pairs []dialPair,
 	onNotice func(proto string, cause error, next string),
 	fn func(ctx context.Context, p vault.Profile, proto string) error) (string, error) {
+	if err := ValidateProfileDial(p); err != nil {
+		return "", err
+	}
 	pairs = promoteLastGood(p, pairs)
 	// A pinned walk carries exactly one non-fallback protocol; the derived
 	// flag keeps the raw-cause contract without threading the pin through.

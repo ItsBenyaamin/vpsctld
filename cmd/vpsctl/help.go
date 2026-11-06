@@ -34,7 +34,9 @@ ADDRESS SELECTION
   get for that one invocation; "vpsctl set --dial-host" stores it in the
   profile. The port is 443 and SNI stays the profile's Host, so an origin
   fronted by nginx works even when the public DNS points elsewhere.
-  Write host:port to dial a non-standard port instead of 443.
+  Write host:port to dial a non-standard port instead of 443. A pasted
+  URL (https://host/…) is reduced to its host at setup/set; a URL already
+  stored in a profile is refused, not guessed at.
 
 COMMANDS
   setup       Enroll a device against a server's client.enroll file.
@@ -60,8 +62,9 @@ COMMANDS
               and public key (H5). Run it before the 1-year expiry.
 
   set         Edit a stored profile: --ws-path, --ip, --port,
-              --reverse-proxy, --dial-host. The WebSocket path must match
-              the server; --host is the cert identity and is not editable.
+              --reverse-proxy, --dial-host, --clear-dial-host. The
+              WebSocket path must match the server; --host is the cert
+              identity and is not editable.
 
   export      Write the vault to an encrypted .vpx bundle for backup or
               transfer to another machine.
@@ -102,6 +105,10 @@ EXAMPLES
 
   vpsctl set --profile laptop --dial-host 203.0.113.7
       Store that pin in the profile so every later command uses it.
+
+  vpsctl set --profile laptop --clear-dial-host
+      Remove a stored pin (for example one that was a pasted URL) so the
+      profile dials its normal domain/IP again.
 
   vpsctl run --profile laptop -- df -h /
       Report remote disk usage.

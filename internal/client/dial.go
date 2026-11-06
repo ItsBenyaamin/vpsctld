@@ -78,6 +78,9 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 	try func(ctx context.Context, addr string) (io.ReadWriteCloser, error)) (io.ReadWriteCloser, error) {
 	p = p.ApplyConnect(connect)
+	if err := ValidateProfileDial(p); err != nil {
+		return nil, err
+	}
 	targets := dialTargets(p, connect)
 	var tried []cause
 	var last error

@@ -111,6 +111,13 @@ func unlock(p *client.Prompter, profileName, connect, connectDialHost string) (*
 	if connect != "" && connectDialHost == "" {
 		prof.DialHostOverride = ""
 	}
+	// Refuse an unusable stored pin before any target is built: one message
+	// naming the profile and the fix beats a failover walk that dials a URL
+	// parsed as a hostname.
+	if err := client.ValidateProfileDial(prof); err != nil {
+		s.Close()
+		return nil, vault.Profile{}, nil, err
+	}
 	return s, prof, authKDF(prof), nil
 }
 
@@ -166,6 +173,10 @@ func checkDialHost(d string) error {
 	host := d
 	if h, _, err := net.SplitHostPort(d); err == nil {
 		host = h
+	} else {
+		// Bare address: a bracketed IPv6 literal lost its port; lookup
+		// takes the address without brackets.
+		host = strings.TrimSuffix(strings.TrimPrefix(d, "["), "]")
 	}
 	if net.ParseIP(host) != nil {
 		return nil
@@ -277,12 +288,16 @@ func cmdSetup(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	if err := checkConnect(*connect); err != nil {
 		return 1, err
 	}
-	if err := checkDialHost(*dialHost); err != nil {
+	dial, err := client.NormalizeDialHost(*dialHost)
+	if err != nil {
+		return 1, err
+	}
+	if err := checkDialHost(dial); err != nil {
 		return 1, err
 	}
 	if err := client.Setup(client.SetupOpts{
 		EnrollPath: *enroll, Fingerprint: *fp, NoiseFingerprint: *noiseFP,
-		Add: *add, Connect: *connect, DialHost: *dialHost,
+		Add: *add, Connect: *connect, DialHost: dial,
 		Stdin: stdin, Stdout: stdout,
 	}); err != nil {
 		return fail(err)
@@ -305,11 +320,15 @@ func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	port := fs.Int("port", 0, "app port")
 	reverseProxy := fs.String("reverse-proxy", "", "true/false: the domain sits behind a reverse proxy")
 	dialHost := fs.String("dial-host", "", "dial this address instead of host/ip (cert identity unchanged)")
+	clearDialHost := fs.Bool("clear-dial-host", false, "remove a stored dial-host pin")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if *profile == "" {
-		return 1, errors.New("usage: vpsctl set --profile <p> [--ws-path /x] [--ip ...] [--port N] [--reverse-proxy bool] [--dial-host addr]")
+		return 1, errors.New("usage: vpsctl set --profile <p> [--ws-path /x] [--ip ...] [--port N] [--reverse-proxy bool] [--dial-host addr | --clear-dial-host]")
+	}
+	if *dialHost != "" && *clearDialHost {
+		return 1, errors.New("--dial-host and --clear-dial-host are mutually exclusive")
 	}
 	if *hostFlag != "" {
 		return 1, errors.New("--host is the certificate identity — change it with `vpsctld init --force`/`renew` and re-enroll, not here")
@@ -325,8 +344,15 @@ func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	if *port != 0 && (*port < 1 || *port > 65535) {
 		return 1, errors.New("--port must be between 1 and 65535")
 	}
-	if err := checkDialHost(*dialHost); err != nil {
-		return 1, err
+	dial := ""
+	if *dialHost != "" {
+		var err error
+		if dial, err = client.NormalizeDialHost(*dialHost); err != nil {
+			return 1, err
+		}
+		if err := checkDialHost(dial); err != nil {
+			return 1, err
+		}
 	}
 	var rp bool
 	if *reverseProxy != "" {
@@ -335,7 +361,7 @@ func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 			return 1, errors.New("--reverse-proxy must be true or false")
 		}
 	}
-	given := *wsPath != "" || *ip != "" || *port != 0 || *reverseProxy != "" || *dialHost != ""
+	given := *wsPath != "" || *ip != "" || *port != 0 || *reverseProxy != "" || *dialHost != "" || *clearDialHost
 	if !given {
 		return 1, errors.New("no settings given")
 	}
@@ -371,7 +397,10 @@ func cmdSet(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 		pr.ReverseProxy = rp
 	}
 	if *dialHost != "" {
-		pr.DialHostOverride = *dialHost
+		pr.DialHostOverride = dial
+	}
+	if *clearDialHost {
+		pr.DialHostOverride = ""
 	}
 	pr.UpdatedAt = time.Now().UTC()
 	if err := s.Save(); err != nil {

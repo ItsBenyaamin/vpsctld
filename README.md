@@ -246,6 +246,19 @@ says `vps.example.com`).
 `vpsctl setup --dial-host` does the same during enrollment, and the TUI
 Settings → Profile → *Dial host* field edits the stored value.
 
+A pasted URL is reduced to its host at input (`https://203.0.113.7/x` →
+`203.0.113.7`), in `setup`, `set`, and the TUI field. A value already stored
+in the vault is **not** reinterpreted: commands refuse it with the profile
+name and the fix, because guessing what a bad pin meant could silently
+redirect a connection. To recover:
+
+```sh
+vpsctl set --profile laptop --clear-dial-host          # dial the domain/IP again
+vpsctl set --profile laptop --dial-host 203.0.113.7    # or replace it
+```
+
+`--connect domain|ip` also ignores a stored pin for one invocation.
+
 ## 6. Putting nginx in front
 
 ### Direct (no proxy)

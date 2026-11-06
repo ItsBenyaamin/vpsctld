@@ -87,6 +87,9 @@ func RunHTTP(ctx context.Context, p vault.Profile, verifier []byte, cmd string, 
 // id across attempts and protocols, spec §5.9); acked reports whether the
 // sealed response carried an Ack.
 func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd string, w io.Writer) (code int, acked bool, err error) {
+	if verr := ValidateProfileDial(p); verr != nil {
+		return 0, false, verr
+	}
 	// The pair walk set p.Connect — pass "" so the field pin yields the
 	// pair's single address (the other address is a later walk group).
 	var last error

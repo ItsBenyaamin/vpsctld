@@ -170,3 +170,84 @@ func TestSetProfileRoundTrip(t *testing.T) {
 		t.Fatal("--host must be refused")
 	}
 }
+
+// TestSetDialHostNormalizesAndClears: a pasted URL is reduced to its host on
+// input, and --clear-dial-host removes a stored pin (the recovery path for a
+// vault that already holds a URL from an older build).
+func TestSetDialHostNormalizesAndClears(t *testing.T) {
+	path := useTempVaultRoot(t)
+	s, err := vault.Open(path, "vault pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Data().Profiles = []vault.Profile{{ID: "p1", Name: "laptop", Host: "example.com", Port: 19996}}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	if code, err := run(context.Background(),
+		[]string{"set", "--profile", "laptop", "--dial-host", "https://203.0.113.7:8443/portal"},
+		strings.NewReader("vault pass\n"), io.Discard, io.Discard); err != nil || code != 0 {
+		t.Fatalf("set --dial-host: code=%d err=%v", code, err)
+	}
+	s, err = vault.Open(path, "vault pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Data().Profiles[0].DialHostOverride; got != "203.0.113.7:8443" {
+		t.Fatalf("stored dial pin = %q, want the normalized host 203.0.113.7:8443", got)
+	}
+	s.Close()
+
+	if code, err := run(context.Background(),
+		[]string{"set", "--profile", "laptop", "--dial-host", "203.0.113.7", "--clear-dial-host"},
+		strings.NewReader("vault pass\n"), io.Discard, io.Discard); err == nil || code == 0 {
+		t.Fatal("--dial-host with --clear-dial-host must be refused")
+	}
+
+	if code, err := run(context.Background(),
+		[]string{"set", "--profile", "laptop", "--clear-dial-host"},
+		strings.NewReader("vault pass\n"), io.Discard, io.Discard); err != nil || code != 0 {
+		t.Fatalf("set --clear-dial-host: code=%d err=%v", code, err)
+	}
+	s, err = vault.Open(path, "vault pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := s.Data().Profiles[0].DialHostOverride; got != "" {
+		t.Fatalf("stored dial pin = %q, want it cleared", got)
+	}
+}
+
+// TestStoredURLDialHostFailsAtUnlock: a bad pin already in the vault is
+// refused before any dial, with the profile name and both fix commands.
+func TestStoredURLDialHostFailsAtUnlock(t *testing.T) {
+	path := useTempVaultRoot(t)
+	s, err := vault.Open(path, "vault pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Data().Profiles = []vault.Profile{{
+		ID: "p1", Name: "laptop", Host: "example.com", Port: 8443,
+		DialHostOverride: "https://example.net",
+	}}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	var out bytes.Buffer
+	code, err := run(context.Background(),
+		[]string{"run", "--profile", "laptop", "--", "true"},
+		strings.NewReader("vault pass\n"), &out, io.Discard)
+	if err == nil || code == 0 {
+		t.Fatalf("run with a URL dial pin: code=%d err=%v, want a refusal", code, err)
+	}
+	for _, want := range []string{"laptop", "is a URL", "--clear-dial-host"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
+	}
+}

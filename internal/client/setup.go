@@ -93,6 +93,17 @@ func Setup(o SetupOpts) error {
 		out = os.Stdout
 	}
 	p := NewPrompter(o.Stdin, out)
+	// Normalize a pasted URL to its host at the input boundary, so the value
+	// dialed now and stored on the profile is never a URL. A stored value is
+	// never reinterpreted — setup only writes what the operator gave it.
+	dialHost, err := NormalizeDialHost(o.DialHost)
+	if err != nil {
+		return err
+	}
+	if err := ValidateDialHost(dialHost); err != nil {
+		return err
+	}
+	o.DialHost = dialHost
 	path, err := setupVaultPath(o)
 	if err != nil {
 		return err

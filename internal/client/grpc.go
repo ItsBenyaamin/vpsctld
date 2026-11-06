@@ -25,6 +25,9 @@ import (
 // this keeps ErrServerIdentity detection (spec §7, never retried) identical
 // to Dial.
 func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
+	if err := ValidateProfileDial(p); err != nil {
+		return nil, err
+	}
 	cert, err := tls.X509KeyPair(p.DeviceCert, p.DeviceKey)
 	if err != nil {
 		return nil, fmt.Errorf("device keypair: %w", err)

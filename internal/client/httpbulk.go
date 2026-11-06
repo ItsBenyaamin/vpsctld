@@ -132,6 +132,9 @@ func putHTTP(ctx context.Context, p vault.Profile, verifier []byte, src io.ReadS
 // name is exactly what escapes the path's name-based throttle); the dial
 // itself resolves to v4 first so a broken v6 route cannot blackhole it.
 func postOneShot(ctx context.Context, p vault.Profile, body []byte) ([]byte, error) {
+	if err := ValidateProfileDial(p); err != nil {
+		return nil, err
+	}
 	var last error
 	for _, addr := range dialTargets(p, "") {
 		lg := legFor(p, addr)

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -56,7 +57,11 @@ func legFor(p vault.Profile, addr string) leg {
 // wsn's Noise frames do, so wsn goes first.
 func pinOnProxyPort(p vault.Profile) bool {
 	pin := p.DialPin()
-	return pin != "" && pinPort(pin) == 443
+	if pin == "" {
+		return false
+	}
+	port, err := pinPort(pin)
+	return err == nil && port == 443
 }
 
 // dialHostLeg is legFor on the address the profile actually connects to
@@ -81,7 +86,16 @@ func dialHostLeg(p vault.Profile) leg {
 func dialTargets(p vault.Profile, connect string) []string {
 	p = p.ApplyConnect(connect)
 	if pin := p.DialPin(); pin != "" {
-		return []string{pinHost(pin)}
+		host, err := pinHost(pin)
+		if err != nil {
+			// A malformed pin must never become a dial to a made-up
+			// host. Every dial entry point validates first
+			// (ValidateProfileDial), so this only fires if one was
+			// missed: return no target and let the walk fail loudly
+			// instead of inventing an address.
+			return nil
+		}
+		return []string{host}
 	}
 	var domain, ip string
 	if p.Host != "" && p.Host != p.IP {
@@ -139,51 +153,132 @@ func dialTargets(p vault.Profile, connect string) []string {
 	return order
 }
 
-// pinHost and pinPort split a dial pin into its address and TCP port. Bare
-// addresses use 443 — the HTTPS/proxy door the pin exists to reach — and an
-// explicit host:port keeps that port, so a daemon on a custom port stays
-// reachable without a proxy.
-func pinHost(pin string) string {
-	if h, _, err := net.SplitHostPort(pin); err == nil && h != "" {
-		return h
+// pinHost and pinPort split a dial pin into its address and TCP port. They
+// return an error instead of guessing: the old SplitHostPort fallback turned
+// a stored "https://example.net" into host "https" and port 443, so the client
+// dialed a host that never existed. Bare addresses use 443 — the
+// HTTPS/proxy door the pin exists to reach — and an explicit host:port keeps
+// that port, so a daemon on a custom port stays reachable without a proxy.
+func pinHost(pin string) (string, error) {
+	host, _, err := splitDialHost(pin)
+	if err != nil {
+		return "", fmt.Errorf("dial host %q %v", pin, err)
 	}
-	return pin
+	return host, nil
 }
 
-func pinPort(pin string) int {
-	if _, ps, err := net.SplitHostPort(pin); err == nil {
-		if n, err := strconv.Atoi(ps); err == nil && n > 0 && n < 65536 {
-			return n
-		}
+func pinPort(pin string) (int, error) {
+	_, port, err := splitDialHost(pin)
+	if err != nil {
+		return 0, fmt.Errorf("dial host %q %v", pin, err)
 	}
-	return 443
+	return port, nil
+}
+
+// splitDialHost is the single parser behind validation and the dial plan:
+// host[:port], a bare IPv4 or hostname (port 443), or an IPv6 literal with
+// or without brackets. The error never includes the value (callers add it)
+// and never accepts a URL.
+func splitDialHost(d string) (host string, port int, err error) {
+	if strings.Contains(d, "://") {
+		return "", 0, errors.New("is a URL, not an address")
+	}
+	if h, ps, splitErr := net.SplitHostPort(d); splitErr == nil {
+		n, perr := strconv.Atoi(ps)
+		if perr != nil || n < 1 || n > 65535 {
+			return "", 0, errors.New("has an invalid port")
+		}
+		if h == "" {
+			return "", 0, errors.New("is missing a host")
+		}
+		return h, n, nil
+	} else if strings.Count(d, ":") > 1 {
+		// More than one colon without brackets is an unbracketed IPv6
+		// literal; accept it as a bare address (strip optional brackets
+		// that outlived a missing port, e.g. "[::1]").
+		return strings.TrimSuffix(strings.TrimPrefix(d, "["), "]"), 443, nil
+	}
+	return d, 443, nil
+}
+
+// NormalizeDialHost turns operator input into a bare dial address: a pasted
+// URL keeps only its host and optional port (scheme, credentials, path,
+// query and fragment are dropped). An input that is non-empty but yields no
+// address (e.g. just "https://") is an error, never a silent clear.
+//
+// This is for INPUT only. A value already stored in the vault is never
+// reinterpreted: ValidateProfileDial rejects it, because guessing what a
+// bad pin was meant to say could silently redirect a connection.
+func NormalizeDialHost(raw string) (string, error) {
+	d := strings.TrimSpace(raw)
+	if d == "" {
+		return "", nil
+	}
+	if i := strings.Index(d, "://"); i >= 0 {
+		d = d[i+3:]
+	}
+	// Credentials and path/query/fragment all start at one of these.
+	if i := strings.IndexAny(d, "/?#"); i >= 0 {
+		d = d[:i]
+	}
+	if i := strings.LastIndex(d, "@"); i >= 0 {
+		d = d[i+1:]
+	}
+	if d == "" || d == ":" {
+		return "", fmt.Errorf("dial host %q has no address", strings.TrimSpace(raw))
+	}
+	return d, nil
 }
 
 // ValidateDialHost checks the syntax of a --dial-host value without touching
 // the network: empty (unset), an IP literal, a bare hostname, or host:port.
 // It is safe to call from a UI goroutine; whether the address is reachable
 // and whether its certificate matches the pinned CA are settled by the dial.
+// A URL is rejected explicitly (with the host it would have dialed) rather
+// than surfacing as a confusing port error.
 func ValidateDialHost(d string) error {
 	if d == "" {
 		return nil
 	}
-	host := d
-	if h, ps, err := net.SplitHostPort(d); err == nil {
-		n, err := strconv.Atoi(ps)
-		if err != nil || n < 1 || n > 65535 {
-			return fmt.Errorf("dial host %q has an invalid port", d)
+	if strings.Contains(d, "://") {
+		if norm, err := NormalizeDialHost(d); err == nil {
+			return fmt.Errorf("dial host %q is a URL, not an address — use %q", d, norm)
 		}
-		host = h
-	} else if strings.Count(d, ":") > 1 {
-		// More than one colon without brackets is an unbracketed IPv6
-		// literal; accept it as a bare address.
-		host = d
+		return fmt.Errorf("dial host %q is a URL, not an address", d)
+	}
+	host, _, err := splitDialHost(d)
+	if err != nil {
+		return fmt.Errorf("dial host %q %v", d, err)
 	}
 	if host == "" {
 		return fmt.Errorf("dial host %q is missing a host", d)
 	}
-	if strings.ContainsAny(host, " /") {
+	if strings.ContainsAny(host, " /?#@") {
 		return fmt.Errorf("dial host %q is not an address", d)
+	}
+	return nil
+}
+
+// ValidateProfileDial rejects a stored dial pin that is not an address — a
+// URL pasted into the field, for example. It runs before any target list is
+// built, so the failure is one actionable message instead of a failover walk
+// that dials "https" or a bracketed URL. It never rewrites the value: an
+// operator's stored choice is either used as-is or refused.
+func ValidateProfileDial(p vault.Profile) error {
+	pin := p.DialPin()
+	if pin == "" {
+		return nil
+	}
+	if err := ValidateDialHost(pin); err != nil {
+		name := p.Name
+		if name == "" {
+			name = p.ID
+		}
+		if name == "" {
+			name = "<profile>"
+		}
+		return fmt.Errorf("%v — fix it with `vpsctl set --profile %q --dial-host <host[:port]>`, or remove it with `vpsctl set --profile %q --clear-dial-host`",
+			err, name, name)
 	}
 	return nil
 }
@@ -196,7 +291,10 @@ func ValidateDialHost(d string) error {
 // bypasses the profile's address:port entirely, so it dials its own port.
 func dialPort(p vault.Profile, addr string) int {
 	if pin := p.DialPin(); pin != "" {
-		return pinPort(pin)
+		if port, err := pinPort(pin); err == nil {
+			return port
+		}
+		return p.Port
 	}
 	if p.ReverseProxy && addr == p.Host && p.Host != p.IP {
 		return 443

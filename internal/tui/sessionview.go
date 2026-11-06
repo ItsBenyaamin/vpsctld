@@ -525,8 +525,13 @@ func (m *model) startConnect() tea.Cmd {
 	}
 }
 
-// dialTarget is the host shown in the connecting log line.
+// dialTarget is the address shown in the connecting log line: the effective
+// target, which is the stored dial pin when one is set (the dial plan uses
+// the pin ahead of Host/IP, so showing Host here would be misleading).
 func dialTarget(p vault.Profile, connect string) string {
+	if pin := p.DialPin(); pin != "" {
+		return pin
+	}
 	if connect == "domain" && p.Host != "" {
 		return p.Host
 	}
