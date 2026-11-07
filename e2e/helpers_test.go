@@ -166,6 +166,18 @@ func clientEnv(cfgDir string) []string {
 // server's Noise fingerprint is passed too, as setup requires both).
 func setupClient(t *testing.T, srv *server, cfgDir, deviceName, fingerprint string) {
 	t.Helper()
+	setupClientFlags(t, srv, cfgDir, deviceName, fingerprint)
+}
+
+// setupClientAllowCleartext models a legacy deployment with no TLS front for
+// our identity: wsn reaches the daemon over cleartext, which is now opt-in.
+func setupClientAllowCleartext(t *testing.T, srv *server, cfgDir, deviceName, fingerprint string) {
+	t.Helper()
+	setupClientFlags(t, srv, cfgDir, deviceName, fingerprint, "--allow-cleartext")
+}
+
+func setupClientFlags(t *testing.T, srv *server, cfgDir, deviceName, fingerprint string, extra ...string) {
+	t.Helper()
 	bin := buildBinaries(t)
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)
 
@@ -185,6 +197,7 @@ func setupClient(t *testing.T, srv *server, cfgDir, deviceName, fingerprint stri
 	if fingerprint != "" {
 		args = append(args, "--fingerprint", fingerprint, "--noise-fingerprint", srv.noiseFP)
 	}
+	args = append(args, extra...)
 	cmd := exec.Command(bin.vpsctl, args...)
 	cmd.Env = clientEnv(cfgDir)
 	cmd.Stdin = strings.NewReader(stdin)

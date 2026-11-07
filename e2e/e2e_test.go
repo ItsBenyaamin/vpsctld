@@ -669,9 +669,9 @@ func isHex(s string) bool {
 func TestWSNThroughTerminatingProxy(t *testing.T) {
 	srv := startServerFronted(t)
 	cfgDir := filepath.Join(t.TempDir(), "client")
-	setupClient(t, srv, cfgDir, "device1", srv.caFP)
+	setupClientAllowCleartext(t, srv, cfgDir, "device1", srv.caFP)
 
-	out, code := runClient(t, cfgDir, "run", "--profile", "device1", "--", "echo", "wsn-proxy")
+	out, code := runClient(t, cfgDir, "run", "--profile", "device1", "--allow-cleartext", "--", "echo", "wsn-proxy")
 	if code != 0 {
 		t.Fatalf("exit %d, output:\n%s", code, out)
 	}

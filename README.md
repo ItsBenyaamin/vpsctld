@@ -340,7 +340,9 @@ If you would rather keep vpsctld on the apex, move the website to
 backend.
 
 Optional `wsn` fallback on port 80 (cleartext WebSocket). This is useful
-when the app port is loopback-bound and a TLS-terminating front is in play:
+when the app port is loopback-bound and a TLS-terminating front is in play.
+Cleartext carriages are disabled by default; the client only tries them when
+invoked with `--allow-cleartext`:
 
 ```nginx
 server {
@@ -373,16 +375,18 @@ checks. `wsn` is the escape hatch: Noise IK runs end-to-end **inside** an
 ordinary WebSocket, so the proxy is a dumb byte pipe and has no key or
 identity power.
 
-Clients discover this automatically. On a domain, `wsn` is tried on port 80,
-then `wss` on 443, then the app port. An identity failure on the domain
-continues the walk; an identity failure on the IP stops it.
+Clients discover this automatically. On a domain, `wsn` tries `wss` on 443
+first, then the app port when it is not 443. Cleartext `ws` on port 80 or the
+app port is appended only with `--allow-cleartext`. An identity failure on the
+domain continues the walk; an identity failure on the IP stops it.
 
 - **Cloudflare (orange cloud):** set SSL mode **Full (strict)** with a real
   certificate on the origin (nginx + Let's Encrypt, daemon on
   `--bind 127.0.0.1`). Shell and file transfer work through `wsn`.
   Grey-cloud (DNS only) keeps SNI passthrough and the TLS transports.
 - **nginx terminating:** forward the upgrade explicitly with the `location
-  /ws` block above.
+  /ws` block above, and use the upgrade-gated recipe in §10.1 so a plain
+  probe never reaches the daemon.
 
 With `--bind 127.0.0.1`, the one-shot `http` transport and the direct-IP
 path both go dark; `wsn` through the proxy is the remaining entrance. That
@@ -440,6 +444,8 @@ a leaked pairing code as full compromise of every enrolled device.
 | Identity error on the IP | Wrong `--ip` in the cert or a MITM. Re-check `vpsctld enroll-file` and the fingerprints. |
 | `setup` prompts for domain vs IP | Intended when both are enrolled. Pass `--connect domain` or `--connect ip` to skip. |
 | Commands hang, shell is slow | Raw `tcp` may be filtered. Try `--protocol ws` or `--protocol wsn`. |
+| `cleartext WebSocket attempts are disabled by default` | The profile has no working TLS carriage. Put a TLS front in front of the daemon, or pass `--allow-cleartext` for a legacy `ws://` deployment. |
+| Browser TLS path fails but the old path worked | `--tls-profile native --ech off` restores the pre-hardening hello and skips DoH for that invocation. |
 
 ## 10. Security model (short)
 
@@ -485,6 +491,76 @@ To confirm from the client that a session really upgraded, set
 `VPSCTL_DEBUG=1`; the client prints `hardened framing hf1 active` on stderr
 once the switch is live. With hardening off, or on `ws`/`grpc`, the line is
 absent.
+
+### 10.1 Browser-grade transport hardening
+
+`vpsctl`'s WebSocket sessions can present themselves as ordinary browser
+traffic. The defaults are already hardened; every flag is a per-invocation
+escape hatch, nothing is stored in the vault:
+
+| Flag | Values | Default | Meaning |
+|---|---|---|---|
+| `--tls-profile` | `auto`, `native`, `browser` | `auto` | `auto` uses a Chrome-shaped uTLS ClientHello on named `wss` legs and the standard library on IP literals; `native` restores the old hello; `browser` forces uTLS wherever a DNS identity exists. |
+| `--ech` | `auto`, `on`, `off` | `auto` | `auto` offers Encrypted Client Hello when the zone's HTTPS RR publishes it and falls back silently; `on` requires it; `off` disables the DoH lookup. |
+| `--allow-cleartext` | bool | `false` | Re-enables the `ws://` fallbacks at the end of the `wsn` ladder. Off by default so the secret path and `Vps-Noise` marker never cross the network in clear text. |
+
+The browser profile also sends a current Chrome `User-Agent`,
+`Accept-Language`, cache headers, and sets `Host` to the certificate identity
+(never the resolved IP). The `wsn` upgrade additionally sends
+`Origin: https://<host>`, which the server accepts only for the enrolled host.
+A WebSocket upgrade offers `permessage-deflate`; the server declines it.
+
+ECH is fetched over DNS-over-HTTPS (`cloudflare-dns.com`, then `dns.google`)
+with a short in-memory cache. It is best-effort: a blocked resolver or a zone
+without HTTPS records simply means no ECH under `auto`.
+
+The cleartext change is intentional. A deployment that only speaks `ws://`
+now needs the flag; without it the failure ends with:
+
+```
+cleartext WebSocket attempts are disabled by default; pass --allow-cleartext
+or put a TLS front in front of the daemon
+```
+
+**Upgrade-gated nginx recipe.** Route the WebSocket path only when the client
+actually asked to upgrade, so plain probes see the site's own 404 instead of
+reaching the daemon:
+
+```nginx
+map $http_upgrade $vpsctl_upgrade {
+  default     "";
+  "websocket" "1";
+}
+
+server {
+  listen 443 ssl;
+  server_name example.com;
+
+  location /ws {                       # must match --ws-path
+    if ($vpsctl_upgrade = "") { return 404; }
+    proxy_pass http://127.0.0.1:19996;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1h;
+  }
+
+  location / { ... }                   # the site stays the default handler
+}
+```
+
+Without nginx, the daemon itself answers a non-upgrade request on the path
+with the neutral 404, so probing the path does not reveal it. Both `ws` and
+`wsn` send a WebSocket control-frame ping every 30 s, which keeps an idle
+session alive through Cloudflare's idle timeout; application pings remain the
+faster liveness check during a shell session.
+
+**Honest limits.** ALPN is `http/1.1` only (a fresh Chrome offers
+`h2,http/1.1`), so a JA4 rule that keys on ALPN can still separate this client
+from Chrome. `Vps-Noise: 1` is a static header, though it travels inside TLS
+and is visible only to the TLS terminator. ECH hides the inner SNI but the
+destination is still a Cloudflare IP and the ECH public name is visible.
+Transfer sizes and timing remain observable.
 
 
 
