@@ -53,5 +53,5 @@ func DialWS(ctx context.Context, p vault.Profile) (net.Conn, error) {
 		}
 		return nil, err
 	}
-	return websocket.NetConn(ctx, wc, websocket.MessageBinary), nil
+	return newKeepaliveConn(ctx, websocket.NetConn(ctx, wc, websocket.MessageBinary), wc), nil
 }

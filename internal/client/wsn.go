@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -240,7 +241,9 @@ func dialWSNOnce(ctx context.Context, addr string, a wsnAttempt, o wsnDialOption
 		return nil, fmt.Errorf("wsn handshake %s://%s: %w", a.scheme, target, err)
 	}
 	_ = raw.SetDeadline(time.Time{})
-	return &wsnStream{Stream: stream, raw: raw}, nil
+	stop := make(chan struct{})
+	startWSKeepalive(ctx, wc, stop)
+	return &wsnStream{Stream: stream, raw: raw, stop: stop}, nil
 }
 
 // wsnStream is the Noise stream plus pass-through deadlines and addresses —
@@ -248,7 +251,20 @@ func dialWSNOnce(ctx context.Context, addr string, a wsnAttempt, o wsnDialOption
 // net.Conn-shaped keeps working.
 type wsnStream struct {
 	*noiseconn.Stream
-	raw net.Conn
+	raw  net.Conn
+	stop chan struct{}
+	once sync.Once
+}
+
+// Close stops the WebSocket keepalive before the Noise stream closes the
+// underlying carriage.
+func (w *wsnStream) Close() error {
+	w.once.Do(func() {
+		if w.stop != nil {
+			close(w.stop)
+		}
+	})
+	return w.Stream.Close()
 }
 
 func (w *wsnStream) SetDeadline(t time.Time) error      { return w.raw.SetDeadline(t) }
