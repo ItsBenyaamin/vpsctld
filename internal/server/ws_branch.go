@@ -86,6 +86,26 @@ func (c *Core) handleWS(ctx context.Context, conn net.Conn, br *bufio.Reader) er
 	return err
 }
 
+// isWebSocketUpgrade reports whether r is a well-formed WebSocket upgrade.
+// A plain GET (a probe, a browser navigation, a crawler) must never reach
+// websocket.Accept: that would answer 426 plus Upgrade/Connection headers and
+// reveal the path exists (design 2026-11-07 §5).
+func isWebSocketUpgrade(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	upgrade := strings.TrimSpace(r.Header.Get("Upgrade"))
+	if !strings.EqualFold(upgrade, "websocket") {
+		return false
+	}
+	for _, token := range strings.Split(r.Header.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+			return true
+		}
+	}
+	return false
+}
+
 // originAllowed applies the Origin rule shared by both WebSocket branches.
 // An empty Origin is always accepted (older clients send none). The plain ws
 // branch refuses every non-empty Origin — a browser cannot complete it and
@@ -109,6 +129,12 @@ func (c *Core) originAllowed(r *http.Request, noise bool) bool {
 // when the connection was hijacked (session ran inside the handler).
 func (c *Core) serveWS(ctx context.Context, w http.ResponseWriter, r *http.Request, conn net.Conn) bool {
 	if r.URL.Path != c.wsPath() {
+		http.NotFound(w, r)
+		return false
+	}
+	// A non-upgrade request on the secret path gets the same neutral 404 as
+	// any other path: the status must not prove the path exists.
+	if !isWebSocketUpgrade(r) {
 		http.NotFound(w, r)
 		return false
 	}

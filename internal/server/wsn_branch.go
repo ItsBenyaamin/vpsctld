@@ -57,6 +57,11 @@ func (c *Core) serveWSNClear(ctx context.Context, w http.ResponseWriter, r *http
 		http.NotFound(w, r)
 		return false
 	}
+	// Same neutral answer as the TLS branch for a probe without an upgrade.
+	if !isWebSocketUpgrade(r) {
+		http.NotFound(w, r)
+		return false
+	}
 	// Same rule as the TLS branch: empty Origin (old clients) or the
 	// enrolled host's own origin. Everything else stays forbidden.
 	if !c.originAllowed(r, true) {
