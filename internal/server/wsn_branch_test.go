@@ -333,6 +333,11 @@ func startSnifferFront(t *testing.T, appAddr string) (string, func()) {
 }
 
 func TestEnrollFallsBackToWSNOnDomainIdentity(t *testing.T) {
+	// Legacy deployment shape: no TLS front for our identity, so the wsn
+	// fallback is the cleartext carriage. The default now suppresses it.
+	client.SetPolicy(client.Policy{AllowCleartext: true})
+	t.Cleanup(func() { client.SetPolicy(client.Policy{}) })
+
 	f := startMux(t)
 	frontAddr, closeFront := startSnifferFront(t, f.addr)
 	defer closeFront()
@@ -385,6 +390,11 @@ func TestEnrollFallsBackToWSNOnDomainIdentity(t *testing.T) {
 // connect=ip stays terminal (locked posture: an ip-pinned dial never
 // continues past an identity failure).
 func TestEnrollFallsBackToWSNWhenBothTerminate(t *testing.T) {
+	// The wsn fallback through this front is the cleartext carriage; the
+	// hardened default requires an explicit opt-in.
+	client.SetPolicy(client.Policy{AllowCleartext: true})
+	t.Cleanup(func() { client.SetPolicy(client.Policy{}) })
+
 	f := startMux(t)
 	frontAddr, closeFront := startSnifferFront(t, f.addr)
 	defer closeFront()

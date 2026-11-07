@@ -105,9 +105,9 @@ func TestWithFailoverReportsEveryProtocol(t *testing.T) {
 	}
 }
 
-// wsn has three carriages on a domain (80, 443, app port) and the failing
-// one was never the one reported: the last carriage drowned out the 502/404
-// that actually explain the failure.
+// wsn has three carriages on a domain when cleartext is enabled (443, 80,
+// app port) and the failing one was never the one reported: the last
+// carriage drowned out the 502/404 that actually explain the failure.
 func TestWSNCarriagesAllReported(t *testing.T) {
 	old := attemptTimeout
 	attemptTimeout = 300 * time.Millisecond
@@ -115,7 +115,7 @@ func TestWSNCarriagesAllReported(t *testing.T) {
 
 	// Nothing listens locally on these ports: every carriage fails fast
 	// with its own URL, with no external traffic.
-	_, err := dialWSNClear(context.Background(), "127.0.0.1", wsnAttempts(9, true),
+	_, err := dialWSNClear(context.Background(), "127.0.0.1", wsnAttempts(9, true, true, true),
 		wsnDialOptions{path: "/testpath"})
 	if err == nil {
 		t.Fatal("want an error")

@@ -1,30 +1,88 @@
 package client
 
 import (
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"vpscontroller/internal/vault"
 )
 
 func TestWSNAttempts(t *testing.T) {
-	// Domain: the HTTP front owns 80, then TLS on 443 (a front that
-	// terminates TLS), then the app port directly. A bare IP has no front.
 	tests := []struct {
-		name   string
-		port   int
-		domain bool
-		want   []wsnAttempt
+		name      string
+		port      int
+		proxied   bool
+		direct    bool
+		cleartext bool
+		want      []wsnAttempt
 	}{
-		{"proxied 443", 443, true, []wsnAttempt{{"ws", 80}, {"wss", 443}}},
-		{"proxied 80", 80, true, []wsnAttempt{{"wss", 443}, {"ws", 80}}},
-		{"proxied app port", 8080, true, []wsnAttempt{{"ws", 80}, {"wss", 443}, {"ws", 8080}}},
-		{"ip", 443, false, []wsnAttempt{{"ws", 443}}},
+		{"proxied app port", 8443, true, true, false,
+			[]wsnAttempt{{"wss", 443}}},
+		{"proxied app port cleartext", 8443, true, true, true,
+			[]wsnAttempt{{"wss", 443}, {"ws", 80}, {"ws", 8443}}},
+		{"proxied 443 cleartext", 443, true, true, true,
+			[]wsnAttempt{{"wss", 443}, {"ws", 80}}},
+		{"proxied 80 cleartext", 80, true, true, true,
+			[]wsnAttempt{{"wss", 443}, {"ws", 80}}},
+		{"direct domain app port", 8443, false, true, false,
+			[]wsnAttempt{{"wss", 443}, {"wss", 8443}}},
+		{"direct domain app port cleartext", 8443, false, true, true,
+			[]wsnAttempt{{"wss", 443}, {"wss", 8443}, {"ws", 80}, {"ws", 8443}}},
+		{"direct domain 443", 443, false, true, false,
+			[]wsnAttempt{{"wss", 443}}},
+		{"direct domain 443 cleartext", 443, false, true, true,
+			[]wsnAttempt{{"wss", 443}, {"ws", 80}}},
+		{"direct domain 80 cleartext", 80, false, true, true,
+			[]wsnAttempt{{"wss", 443}, {"wss", 80}, {"ws", 80}}},
+		{"ip app port", 8443, false, false, false,
+			[]wsnAttempt{{"wss", 8443}}},
+		{"ip app port cleartext", 8443, false, false, true,
+			[]wsnAttempt{{"wss", 8443}, {"ws", 8443}}},
+		{"ip 443", 443, false, false, false,
+			[]wsnAttempt{{"wss", 443}}},
+		{"ip 443 cleartext", 443, false, false, true,
+			[]wsnAttempt{{"wss", 443}}},
 	}
 	for _, tt := range tests {
-		if got := wsnAttempts(tt.port, tt.domain); !reflect.DeepEqual(got, tt.want) {
+		got := wsnAttempts(tt.port, tt.proxied, tt.direct, tt.cleartext)
+		if !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("%s: wsnAttempts = %v, want %v", tt.name, got, tt.want)
 		}
+	}
+}
+
+func TestWSNAttemptsNoDuplicates(t *testing.T) {
+	seen := map[wsnAttempt]bool{}
+	for _, a := range wsnAttempts(80, false, true, true) {
+		if seen[a] {
+			t.Fatalf("duplicate carriage %v", a)
+		}
+		seen[a] = true
+	}
+}
+
+func TestCleartextHint(t *testing.T) {
+	base := errors.New("all carriages failed")
+	if got := addCleartextHint(base); !strings.Contains(got.Error(), cleartextDisabledHint) {
+		t.Fatalf("hint missing: %v", got)
+	}
+	if !errors.Is(addCleartextHint(base), base) {
+		t.Fatal("hint wrapper lost the underlying cause")
+	}
+	if addCleartextHint(nil) != nil {
+		t.Fatal("nil error must stay nil")
+	}
+
+	// profileCleartextPossible drives whether the hint is shown.
+	proxied := vault.Profile{Host: "edge.example.com", IP: "203.0.113.7", ReverseProxy: true, Port: 8443}
+	if !profileCleartextPossible(proxied, proxied.Port) {
+		t.Fatal("proxied domain should report a possible cleartext carriage")
+	}
+	ip443 := vault.Profile{Host: "203.0.113.7", IP: "203.0.113.7", Port: 443}
+	if profileCleartextPossible(ip443, ip443.Port) {
+		t.Fatal("IP leg on 443 has no cleartext carriage")
 	}
 }
 

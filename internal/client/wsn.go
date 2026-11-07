@@ -27,9 +27,10 @@ func DialWSN(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 	}
 	var serverPub [32]byte
 	copy(serverPub[:], p.NoiseServerPub)
-	return dialAddrs(ctx, p, "", func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
+	allow := CurrentPolicy().AllowCleartext
+	conn, err := dialAddrs(ctx, p, "", func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
 		lg := legFor(p, addr)
-		return dialWSNClear(ctx, lg.Addr, wsnAttempts(p.Port, lg.Proxied), wsnDialOptions{
+		return dialWSNClear(ctx, lg.Addr, wsnAttempts(p.Port, p.ReverseProxy && lg.Proxied, isDomainDial(p, addr), allow), wsnDialOptions{
 			path:        p.WSPathOrDefault(),
 			identity:    lg.ServerName,
 			verifyCA:    p.ServerVerifyCA,
@@ -38,6 +39,19 @@ func DialWSN(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 			serverPub:   serverPub,
 		})
 	})
+	if err != nil && !allow && profileCleartextPossible(p, p.Port) {
+		return nil, addCleartextHint(err)
+	}
+	return conn, err
+}
+
+// addCleartextHint explains a ladder failure that could have had a ws://
+// carriage. It wraps (never replaces) the collapsed causes.
+func addCleartextHint(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w\n%s", err, cleartextDisabledHint)
 }
 
 // DialWSNEnroll is the enrollment-time wsn dial (wsn design §3): same path,
@@ -56,12 +70,13 @@ func DialWSNEnroll(ctx context.Context, e *pki.EnrollFile, noisePriv []byte) (io
 	if identity == "" {
 		identity = e.IP
 	}
-	return dialAddrs(ctx, p, "", func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
+	allow := CurrentPolicy().AllowCleartext
+	conn, err := dialAddrs(ctx, p, "", func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
 		lg := legFor(p, addr)
 		// The enroll file's cert identity is the enrolled host when it has
 		// one — same override as the TLS enroll path in dial.go.
 		lg.ServerName = identity
-		return dialWSNClear(ctx, lg.Addr, wsnAttempts(e.Port, lg.Proxied), wsnDialOptions{
+		return dialWSNClear(ctx, lg.Addr, wsnAttempts(e.Port, p.ReverseProxy && lg.Proxied, isDomainDial(p, addr), allow), wsnDialOptions{
 			path:        e.EffectiveWSPath(),
 			identity:    lg.ServerName,
 			verifyCA:    e.ServerVerifyCA,
@@ -70,6 +85,10 @@ func DialWSNEnroll(ctx context.Context, e *pki.EnrollFile, noisePriv []byte) (io
 			serverPub:   serverPub,
 		})
 	})
+	if err != nil && !allow && profileCleartextPossible(p, e.Port) {
+		return nil, addCleartextHint(err)
+	}
+	return conn, err
 }
 
 // wsnAttempt is one (scheme, port) carriage for the Noise stream.
@@ -78,25 +97,74 @@ type wsnAttempt struct {
 	port   int
 }
 
-// wsnAttempts returns the carriages to try for one dial address. For a
-// domain, port 80 first — an HTTP front owns it — then wss on 443 for a
-// front that terminates TLS, then the app port directly. A bare IP has no
-// front: the app port only.
-func wsnAttempts(appPort int, isDomain bool) []wsnAttempt {
-	if !isDomain {
-		return []wsnAttempt{{scheme: "ws", port: appPort}}
+// cleartextDisabledHint is appended to a failed wsn ladder when the policy
+// suppressed ws:// attempts: the failure message must say how to restore them
+// (spec §4, an intentional behavior change).
+const cleartextDisabledHint = "cleartext WebSocket attempts are disabled by default; pass --allow-cleartext or put a TLS front in front of the daemon"
+
+// wsnAttempts returns the carriages to try for one dial address. The TLS
+// front on 443 always comes first for domains; a bare IP dials its app port
+// with TLS. Cleartext ws:// carriages are appended only when the policy
+// allows them, and never first (design 2026-11-07 §4).
+func wsnAttempts(appPort int, proxied, directDomain, allowCleartext bool) []wsnAttempt {
+	var out []wsnAttempt
+	seen := make(map[wsnAttempt]bool, 4)
+	add := func(scheme string, port int) {
+		if port <= 0 {
+			return
+		}
+		a := wsnAttempt{scheme: scheme, port: port}
+		if seen[a] {
+			return
+		}
+		seen[a] = true
+		out = append(out, a)
 	}
-	out := make([]wsnAttempt, 0, 3)
-	if appPort != 80 {
-		out = append(out, wsnAttempt{scheme: "ws", port: 80})
+	switch {
+	case proxied:
+		// An HTTP front owns 443; the app is not reachable directly.
+		add("wss", 443)
+	case directDomain:
+		// A front may still exist on 443; the daemon's own TLS listener is
+		// the private equivalent of the old cleartext app-port attempt.
+		add("wss", 443)
+		add("wss", appPort)
+	default:
+		// A bare IP has no front: the app port only.
+		add("wss", appPort)
 	}
-	// Always try the TLS front, even when the app itself is on 443: the
-	// direct daemon also speaks TLS, so this one attempt covers both.
-	out = append(out, wsnAttempt{scheme: "wss", port: 443})
-	if appPort != 443 {
-		out = append(out, wsnAttempt{scheme: "ws", port: appPort})
+	if allowCleartext {
+		if directDomain || proxied {
+			if appPort != 80 {
+				add("ws", 80)
+			}
+		}
+		if appPort != 443 {
+			add("ws", appPort)
+		}
 	}
 	return out
+}
+
+// wsnCleartextPossible reports whether the ladder for this leg would contain
+// a ws:// attempt if cleartext were enabled.
+func wsnCleartextPossible(appPort int, proxied, directDomain bool) bool {
+	if (directDomain || proxied) && appPort != 80 {
+		return true
+	}
+	return appPort != 443
+}
+
+// profileCleartextPossible reports whether any dial target for p would have a
+// cleartext carriage. Used to decide whether the failure hint is warranted.
+func profileCleartextPossible(p vault.Profile, appPort int) bool {
+	for _, addr := range dialTargets(p, "") {
+		lg := legFor(p, addr)
+		if wsnCleartextPossible(appPort, p.ReverseProxy && lg.Proxied, isDomainDial(p, addr)) {
+			return true
+		}
+	}
+	return false
 }
 
 type wsnDialOptions struct {
@@ -109,6 +177,9 @@ type wsnDialOptions struct {
 }
 
 func dialWSNClear(ctx context.Context, addr string, attempts []wsnAttempt, o wsnDialOptions) (io.ReadWriteCloser, error) {
+	if len(attempts) == 0 {
+		return nil, fmt.Errorf("wsn: no carriages configured for %s", addr)
+	}
 	var tried []cause
 	for _, a := range attempts {
 		c, err := dialWSNOnce(ctx, addr, a, o)
