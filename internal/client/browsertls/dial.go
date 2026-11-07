@@ -68,11 +68,47 @@ func Dial(ctx context.Context, network, addr string, cfg Config) (net.Conn, erro
 }
 
 func dialBrowser(ctx context.Context, network, addr string, cfg Config) (net.Conn, error) {
+	return withECHRetry(cfg, func(ech []byte) (net.Conn, error) {
+		return dialBrowserOnce(ctx, network, addr, cfg, ech)
+	})
+}
+
+// withECHRetry applies the bounded ECH policy: at most two ECH attempts (the
+// second using the server's RetryConfigList), then one no-ECH attempt under
+// auto. ECHOn fails instead; ECHOff never reaches here with a config.
+func withECHRetry(cfg Config, attempt func([]byte) (net.Conn, error)) (net.Conn, error) {
+	conn, err := attempt(cfg.ECHConfig)
+	if err == nil {
+		return conn, nil
+	}
+	if !isECHRejection(err) || len(cfg.ECHConfig) == 0 {
+		return nil, err
+	}
+	var rejection *utls.ECHRejectionError
+	errors.As(err, &rejection)
+	if len(rejection.RetryConfigList) > 0 {
+		debugf("ech config rejected for %s; retrying with the server's config", cfg.ServerName)
+		conn, err = attempt(rejection.RetryConfigList)
+		if err == nil {
+			return conn, nil
+		}
+		if !isECHRejection(err) {
+			return nil, err
+		}
+	}
+	if cfg.ECHMode == ECHOn {
+		return nil, fmt.Errorf("ech required but the server rejected it for %s: %w", cfg.ServerName, err)
+	}
+	debugf("ech rejected for %s; retrying without ech", cfg.ServerName)
+	return attempt(nil)
+}
+
+func dialBrowserOnce(ctx context.Context, network, addr string, cfg Config, ech []byte) (net.Conn, error) {
 	raw, err := dialFour(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := browserHandshakeFn(ctx, raw, cfg, cfg.ECHConfig)
+	conn, err := browserHandshakeFn(ctx, raw, cfg, ech)
 	if err == nil {
 		return conn, nil
 	}

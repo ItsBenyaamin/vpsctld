@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/coder/websocket"
+
+	"vpscontroller/internal/client/browsertls"
 )
 
 func TestWSRequestHeadersAreBrowserShaped(t *testing.T) {
@@ -45,6 +47,21 @@ func TestWSHostIsIdentity(t *testing.T) {
 	o := wsClientOptions{Identity: "example.com"}
 	if got := wsHost(o); got != "example.com" {
 		t.Fatalf("wsHost = %q, want the identity", got)
+	}
+}
+
+func TestBrowserECHModeMapping(t *testing.T) {
+	for _, tc := range []struct {
+		in   ECHMode
+		want browsertls.ECHMode
+	}{
+		{ECHAuto, browsertls.ECHAuto},
+		{ECHOn, browsertls.ECHOn},
+		{ECHOff, browsertls.ECHOff},
+	} {
+		if got := browserECHMode(tc.in); got != tc.want {
+			t.Errorf("browserECHMode(%v) = %v, want %v", tc.in, got, tc.want)
+		}
 	}
 }
 
@@ -116,7 +133,7 @@ func testVerifyCA(srv *httptest.Server) []byte {
 
 func TestWSClientSendsBrowserUpgrade(t *testing.T) {
 	t.Cleanup(func() { SetPolicy(Policy{}) })
-	SetPolicy(Policy{TLS: TLSProfileAuto})
+	SetPolicy(Policy{TLS: TLSProfileAuto, ECH: ECHOff})
 
 	srv, reqs, alpn := startWSFront(t, nil)
 	o := wsClientOptions{
@@ -155,7 +172,7 @@ func TestWSClientSendsBrowserUpgrade(t *testing.T) {
 
 func TestWSNoiseClientSendsOriginAndMarker(t *testing.T) {
 	t.Cleanup(func() { SetPolicy(Policy{}) })
-	SetPolicy(Policy{TLS: TLSProfileAuto})
+	SetPolicy(Policy{TLS: TLSProfileAuto, ECH: ECHOff})
 
 	srv, reqs, _ := startWSFront(t, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	o := wsClientOptions{
