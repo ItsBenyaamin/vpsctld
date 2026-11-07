@@ -38,6 +38,28 @@ ADDRESS SELECTION
   URL (https://host/…) is reduced to its host at setup/set; a URL already
   stored in a profile is refused, not guessed at.
 
+TRANSPORT HARDENING
+  WebSocket sessions over TLS now present a browser-shaped ClientHello
+  and, when the zone publishes it, encrypt the server name with ECH.
+  The secure defaults need no flags:
+
+  --tls-profile auto|native|browser
+              auto (default) uses the browser hello on named wss legs and
+              the standard library elsewhere; native restores the old
+              behavior; browser forces uTLS where a DNS identity exists.
+  --ech auto|on|off
+              auto (default) uses Encrypted Client Hello when DNS publishes
+              it and falls back silently; on requires it; off disables the
+              DNS-over-HTTPS lookup entirely.
+  --allow-cleartext
+              ws:// attempts are disabled by default so the WebSocket path
+              never crosses the network in clear text. Pass this to restore
+              the old wsn cleartext fallbacks (port 80 / the app port) for a
+              deployment that has no TLS front.
+
+  These flags apply to setup, shell, run, put, get and renew. They change
+  only the current invocation; nothing is stored in the vault.
+
 COMMANDS
   setup       Enroll a device against a server's client.enroll file.
               Asks for the connection passphrase, which decrypts the

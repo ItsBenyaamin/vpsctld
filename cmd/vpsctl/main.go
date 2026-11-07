@@ -187,6 +187,61 @@ func checkDialHost(d string) error {
 	return nil
 }
 
+// dialFlags adds the transport-hardening controls shared by every command
+// that dials. The defaults are the hardened ones; each flag is an escape
+// hatch for a broken path or a rollback (design 2026-11-07 §7).
+func dialFlags(fs *flag.FlagSet) (tlsProfile, ech *string, allowCleartext *bool) {
+	tlsProfile = fs.String("tls-profile", "auto", "TLS client hello: auto|native|browser")
+	ech = fs.String("ech", "auto", "Encrypted Client Hello: auto|on|off")
+	allowCleartext = fs.Bool("allow-cleartext", false, "re-enable ws:// fallbacks at the end of the wsn ladder")
+	return tlsProfile, ech, allowCleartext
+}
+
+// applyDialPolicy validates the hardening flags and installs the process
+// policy before any dial happens.
+func applyDialPolicy(tlsProfile, ech string, allowCleartext bool) error {
+	if err := checkTLSProfile(tlsProfile); err != nil {
+		return err
+	}
+	if err := checkECH(ech); err != nil {
+		return err
+	}
+	profile := client.TLSProfileAuto
+	switch tlsProfile {
+	case "native":
+		profile = client.TLSProfileNative
+	case "browser":
+		profile = client.TLSProfileBrowser
+	}
+	echMode := client.ECHAuto
+	switch ech {
+	case "on":
+		echMode = client.ECHOn
+	case "off":
+		echMode = client.ECHOff
+	}
+	client.SetPolicy(client.Policy{TLS: profile, ECH: echMode, AllowCleartext: allowCleartext})
+	return nil
+}
+
+func checkTLSProfile(p string) error {
+	switch p {
+	case "auto", "native", "browser":
+		return nil
+	default:
+		return fmt.Errorf("--tls-profile must be auto, native or browser (got %q)", p)
+	}
+}
+
+func checkECH(m string) error {
+	switch m {
+	case "auto", "on", "off":
+		return nil
+	default:
+		return fmt.Errorf("--ech must be auto, on or off (got %q)", m)
+	}
+}
+
 // stdinIsTTY reports whether r is an interactive terminal — gates the
 // per-invocation dial prompts (pipes and e2e stay prompt-free).
 func stdinIsTTY(r io.Reader) bool {
@@ -282,7 +337,11 @@ func cmdSetup(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	add := fs.Bool("add", false, "enroll this machine as another device")
 	connect := connectFlag(fs)
 	dialHost := fs.String("dial-host", "", "dial this address for enrollment (cert identity unchanged)")
+	tlsProfile, ech, allowCleartext := dialFlags(fs)
 	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if err := applyDialPolicy(*tlsProfile, *ech, *allowCleartext); err != nil {
 		return 1, err
 	}
 	if err := checkConnect(*connect); err != nil {
@@ -420,7 +479,11 @@ func cmdShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	pin := pinFlag(fs)
 	connect := connectFlag(fs)
 	dialHost := dialHostFlag(fs)
+	tlsProfile, ech, allowCleartext := dialFlags(fs)
 	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if err := applyDialPolicy(*tlsProfile, *ech, *allowCleartext); err != nil {
 		return 1, err
 	}
 	if err := checkPin(*pin); err != nil {
@@ -456,7 +519,11 @@ func cmdRun(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	pin := pinFlag(fs)
 	connect := connectFlag(fs)
 	dialHost := dialHostFlag(fs)
+	tlsProfile, ech, allowCleartext := dialFlags(fs)
 	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if err := applyDialPolicy(*tlsProfile, *ech, *allowCleartext); err != nil {
 		return 1, err
 	}
 	if err := checkPin(*pin); err != nil {
@@ -518,7 +585,11 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		zipFolder = fs.Bool("zip", false, "upload a folder as one archive, extracted on the server")
 		zipMode = fs.String("zip-mode", "refuse", "with --zip: refuse|merge|replace an existing destination folder")
 	}
+	tlsProfile, ech, allowCleartext := dialFlags(fs)
 	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if err := applyDialPolicy(*tlsProfile, *ech, *allowCleartext); err != nil {
 		return 1, err
 	}
 	if err := checkPin(*pin); err != nil {
@@ -630,7 +701,11 @@ func cmdRenew(ctx context.Context, args []string, stdin io.Reader, stdout io.Wri
 	fs := flag.NewFlagSet("renew", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	profile := fs.String("profile", "", "profile name")
+	tlsProfile, ech, allowCleartext := dialFlags(fs)
 	if err := fs.Parse(args); err != nil {
+		return 1, err
+	}
+	if err := applyDialPolicy(*tlsProfile, *ech, *allowCleartext); err != nil {
 		return 1, err
 	}
 	cs, err := openSession(stdin, stdout, *profile, "", "", "", false)
