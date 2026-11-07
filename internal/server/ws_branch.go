@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -85,6 +86,23 @@ func (c *Core) handleWS(ctx context.Context, conn net.Conn, br *bufio.Reader) er
 	return err
 }
 
+// originAllowed applies the Origin rule shared by both WebSocket branches.
+// An empty Origin is always accepted (older clients send none). The plain ws
+// branch refuses every non-empty Origin — a browser cannot complete it and
+// its identity is the client certificate, not Noise. The Noise branch also
+// accepts the enrolled host's own browser-shaped origin, so a hardened client
+// can look like any other page on the site (design 2026-11-07 §5).
+func (c *Core) originAllowed(r *http.Request, noise bool) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	if !noise || c.cfg.Host == "" {
+		return false
+	}
+	return strings.EqualFold(origin, "https://"+c.cfg.Host)
+}
+
 // serveWS is the upgrade handler: /ws only, browsers (any Origin header)
 // refused before the handshake, then the frame protocol over the message
 // stream (plan T11; M5 — the real client never sends Origin). Returns true
@@ -94,17 +112,21 @@ func (c *Core) serveWS(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		http.NotFound(w, r)
 		return false
 	}
-	if r.Header.Get("Origin") != "" {
+	// Noise (wss-carried) may present the browser-shaped Origin; the plain
+	// ws branch keeps its empty-Origin rule (a browser cannot complete it,
+	// and its identity is the client certificate, not Noise).
+	noise := r.Header.Get("VPS-Noise") == "1"
+	if !c.originAllowed(r, noise) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return false
 	}
 	// wss-carried Noise: the front only saw an ordinary TLS WebSocket
 	// upgrade, while the frames carry an end-to-end Noise stream. Reuse the
 	// wsn responder so both carriages share one identity path.
-	if r.Header.Get("VPS-Noise") == "1" {
+	if noise {
 		return c.serveWSNClear(ctx, w, r, conn)
 	}
-	ws, err := websocket.Accept(w, r, nil)
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return false
 	}

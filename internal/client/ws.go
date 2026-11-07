@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
-	"net/http"
 	"strconv"
 
 	"github.com/coder/websocket"
@@ -26,18 +25,27 @@ func DialWS(ctx context.Context, p vault.Profile) (net.Conn, error) {
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
 	lg := dialHostLeg(p)
-	cfg, err := clientTLSConfig(lg.ServerName, p.ServerVerifyCA, &cert, lg.TrustSystem)
+	opts := wsClientOptions{
+		Identity:    lg.ServerName,
+		VerifyCA:    p.ServerVerifyCA,
+		Cert:        &cert,
+		TrustSystem: lg.TrustSystem,
+	}
+	hc, err := newWSHTTPClient(opts)
 	if err != nil {
 		return nil, err
 	}
-	// Custom TLSClientConfig: automatic HTTP/2 stays off, so the mux sees a
-	// plain HTTP/1.1 upgrade, never an h2 preface.
-	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}}
 	u := "wss://" + net.JoinHostPort(v4Addr(lg.Addr), strconv.Itoa(lg.Port)) + p.WSPathOrDefault()
 	// Bounded dial; NetConn must keep the CALLER's ctx (connection lifetime
 	// rides on it — canceling a dial-scoped ctx would kill a live conn).
 	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
-	wc, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPClient: hc})
+	wc, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{
+		HTTPClient: hc,
+		// The URL host is the resolved IPv4 address; the Host header must
+		// stay the certificate identity (a browser never sends an IP here).
+		Host:       wsHost(opts),
+		HTTPHeader: wsRequestHeaders(opts),
+	})
 	cancel()
 	if err != nil {
 		if isIdentityError(err) {

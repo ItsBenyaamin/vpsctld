@@ -57,11 +57,16 @@ func (c *Core) serveWSNClear(ctx context.Context, w http.ResponseWriter, r *http
 		http.NotFound(w, r)
 		return false
 	}
-	if r.Header.Get("Origin") != "" {
+	// Same rule as the TLS branch: empty Origin (old clients) or the
+	// enrolled host's own origin. Everything else stays forbidden.
+	if !c.originAllowed(r, true) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return false
 	}
-	ws, err := websocket.Accept(w, r, nil)
+	// originAllowed already applied the rule; Accept's own Origin-vs-Host
+	// check would additionally reject a matching origin when a front
+	// rewrites Host.
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return false
 	}

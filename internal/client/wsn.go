@@ -127,20 +127,31 @@ func dialWSNClear(ctx context.Context, addr string, attempts []wsnAttempt, o wsn
 
 func dialWSNOnce(ctx context.Context, addr string, a wsnAttempt, o wsnDialOptions) (io.ReadWriteCloser, error) {
 	target := net.JoinHostPort(addr, strconv.Itoa(a.port))
-	var opts *websocket.DialOptions
+	wo := wsClientOptions{
+		Identity:    o.identity,
+		VerifyCA:    o.verifyCA,
+		TrustSystem: o.trustSystem,
+		Noise:       a.scheme == "wss",
+	}
+	opts := &websocket.DialOptions{
+		HTTPHeader: wsRequestHeaders(wo),
+	}
 	if a.scheme == "wss" {
-		cfg, err := clientTLSConfig(o.identity, o.verifyCA, nil, o.trustSystem)
+		// The TLS branch advertises the certificate identity as Host; the
+		// cleartext ladder is a last resort and keeps the address-based Host.
+		opts.Host = wsHost(wo)
+		hc, err := newWSHTTPClient(wo)
 		if err != nil {
 			return nil, err
 		}
-		opts = &websocket.DialOptions{
-			HTTPClient: &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}},
-			// Tells the server's ws branch to run the Noise responder: the
-			// proxy only sees an ordinary wss upgrade carrying sealed bytes
-			// (a TLS-stream front still lands here; a cleartext front does
-			// not need the header at all).
-			HTTPHeader: http.Header{"Vps-Noise": {"1"}},
+		opts.HTTPClient = hc
+		// The server's ws branch needs this marker to run the Noise
+		// responder; the proxy only sees an ordinary wss upgrade carrying
+		// sealed bytes.
+		if opts.HTTPHeader == nil {
+			opts.HTTPHeader = http.Header{}
 		}
+		opts.HTTPHeader.Set("Vps-Noise", "1")
 	}
 	// Bounded dial; NetConn keeps the CALLER's ctx (lifetime rides on it).
 	dctx, cancel := context.WithTimeout(ctx, attemptTimeout)
