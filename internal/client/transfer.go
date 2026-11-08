@@ -93,6 +93,27 @@ func boundRead(rw io.ReadWriteCloser, d time.Duration) {
 	}
 }
 
+// transferIOErr classifies an I/O failure from a transfer read that carried a
+// self-imposed deadline. The WebSocket carriage reports a fired deadline as
+// context.Canceled, which is indistinguishable from a user interrupt once it
+// reaches the CLI: ExitCode would answer 130 as if Ctrl-C had been pressed. When
+// the caller's ctx is still live the cancel can only be our own deadline, so
+// it reads as a plain timeout (exit 1) and stays resumable. A real caller
+// cancellation is returned unwrapped so the retry loop stops and 130 is
+// honest. Every other transport failure is a dead path: still resumable.
+func transferIOErr(ctx context.Context, what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return stalled(fmt.Errorf("%s: timed out", what))
+	}
+	return stalled(fmt.Errorf("%s: %w", what, err))
+}
+
 // sanitizeDownloadName validates a server-supplied download filename before
 // it is joined under download_dir (spec §4.14/M6): plain names only — no
 // separators, no absolute paths, no dot-dot traversal.
@@ -133,11 +154,12 @@ func fileSHA256(f io.ReadSeeker) (string, error) {
 
 // awaitFileAck reads the frame after the transfer handshake: FileAck →
 // resume offset; Exit → the op already completed (duplicate replay, offset
-// 0, done=true); Error → mapped wire error.
-func awaitFileAck(r io.Reader) (off int64, done bool, err error) {
+// 0, done=true); Error → mapped wire error. Only the read itself is
+// classified as a transport failure; a server verdict stays a verdict.
+func awaitFileAck(ctx context.Context, r io.Reader) (off int64, done bool, err error) {
 	typ, payload, err := protocol.ReadFrame(r)
 	if err != nil {
-		return 0, false, fmt.Errorf("waiting for server: %w", err)
+		return 0, false, transferIOErr(ctx, "waiting for the server's resume ack", err)
 	}
 	switch typ {
 	case protocol.TypeFileAck:
@@ -279,12 +301,14 @@ func putStreamOnce(ctx context.Context, p vault.Profile, verifier []byte, src io
 	// destination path (Hello.Name already has that): the server appends it
 	// when the destination names an existing directory, cp-style. For a
 	// folder archive it is the folder's own name.
+	boundWrite(rw, transferStall)
 	if err := s.WriteJSON(protocol.TypeFileOffer, protocol.Offer{
 		Name: name, Size: size, SHA256: wantSHA, Offset: size,
 	}); err != nil {
-		return err
+		return transferIOErr(ctx, "sending the file offer", err)
 	}
-	effective, alreadyDone, err := awaitFileAck(rw)
+	boundRead(rw, transferStall)
+	effective, alreadyDone, err := awaitFileAck(ctx, rw)
 	if err != nil {
 		return err
 	}
@@ -332,7 +356,7 @@ func putStreamOnce(ctx context.Context, p vault.Profile, verifier []byte, src io
 	boundRead(rw, transferVerdict)
 	typ, payload, err := protocol.ReadFrame(rw)
 	if err != nil {
-		return fmt.Errorf("waiting for server: %w", stalled(err))
+		return transferIOErr(ctx, "waiting for the server's verdict", err)
 	}
 	switch typ {
 	case protocol.TypeExit:
@@ -393,7 +417,7 @@ func getOnce(ctx context.Context, p vault.Profile, verifier []byte, remotePath, 
 	boundRead(rw, transferStall)
 	typ, payload, err := protocol.ReadFrame(rw)
 	if err != nil {
-		return fmt.Errorf("waiting for server: %w", stalled(err))
+		return transferIOErr(ctx, "waiting for the server's file offer", err)
 	}
 	if typ == protocol.TypeError {
 		return mapWireError(payload)
@@ -452,7 +476,7 @@ func getOnce(ctx context.Context, p vault.Profile, verifier []byte, remotePath, 
 		boundRead(rw, transferStall)
 		typ, payload, err := protocol.ReadFrame(rw)
 		if err != nil {
-			return fmt.Errorf("connection lost during transfer: %w", stalled(err))
+			return transferIOErr(ctx, "connection lost during transfer", err)
 		}
 		switch typ {
 		case protocol.TypeFileChunk:

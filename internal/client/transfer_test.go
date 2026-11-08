@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -411,5 +412,131 @@ func TestGetResumesAfterStalledRead(t *testing.T) {
 	}
 	if resume != protocol.FileChunkSize {
 		t.Fatalf("resumed at %d, want %d", resume, protocol.FileChunkSize)
+	}
+}
+
+// A fired transfer deadline surfaces from the WebSocket carriage as
+// context.Canceled. It must read as a timeout (exit 1) and stay resumable,
+// while a real caller cancellation must stay unwrapped (exit 130).
+func TestTransferIOErrClassifiesDeadlineAsTimeout(t *testing.T) {
+	live := context.Background()
+
+	timedOut := transferIOErr(live, "waiting for the server's resume ack", context.Canceled)
+	if !isStall(timedOut) {
+		t.Fatalf("deadline error is not resumable: %v", timedOut)
+	}
+	if got := ExitCode(timedOut); got != 1 {
+		t.Fatalf("deadline ExitCode = %d, want 1 (%v)", got, timedOut)
+	}
+	if !strings.Contains(timedOut.Error(), "timed out") {
+		t.Fatalf("deadline error = %q, want a timeout", timedOut)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	interrupted := transferIOErr(ctx, "waiting", context.Canceled)
+	if isStall(interrupted) {
+		t.Fatalf("caller cancellation marked resumable: %v", interrupted)
+	}
+	if !errors.Is(interrupted, context.Canceled) || ExitCode(interrupted) != 130 {
+		t.Fatalf("caller cancellation = %v (exit %d), want context.Canceled/130",
+			interrupted, ExitCode(interrupted))
+	}
+
+	dead := transferIOErr(live, "reading", io.EOF)
+	if !isStall(dead) || !errors.Is(dead, io.EOF) {
+		t.Fatalf("transport failure = %v, want a resumable wrap of EOF", dead)
+	}
+}
+
+// A server that takes the offer but never acks it must not park the put on
+// the handshake deadline (and then report it as Ctrl-C). The ack wait is
+// bounded like every other transfer read, so the attempt retries and the
+// retry starts from the ack it gets.
+func TestPutResumesAfterStalledAck(t *testing.T) {
+	shrinkTransferTiming(t)
+
+	payload := bytes.Repeat([]byte("abcdefghij"), 10000) // 100000 B
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	old := protoDials
+	t.Cleanup(func() { protoDials = old })
+
+	var (
+		mu    sync.Mutex
+		dials int
+		wg    sync.WaitGroup
+	)
+	protoDials = map[string]dialFn{
+		"tcp": pipeDialer(func(srv net.Conn, n int) {
+			wg.Add(1)
+			defer wg.Done()
+			defer srv.Close()
+			mu.Lock()
+			dials++
+			mu.Unlock()
+			scriptHandshake(t, srv)
+			if err := protocol.WriteJSON(srv, protocol.TypeAck, protocol.Ack{}); err != nil {
+				t.Errorf("ack: %v", err)
+				return
+			}
+			typ, _, err := protocol.ReadFrame(srv)
+			if err != nil || typ != protocol.TypeFileOffer {
+				t.Errorf("offer frame = %#02x %v", typ, err)
+				return
+			}
+			if n == 0 {
+				// Hold the ack past the transfer deadline, then hang up.
+				time.Sleep(2 * transferStall)
+				return
+			}
+			if err := protocol.WriteJSON(srv, protocol.TypeFileAck, protocol.FileAck{Offset: 0}); err != nil {
+				t.Errorf("resume ack: %v", err)
+				return
+			}
+			want := int64(0)
+			for {
+				typ, fpayload, err := protocol.ReadFrame(srv)
+				if err != nil {
+					t.Errorf("frame after resume: %v", err)
+					return
+				}
+				if typ == protocol.TypeFileDone {
+					var done protocol.FileDone
+					if json.Unmarshal(fpayload, &done) != nil || done.SHA256 != wantSHA {
+						t.Errorf("file done = %s, want %s", done.SHA256, wantSHA)
+					}
+					_ = protocol.WriteJSON(srv, protocol.TypeExit, protocol.ExitMsg{})
+					return
+				}
+				if typ != protocol.TypeFileChunk {
+					t.Errorf("unexpected frame %#02x after resume", typ)
+					return
+				}
+				off, data, derr := protocol.DecodeChunk(fpayload)
+				if derr != nil || off != want {
+					t.Errorf("chunk off = %d err = %v, want %d", off, derr, want)
+					return
+				}
+				want = off + int64(len(data))
+			}
+		}),
+	}
+
+	p := vault.Profile{Host: "vps.example.com", IP: "203.0.113.7"}
+	local := filepath.Join(t.TempDir(), "src.bin")
+	if err := os.WriteFile(local, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Put(context.Background(), p, []byte("verifier"), local, "/root/src.bin", TransferOptions{}); err != nil {
+		t.Fatalf("put after stalled ack: %v", err)
+	}
+	wg.Wait() // keep attempt 0's goroutine from logging after the test ends
+
+	mu.Lock()
+	defer mu.Unlock()
+	if dials != 2 {
+		t.Fatalf("dials = %d, want 2 (one stalled ack + one resume)", dials)
 	}
 }
