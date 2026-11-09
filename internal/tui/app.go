@@ -118,6 +118,7 @@ type model struct {
 	height int
 
 	sidebarCursor  int  // navItems index the sidebar cursor sits on
+	sidebarVisible bool // true = sidebar rendered; false = content full-width
 	contentFocused bool // true = keys go to the page, false = sidebar
 	lastEsc        time.Time
 	sessEpoch      int // session generation counter (stale-async guard)
@@ -139,6 +140,7 @@ func newModel(vaultPath string) *model {
 		page:           pageBoot,
 		boot:           bootState{input: newInput("vault password", true)},
 		sidebarCursor:  0,
+		sidebarVisible: true,
 		contentFocused: false,
 		waiting:        make(chan tea.Msg, 16),
 	}
@@ -327,6 +329,12 @@ func (m *model) updateGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		m.goHome()
 		return m, nil, true
 	}
+	// ctrl+b: toggle the sidebar (never Boot; in a live session it belongs
+	// to the shell — readline uses it for backward-char).
+	if msg.Type == tea.KeyCtrlB && canNav {
+		m.sidebarVisible = !m.sidebarVisible
+		return m, nil, true
+	}
 	// tab: path completion, nothing else. Focus does NOT toggle here — tab
 	// collided with too many pages to stay a global binding. The sidebar is
 	// reached with esc (one esc lands home with it focused) or a 1–9 digit.
@@ -339,8 +347,9 @@ func (m *model) updateGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 	// Sidebar keys when focused (not Boot, not sessionview — the dial
-	// dialog and live shell keep content focus).
-	if !m.contentFocused && canNav {
+	// dialog and live shell keep content focus). A hidden sidebar consumes
+	// no nav keys: acting on an invisible cursor is a footgun.
+	if !m.contentFocused && m.sidebarVisible && canNav {
 		switch msg.Type {
 		case tea.KeyUp:
 			if m.sidebarCursor > 0 {
@@ -401,6 +410,7 @@ func (m *model) View() string {
 }
 
 // layout joins the sidebar and content pane and appends the status bar.
+// When the sidebar is hidden (Ctrl+B), content takes the full width.
 func (m *model) layout(content string) string {
 	h := m.height - 1 // one row for the status bar
 	if h < 1 {
@@ -416,9 +426,15 @@ func (m *model) layout(content string) string {
 		sideW = w - 1
 	}
 	contentW := w - sideW
+	if !m.sidebarVisible {
+		contentW = w
+	}
 
 	contentStyle := lipgloss.NewStyle().Width(contentW).Height(h).Padding(1, 2)
 	body := lipgloss.JoinHorizontal(lipgloss.Top, side, contentStyle.Render(content))
+	if !m.sidebarVisible {
+		body = contentStyle.Render(content)
+	}
 	return lipgloss.NewStyle().Width(w).Height(h).Render(body) + "\n" + m.statusBar()
 }
 
@@ -587,11 +603,15 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// paneSize returns the content pane's inner dimensions: sidebar (40+1),
-// content padding (2+2) and the status bar (1) subtracted. Used to fit
-// REPL output and to center dialogs.
+// paneSize returns the content pane's inner dimensions: sidebar (40+1 when
+// shown), content padding (2+2) and the status bar (1) subtracted. Used to
+// fit REPL output and to center dialogs.
 func (m *model) paneSize() (cols, rows int) {
-	cols = m.width - 41 - 4
+	side := 41
+	if !m.sidebarVisible {
+		side = 0
+	}
+	cols = m.width - side - 4
 	rows = m.height - 3
 	if cols < 20 {
 		cols = 20

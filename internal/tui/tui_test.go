@@ -949,6 +949,46 @@ func TestDisconnectModalOpensAndDismisses(t *testing.T) {
 	}
 }
 
+// TestCtrlBTogglesSidebar: ctrl+b hides the menu and gives the content the
+// reclaimed width; the live shell keeps the key (readline backward-char).
+func TestCtrlBTogglesSidebar(t *testing.T) {
+	m := newModel("unused.vps")
+	m.width, m.height = 100, 30
+	m.page = pageHome
+
+	if !m.sidebarVisible || !strings.Contains(m.layout("CONTENT"), "Sessions") {
+		t.Fatal("sidebar should start visible")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
+	if m.sidebarVisible {
+		t.Fatal("ctrl+b should hide the sidebar")
+	}
+	if strings.Contains(m.layout("CONTENT"), "Sessions") {
+		t.Fatal("hidden layout still renders the menu")
+	}
+	// The invisible cursor must not swallow nav keys (Enter would fire the
+	// selected item, e.g. New Shell with no profile).
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.pageErr != "" || m.page != pageHome {
+		t.Fatalf("hidden sidebar consumed Enter: page=%d err=%q", m.page, m.pageErr)
+	}
+	if got, _ := m.paneSize(); got != m.width-4 {
+		t.Fatalf("pane width = %d, want %d with the sidebar hidden", got, m.width-4)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
+	if !m.sidebarVisible || !strings.Contains(m.layout("CONTENT"), "Sessions") {
+		t.Fatal("second ctrl+b should restore the sidebar")
+	}
+
+	// Live shell: the key belongs to the PTY, not the layout.
+	m.page = pageSessionView
+	m.view = sessionViewState{mode: svShell, dialPhase: dialNone, input: newInput("", false)}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
+	if !m.sidebarVisible {
+		t.Fatal("ctrl+b inside a session must not toggle the sidebar")
+	}
+}
+
 // TestDoubleEscExitsPage: first esc steps back one, second quick esc exits.
 func TestDoubleEscExitsPage(t *testing.T) {
 	m := newModel("unused.vps")
