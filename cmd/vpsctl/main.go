@@ -22,6 +22,7 @@ import (
 	"vpscontroller/internal/auth"
 	"vpscontroller/internal/client"
 	"vpscontroller/internal/config"
+	"vpscontroller/internal/netresolve"
 	"vpscontroller/internal/tui"
 	"vpscontroller/internal/vault"
 )
@@ -96,9 +97,13 @@ func fail(err error) (int, error) { return client.ExitCode(err), err }
 // so they cannot leak into the vault or a sync. An explicit --connect also
 // drops a stored dial pin for this run: the flag is the operator's choice
 // now, and a stale pin must not silently override it.
-func unlock(p *client.Prompter, profileName, connect, connectDialHost string) (*vault.Store, vault.Profile, []byte, error) {
+func unlock(p *client.Prompter, profileName, connect, connectDialHost, echFlag string, dns *dialDNS) (*vault.Store, vault.Profile, []byte, error) {
 	s, err := client.OpenVault(p)
 	if err != nil {
+		return nil, vault.Profile{}, nil, err
+	}
+	if err := applyResolver(s.Data().Settings, echFlag, dns); err != nil {
+		s.Close()
 		return nil, vault.Profile{}, nil, err
 	}
 	prof, _, err := client.FindProfile(s.Data(), profileName)
@@ -123,6 +128,45 @@ func unlock(p *client.Prompter, profileName, connect, connectDialHost string) (*
 
 func authKDF(prof vault.Profile) []byte {
 	return auth.KDF(string(prof.Passphrase), prof.Salt)
+}
+
+// dialDNS holds per-run resolver overrides. Empty values keep the vault's
+// stored setting, so `--dns` on the command line is the only thing that
+// silently overrides the UI.
+type dialDNS struct {
+	mode, url, serverName, host, bootstrap string
+}
+
+func resolverFlags(fs *flag.FlagSet) *dialDNS {
+	d := &dialDNS{}
+	fs.StringVar(&d.mode, "dns", "", "DNS resolver: auto|doh|system (default: vault setting)")
+	fs.StringVar(&d.url, "doh-url", "", "DoH endpoint URL (default: vault setting)")
+	fs.StringVar(&d.serverName, "doh-server-name", "", "DoH TLS server name (default: URL host)")
+	fs.StringVar(&d.host, "doh-host", "", "DoH HTTP Host header (default: URL host)")
+	fs.StringVar(&d.bootstrap, "doh-bootstrap", "", "DoH bootstrap host[:port] (default: URL host)")
+	return d
+}
+
+// applyResolver installs the vault's DNS settings plus per-run overrides.
+// An explicit --ech wins; otherwise the stored ECH mode is applied after the
+// flag pass already installed auto.
+func applyResolver(s vault.Settings, echFlag string, dns *dialDNS) error {
+	if dns == nil {
+		dns = &dialDNS{}
+	}
+	cfg := client.ResolverConfig(s, dns.mode, dns.url, dns.serverName, dns.host, dns.bootstrap)
+	if err := netresolve.Configure(cfg); err != nil {
+		return err
+	}
+	if echFlag != "" {
+		return nil
+	}
+	mode, err := client.ParseECH(s.ECH)
+	if err != nil {
+		return err
+	}
+	client.SetECHMode(mode)
+	return nil
 }
 
 // pinFlag adds the --protocol pin (spec §6.2: disables auto-failover).
@@ -181,7 +225,9 @@ func checkDialHost(d string) error {
 	if net.ParseIP(host) != nil {
 		return nil
 	}
-	if _, err := net.LookupHost(host); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := netresolve.LookupIPv4(ctx, host); err != nil {
 		return fmt.Errorf("--dial-host %q does not resolve", d)
 	}
 	return nil
@@ -190,11 +236,12 @@ func checkDialHost(d string) error {
 // dialFlags adds the transport-hardening controls shared by every command
 // that dials. The defaults are the hardened ones; each flag is an escape
 // hatch for a broken path or a rollback (design 2026-11-07 §7).
-func dialFlags(fs *flag.FlagSet) (tlsProfile, ech *string, allowCleartext *bool) {
+func dialFlags(fs *flag.FlagSet) (tlsProfile, ech *string, allowCleartext *bool, dns *dialDNS) {
 	tlsProfile = fs.String("tls-profile", "auto", "TLS client hello: auto|native|browser")
-	ech = fs.String("ech", "auto", "Encrypted Client Hello: auto|on|off")
+	ech = fs.String("ech", "", "Encrypted Client Hello: auto|on|off (default: vault setting)")
 	allowCleartext = fs.Bool("allow-cleartext", false, "re-enable ws:// fallbacks at the end of the wsn ladder")
-	return tlsProfile, ech, allowCleartext
+	dns = resolverFlags(fs)
+	return tlsProfile, ech, allowCleartext, dns
 }
 
 // applyDialPolicy validates the hardening flags and installs the process
@@ -213,13 +260,7 @@ func applyDialPolicy(tlsProfile, ech string, allowCleartext bool) error {
 	case "browser":
 		profile = client.TLSProfileBrowser
 	}
-	echMode := client.ECHAuto
-	switch ech {
-	case "on":
-		echMode = client.ECHOn
-	case "off":
-		echMode = client.ECHOff
-	}
+	echMode, _ := client.ParseECH(ech)
 	client.SetPolicy(client.Policy{TLS: profile, ECH: echMode, AllowCleartext: allowCleartext})
 	return nil
 }
@@ -234,12 +275,8 @@ func checkTLSProfile(p string) error {
 }
 
 func checkECH(m string) error {
-	switch m {
-	case "auto", "on", "off":
-		return nil
-	default:
-		return fmt.Errorf("--ech must be auto, on or off (got %q)", m)
-	}
+	_, err := client.ParseECH(m)
+	return err
 }
 
 // stdinIsTTY reports whether r is an interactive terminal — gates the
@@ -309,7 +346,7 @@ type cmdSession struct {
 // skips it, for one-shot transfers and renew), unlocks the vault, and
 // selects the profile, deriving the verifier once per invocation (Argon2id,
 // spec §6.2).
-func openSession(stdin io.Reader, stdout io.Writer, profileFlag, connect, pin, connectDialHost string, promptDial bool) (*cmdSession, error) {
+func openSession(stdin io.Reader, stdout io.Writer, profileFlag, connect, pin, connectDialHost string, promptDial bool, echFlag string, dns *dialDNS) (*cmdSession, error) {
 	p := client.NewPrompter(stdin, stdout)
 	if promptDial {
 		var err error
@@ -318,7 +355,7 @@ func openSession(stdin io.Reader, stdout io.Writer, profileFlag, connect, pin, c
 			return nil, err
 		}
 	}
-	s, prof, verifier, err := unlock(p, profileFlag, connect, connectDialHost)
+	s, prof, verifier, err := unlock(p, profileFlag, connect, connectDialHost, echFlag, dns)
 	if err != nil {
 		return nil, err
 	}
@@ -337,11 +374,14 @@ func cmdSetup(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	add := fs.Bool("add", false, "enroll this machine as another device")
 	connect := connectFlag(fs)
 	dialHost := fs.String("dial-host", "", "dial this address for enrollment (cert identity unchanged)")
-	tlsProfile, ech, allowCleartext := dialFlags(fs)
+	tlsProfile, ech, allowCleartext, dns := dialFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if err := applyDialPolicy(*tlsProfile, *ech, *allowCleartext); err != nil {
+		return 1, err
+	}
+	if err := applyResolver(vault.Settings{}, *ech, dns); err != nil {
 		return 1, err
 	}
 	if err := checkConnect(*connect); err != nil {
@@ -479,7 +519,7 @@ func cmdShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	pin := pinFlag(fs)
 	connect := connectFlag(fs)
 	dialHost := dialHostFlag(fs)
-	tlsProfile, ech, allowCleartext := dialFlags(fs)
+	tlsProfile, ech, allowCleartext, dns := dialFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
@@ -495,7 +535,7 @@ func cmdShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if err := checkDialHost(*dialHost); err != nil {
 		return 1, err
 	}
-	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, *dialHost, true)
+	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, *dialHost, true, *ech, dns)
 	if err != nil {
 		return fail(err)
 	}
@@ -519,7 +559,7 @@ func cmdRun(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	pin := pinFlag(fs)
 	connect := connectFlag(fs)
 	dialHost := dialHostFlag(fs)
-	tlsProfile, ech, allowCleartext := dialFlags(fs)
+	tlsProfile, ech, allowCleartext, dns := dialFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
@@ -539,7 +579,7 @@ func cmdRun(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	if len(cmdArgs) == 0 {
 		return 1, errors.New("usage: vpsctl run --profile <p> [--protocol X] [--dial-host addr] -- cmd")
 	}
-	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, *dialHost, true)
+	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, *dialHost, true, *ech, dns)
 	if err != nil {
 		return fail(err)
 	}
@@ -585,7 +625,7 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		zipFolder = fs.Bool("zip", false, "upload a folder as one archive, extracted on the server")
 		zipMode = fs.String("zip-mode", "refuse", "with --zip: refuse|merge|replace an existing destination folder")
 	}
-	tlsProfile, ech, allowCleartext := dialFlags(fs)
+	tlsProfile, ech, allowCleartext, dns := dialFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
@@ -622,7 +662,7 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	}
 	// One-shot transfers skip the interactive dial prompt (pipes and e2e
 	// stay prompt-free anyway).
-	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, *dialHost, false)
+	cs, err := openSession(stdin, stdout, *profile, *connect, *pin, *dialHost, false, *ech, dns)
 	if err != nil {
 		return fail(err)
 	}
@@ -701,14 +741,14 @@ func cmdRenew(ctx context.Context, args []string, stdin io.Reader, stdout io.Wri
 	fs := flag.NewFlagSet("renew", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	profile := fs.String("profile", "", "profile name")
-	tlsProfile, ech, allowCleartext := dialFlags(fs)
+	tlsProfile, ech, allowCleartext, dns := dialFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if err := applyDialPolicy(*tlsProfile, *ech, *allowCleartext); err != nil {
 		return 1, err
 	}
-	cs, err := openSession(stdin, stdout, *profile, "", "", "", false)
+	cs, err := openSession(stdin, stdout, *profile, "", "", "", false, *ech, dns)
 	if err != nil {
 		return fail(err)
 	}

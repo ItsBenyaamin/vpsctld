@@ -495,13 +495,19 @@ absent.
 ### 10.1 Browser-grade transport hardening
 
 `vpsctl`'s WebSocket sessions can present themselves as ordinary browser
-traffic. The defaults are already hardened; every flag is a per-invocation
-escape hatch, nothing is stored in the vault:
+traffic. The defaults are already hardened. Transport flags are per-invocation
+escape hatches; the DNS/DoH choices have defaults but are stored in the vault
+(Settings → DNS / DoH) and can be overridden per run:
 
 | Flag | Values | Default | Meaning |
 |---|---|---|---|
 | `--tls-profile` | `auto`, `native`, `browser` | `auto` | `auto` uses a Chrome-shaped uTLS ClientHello on named `wss` legs and the standard library on IP literals; `native` restores the old hello; `browser` forces uTLS wherever a DNS identity exists. |
-| `--ech` | `auto`, `on`, `off` | `auto` | `auto` offers Encrypted Client Hello when the zone's HTTPS RR publishes it and falls back silently; `on` requires it; `off` disables the DoH lookup. |
+| `--ech` | `auto`, `on`, `off` | vault, else `auto` | `auto` offers Encrypted Client Hello when the zone's HTTPS RR publishes it and falls back silently; `on` requires it; `off` disables the ECH lookup. |
+| `--dns` | `auto`, `doh`, `system` | vault, else `auto` | `auto` queries DoH first and falls back to the operating system resolver when the DoH transport fails; `doh` never falls back; `system` skips DoH (and ECH). |
+| `--doh-url` | URL | vault, else `https://8.8.8.8/dns-query` | DoH endpoint. Must be `https`. |
+| `--doh-server-name` | host | URL host | TLS SNI / certificate identity for the DoH endpoint. |
+| `--doh-host` | host | URL host | HTTP `Host` header; the default endpoint uses `dns.google` with the `8.8.8.8` IP. |
+| `--doh-bootstrap` | `host[:port]` | URL host | Address to dial without a DNS lookup — the fix when the system resolver itself is blocked. |
 | `--allow-cleartext` | bool | `false` | Re-enables the `ws://` fallbacks at the end of the `wsn` ladder. Off by default so the secret path and `Vps-Noise` marker never cross the network in clear text. |
 
 The browser profile also sends a current Chrome `User-Agent`,
@@ -510,9 +516,24 @@ The browser profile also sends a current Chrome `User-Agent`,
 `Origin: https://<host>`, which the server accepts only for the enrolled host.
 A WebSocket upgrade offers `permessage-deflate`; the server declines it.
 
-ECH is fetched over DNS-over-HTTPS (`cloudflare-dns.com`, then `dns.google`)
-with a short in-memory cache. It is best-effort: a blocked resolver or a zone
-without HTTPS records simply means no ECH under `auto`.
+DNS is resolved inside the app, with no external DoH client or proxy. The
+default is DoH to `https://8.8.8.8/dns-query` (TLS name `8.8.8.8`, HTTP
+`Host: dns.google`) in `auto` mode: DoH first, system resolver only if the
+DoH transport fails. The same resolver supplies the A records, the HTTPS RR
+`ipv4hint`s, and ECH, and caches one combined answer per name (60 s floor,
+1 h cap, 60 s for negatives), so a dial and its ECH lookup share one round
+trip. HTTPS hints lead the candidate list: they are published by the zone
+owner and survive an on-path resolver that rewrites the A answer.
+
+Settings → **DNS / DoH** edits the mode, endpoint, TLS name, `Host` header,
+bootstrap address, and ECH policy; **Test resolution** queries the selected
+profile's host and reports the addresses, ECH size, and which resolver
+answered. Empty fields mean the defaults. ECH is best-effort: a blocked
+endpoint or a zone without HTTPS records simply means no ECH under `auto`.
+
+On a network that filters direct ECH, the handshake still succeeds but ECH is
+rejected and can take ~15 s before the native TLS fallback; setting ECH to
+`off` keeps the direct path fast. ECH over a proxy route is normally accepted.
 
 The cleartext change is intentional. A deployment that only speaks `ws://`
 now needs the flag; without it the failure ends with:

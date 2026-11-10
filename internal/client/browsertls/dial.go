@@ -11,6 +11,8 @@ import (
 	"time"
 
 	utls "github.com/refraction-networking/utls"
+
+	"vpscontroller/internal/netresolve"
 )
 
 // Config is one browser TLS target. The client resolves the certificate
@@ -189,17 +191,28 @@ func dialNative(ctx context.Context, network, addr string, cfg Config) (net.Conn
 // dialFour resolves a DNS target to IPv4 before dialing. The reference line
 // resets IPv6 after the ClientHello; v4Addr already applies the same rule to
 // the WebSocket URL, and this keeps the wss path consistent (design §2).
+// Names go through the process resolver (DoH in production), so a blackholed
+// system resolver cannot fail an otherwise dialable path.
 func dialFour(ctx context.Context, network, addr string) (net.Conn, error) {
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || net.ParseIP(host) != nil {
 		return d.DialContext(ctx, network, addr)
 	}
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
-	if err != nil || len(ips) == 0 {
+	ips, err := netresolve.LookupIPv4(ctx, host)
+	if err != nil {
+		debugf("dialFour resolve %s: %v", host, err)
+		return nil, err
+	}
+	if len(ips) == 0 {
+		debugf("dialFour resolve %s: no A record, dialing name", host)
 		return d.DialContext(ctx, network, addr)
 	}
-	return d.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+	target := net.JoinHostPort(ips[0].String(), port)
+	debugf("dialFour %s -> %s (of %v)", addr, target, ips)
+	c, err := d.DialContext(ctx, network, target)
+	debugf("dialFour %s -> %s: %v", addr, target, err)
+	return c, err
 }
 
 // isIdentityError reports certificate problems that must never trigger the

@@ -133,9 +133,18 @@ type Command struct {
 
 // Settings are global client settings. UpdatedAt stamps the last change so
 // LAN sync can pick the newer side (spec §6.5); zero loses to any real time.
+// The DNS fields are optional: empty means the built-in DoH default
+// (https://8.8.8.8/dns-query + Host dns.google) for URL/transport, and
+// "auto" for the modes.
 type Settings struct {
 	DefaultProfile string    `json:"default_profile"`
 	DownloadDir    string    `json:"download_dir"`
+	DNSMode        string    `json:"dns_mode,omitempty"`        // auto | doh | system
+	DoHURL         string    `json:"doh_url,omitempty"`         // https://8.8.8.8/dns-query
+	DoHServerName  string    `json:"doh_server_name,omitempty"` // TLS SNI; empty = URL host
+	DoHHost        string    `json:"doh_host,omitempty"`        // HTTP Host; empty = URL host
+	DoHBootstrap   string    `json:"doh_bootstrap,omitempty"`   // dial this address; empty = URL host
+	ECH            string    `json:"ech,omitempty"`             // auto | on | off
 	UpdatedAt      time.Time `json:"updated_at,omitempty"`
 }
 

@@ -7,7 +7,9 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
+	"vpscontroller/internal/netresolve"
 	"vpscontroller/internal/vault"
 )
 
@@ -68,6 +70,11 @@ func pinOnProxyPort(p vault.Profile) bool {
 // (DialHost) — the single-address dialers (ws, grpc) and reconnect's error
 // messages all use it.
 func dialHostLeg(p vault.Profile) leg {
+	if pin := p.DialPin(); pin != "" {
+		if host, err := pinHost(pin); err == nil {
+			return legFor(p, host)
+		}
+	}
 	return legFor(p, p.DialHost())
 }
 
@@ -321,19 +328,13 @@ func trustSystemFor(p vault.Profile, addr string) bool {
 }
 
 // dialServerName is the name the server cert is verified against for addr.
-// The IP leg verifies the IP SAN and omits SNI: some paths (and one user's
-// new provider) drop a domain SNI sent to a non-standard port. The cert
-// carries both SANs under the same pinned CA, so this does not loosen
-// identity — only which SAN we match. A dial pin dials an address the
-// profile did not resolve; it carries the cert identity as SNI so TLS
-// verifies Host even though we connect to an arbitrary host/IP.
+// Every leg sends the profile's identity (the enrolled domain) as SNI, even
+// when the TCP target is the bare IP. The cert carries both SANs under the
+// same pinned CA, so verification does not loosen — only which SAN we match.
+// A ClientHello with no SNI (or an IP-literal SNI, which Go never sends) is
+// reset by DPI on this network's non-standard door; the domain SNI passes.
+// A bootstrapped dial to an arbitrary address keeps the same identity.
 func dialServerName(p vault.Profile, addr string) string {
-	if p.DialPin() != "" {
-		return p.IdentityHost()
-	}
-	if addr == p.IP && p.IP != "" && p.IP != p.Host {
-		return p.IP
-	}
 	return p.IdentityHost()
 }
 
@@ -424,13 +425,17 @@ func wsnFirst(protos []string) []string {
 
 // v4Addr rewrites a hostname to its first A record so a broken v6 route
 // (e.g. a local tunnel hijacking ::/0 and RST-ing) cannot blackhole the
-// dial; IP literals and names without an A record pass through. TLS
-// identity is unaffected: ServerName already carries the cert identity.
+// dial; IP literals and names without an A record pass through. The process
+// resolver is used here (DoH in production), so a dead system resolver does
+// not poison every dial. TLS identity is unaffected: ServerName already
+// carries the cert identity.
 func v4Addr(host string) string {
 	if net.ParseIP(host) != nil {
 		return host
 	}
-	ips, err := net.DefaultResolver.LookupIP(context.Background(), "ip4", host)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ips, err := netresolve.LookupIPv4(ctx, host)
 	if err != nil || len(ips) == 0 {
 		return host
 	}

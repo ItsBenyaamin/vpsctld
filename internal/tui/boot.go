@@ -5,6 +5,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"vpscontroller/internal/client"
+	"vpscontroller/internal/netresolve"
 	"vpscontroller/internal/vault"
 )
 
@@ -42,6 +44,14 @@ func (m *model) updateBoot(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.store = st
+			if err := m.applyResolver(); err != nil {
+				// A vault synced from a newer client (or hand-edited) must
+				// not lock the UI out. Fall back to the proven defaults and
+				// surface the problem; the user can fix it in Settings.
+				_ = netresolve.Configure(netresolve.ConfigFrom("", "", "", "", ""))
+				client.SetECHMode(client.ECHAuto)
+				m.pageErr = "DNS settings invalid (" + err.Error() + "); using defaults"
+			}
 			m.boot.err = ""
 			m.boot.input.SetValue("")
 			m.page = pageHome

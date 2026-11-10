@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
+	"time"
 
 	"vpscontroller/internal/client/browsertls"
 )
@@ -41,17 +42,22 @@ func newWSHTTPClient(o wsClientOptions) (*http.Client, error) {
 		ForceAttemptHTTP2: false,
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			mode := browserECHMode(pol.ECH)
+			debugf("ws tls dial %s identity=%s ech=%v", addr, o.Identity, mode)
+			start := time.Now()
 			echCfg, err := browsertls.ECHConfigFor(ctx, o.Identity, mode)
 			if err != nil {
+				debugf("ws tls ech config for %s: %v", o.Identity, err)
 				return nil, err
 			}
-			return browsertls.Dial(ctx, network, addr, browsertls.Config{
+			c, err := browsertls.Dial(ctx, network, addr, browsertls.Config{
 				ServerName:  o.Identity,
 				RootCAs:     tlsCfg.RootCAs,
 				Certificate: o.Cert,
 				ECHConfig:   echCfg,
 				ECHMode:     mode,
 			})
+			debugf("ws tls dial %s done in %s: %v", addr, time.Since(start).Round(time.Millisecond), err)
+			return c, err
 		},
 	}
 	return &http.Client{Transport: tr}, nil

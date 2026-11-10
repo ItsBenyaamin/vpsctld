@@ -490,3 +490,30 @@ func TestWSNBusyWhileSessionHeld(t *testing.T) {
 		t.Fatalf("error = %q, want server busy", errMsg)
 	}
 }
+
+// TestWSSNoiseSession exercises the carriage the deployed front uses: a
+// normal TLS WebSocket upgrade (Host = cert identity) marked with
+// Vps-Noise: 1, with an end-to-end Noise stream inside the frames. The front
+// terminates TLS and sees only sealed bytes, so this is the path a
+// Cloudflare → nginx route takes to the daemon.
+func TestWSSNoiseSession(t *testing.T) {
+	f := startMux(t)
+	p := f.enroll("laptop")
+	p.Port = f.port
+	p.IP = "127.0.0.1"
+	p.Host = "127.0.0.1"
+	p.ReverseProxy = false
+	p.DialProto = "wsn"
+
+	var out bytes.Buffer
+	code, err := client.RunOnce(testCtx(t), p, f.verifier, "echo wss-noise-ok", &out)
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("exit code %d, output %q", code, out.String())
+	}
+	if !strings.Contains(out.String(), "wss-noise-ok") {
+		t.Fatalf("stdout %q missing marker", out.String())
+	}
+}

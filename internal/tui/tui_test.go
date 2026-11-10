@@ -103,6 +103,72 @@ func TestNavSettingsThenEscBackHome(t *testing.T) {
 	}
 }
 
+// TestSettingsDNSEditSaves: the DNS / DoH page cycles the mode and ECH,
+// persists text fields, and refuses a plaintext endpoint.
+func TestSettingsDNSEditSaves(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{ID: "vps", Name: "vps", Host: "example.com", Port: 8443}}
+		d.Settings.DefaultProfile = "vps"
+	})
+	m := newModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m.store = st
+	m.page = pageSettings
+	m.contentFocused = true
+	m.beginSettings()
+
+	// Settings → DNS / DoH (menu index 1).
+	m.settings.menu.cursor = 1
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.settings.step != settingsDNS {
+		t.Fatalf("step = %d, want settingsDNS", m.settings.step)
+	}
+
+	// Mode: auto → doh.
+	m.settings.dns.cursor = 0
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := m.store.Data().Settings.DNSMode; got != "doh" {
+		t.Fatalf("DNS mode = %q, want doh", got)
+	}
+
+	// URL: a valid endpoint persists.
+	m.settings.dns.cursor = 1
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.settings.step != settingsDNSField {
+		t.Fatalf("step = %d, want settingsDNSField", m.settings.step)
+	}
+	m.settings.input.SetValue("https://dns.example/dns-query")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := m.store.Data().Settings.DoHURL; got != "https://dns.example/dns-query" {
+		t.Fatalf("DoH URL = %q", got)
+	}
+
+	// A plaintext endpoint is refused and does not overwrite the saved one.
+	m.settings.dns.cursor = 1
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.settings.input.SetValue("http://plain.example/dns-query")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.settings.step != settingsDNSField || m.settings.err == "" {
+		t.Fatalf("plaintext URL: step=%d err=%q, want refused", m.settings.step, m.settings.err)
+	}
+	if got := m.store.Data().Settings.DoHURL; got != "https://dns.example/dns-query" {
+		t.Fatalf("failed save overwrote URL with %q", got)
+	}
+	m.settings.input.SetValue("https://dns.example/dns-query")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+	// ECH: auto → on.
+	m.settings.dns.cursor = 5
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := m.store.Data().Settings.ECH; got != "on" {
+		t.Fatalf("ECH = %q, want on", got)
+	}
+}
+
 // download_dir is the one editable setting; enter saves it to the vault.
 func TestSettingsDownloadDirSaves(t *testing.T) {
 	path := newTestVault(t, func(d *vault.Data) {
@@ -115,6 +181,7 @@ func TestSettingsDownloadDirSaves(t *testing.T) {
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
 	tm.Type("7")
+	tm.Send(tea.KeyMsg{Type: tea.KeyDown})
 	tm.Send(tea.KeyMsg{Type: tea.KeyDown})
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
 	waitFor(t, tm, "/tmp/dl")
@@ -131,6 +198,7 @@ func TestSettingsDownloadDirSaves(t *testing.T) {
 	tm2, _ := newTestModel(t, path)
 	boot(t, tm2)
 	tm2.Type("7")
+	tm2.Send(tea.KeyMsg{Type: tea.KeyDown})
 	tm2.Send(tea.KeyMsg{Type: tea.KeyDown})
 	tm2.Send(tea.KeyMsg{Type: tea.KeyEnter})
 	waitFor(t, tm2, "/tmp/newdl")

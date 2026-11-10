@@ -553,12 +553,14 @@ func TestDialTLSAttemptTimeout(t *testing.T) {
 	}
 }
 
-// TestDialServerName: the IP leg verifies the IP SAN (no SNI); a domain leg
-// keeps the domain.
+// TestDialServerName: every leg sends the enrolled domain as SNI, even when
+// the TCP target is the bare IP. A ClientHello with no SNI (or an IP-literal
+// one) is dropped by DPI on a non-standard port, while the domain SNI passes
+// and the pinned CA still verifies the same identity.
 func TestDialServerName(t *testing.T) {
 	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1"}
-	if got := dialServerName(p, p.IP); got != p.IP {
-		t.Fatalf("dialServerName(ip) = %q, want %q (no SNI)", got, p.IP)
+	if got := dialServerName(p, p.IP); got != p.Host {
+		t.Fatalf("dialServerName(ip) = %q, want %q (domain SNI)", got, p.Host)
 	}
 	if got := dialServerName(p, p.Host); got != p.Host {
 		t.Fatalf("dialServerName(domain) = %q, want %q", got, p.Host)
