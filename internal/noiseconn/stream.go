@@ -12,6 +12,7 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/flynn/noise"
 )
@@ -244,6 +245,34 @@ func (s *Stream) Close() error {
 	s.rbuf = nil
 	s.rmu.Unlock()
 	return err
+}
+
+// SetReadDeadline forwards to the transport when it supports deadlines. The
+// stream has no clock of its own, so a transport without them makes this a
+// no-op (spec §7 defines the handshake/idle windows in terms of deadlines).
+func (s *Stream) SetReadDeadline(t time.Time) error {
+	if d, ok := s.r.(interface{ SetReadDeadline(time.Time) error }); ok {
+		return d.SetReadDeadline(t)
+	}
+	return nil
+}
+
+// SetWriteDeadline forwards to the transport when it supports deadlines.
+func (s *Stream) SetWriteDeadline(t time.Time) error {
+	if d, ok := s.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		return d.SetWriteDeadline(t)
+	}
+	return nil
+}
+
+// SetDeadline arms both halves; the first error wins.
+func (s *Stream) SetDeadline(t time.Time) error {
+	rerr := s.SetReadDeadline(t)
+	werr := s.SetWriteDeadline(t)
+	if rerr != nil {
+		return rerr
+	}
+	return werr
 }
 
 func (s *Stream) writeChunk(chunk []byte) error {

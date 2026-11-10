@@ -134,12 +134,19 @@ func (c *Conn) RemoteAddr() net.Addr {
 	return dummyAddr("remote")
 }
 
-// SetDeadline forwards both deadlines.
+// SetDeadline forwards both deadlines. A transport that is not a net.Conn
+// but exposes the halves separately still gets each one, so the session
+// windows are not silently lost.
 func (c *Conn) SetDeadline(t time.Time) error {
 	if n, ok := c.rw.(net.Conn); ok {
 		return n.SetDeadline(t)
 	}
-	return nil
+	rerr := c.SetReadDeadline(t)
+	werr := c.SetWriteDeadline(t)
+	if rerr != nil {
+		return rerr
+	}
+	return werr
 }
 
 // ErrNoBinding reports a transport that cannot supply a channel binding.

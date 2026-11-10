@@ -3,8 +3,10 @@ package noiseconn
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -360,5 +362,39 @@ func TestPacketAEAD(t *testing.T) {
 	}
 	if _, err := p.Open(1, ct[:5]); err == nil {
 		t.Fatal("truncated datagram accepted")
+	}
+}
+
+// A deadline on the stream must reach the transport. ServeConn bounds the
+// challenge/Hello window through SetDeadline, and a stream that silently
+// swallowed it would let an authenticated-Noise peer hold a session slot
+// forever without ever answering the challenge.
+func TestStreamDeadlineReachesTransport(t *testing.T) {
+	ck, sk := genKey(t), genKey(t)
+	cli, srv := net.Pipe()
+	defer srv.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := ServerStream(srv, &sk)
+		done <- err
+	}()
+	st, _, err := ClientStream(cli, &ck, pub32(sk))
+	if err != nil {
+		t.Fatalf("client handshake: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("server handshake: %v", err)
+	}
+	defer st.Close()
+
+	if err := st.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
+	buf := make([]byte, 1)
+	if _, err := st.Read(buf); err == nil {
+		t.Fatal("read on an idle stream returned no error")
+	} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read error = %v, want deadline exceeded", err)
 	}
 }
