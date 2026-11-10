@@ -109,6 +109,11 @@ type Core struct {
 	cwdMu   sync.Mutex
 	cwdMemo map[string]shellCwdEntry
 
+	// shells parks PTYs whose transport died, keyed by Hello.ShellID
+	// (shellpark.go): a reconnect reattaches to the live shell instead of
+	// losing it with the link.
+	shells shellRegistry
+
 	// http (Task 13): handshake seen-cache (spec §5.9) and the
 	// lazily loaded server Noise static (keys/noise.key).
 	seen      *seenCache
@@ -326,8 +331,18 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 	}
 
 	// 7. single session slot (enroll already bypassed above): taken →
-	// exact busy string, close, no failover (spec §5.10, §7)
+	// exact busy string, close, no failover (spec §5.10, §7). A shell
+	// reconnect may arrive before the daemon has noticed the old transport
+	// died (the client detects a blackhole in seconds, the liveness watchdog
+	// takes longer): that stale attachment is evicted — it parks its PTY and
+	// frees the slot — instead of the reattach being refused as busy.
+	if h.Session == "shell" && h.ShellID != "" {
+		c.evictShell(h.ShellID)
+	}
 	release, ok := c.acquireSlot()
+	if !ok && h.Session == "shell" && h.ShellID != "" {
+		release, ok = c.acquireSlotWithin(shellEvictGrace)
+	}
 	if !ok {
 		_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "server busy — another session is active"})
 		log.Printf("session busy — rejected %s from %s", h.Session, meta.ClientIP)
@@ -441,6 +456,23 @@ func (c *Core) acquireSlot() (func(), bool) {
 	}
 }
 
+// acquireSlotWithin retries acquireSlot for a short window. The slot is
+// released by a deferred call right after the previous handler returns, so a
+// reconnect that just evicted that handler can still lose the race by
+// microseconds — and "server busy" is fatal for a shell.
+func (c *Core) acquireSlotWithin(d time.Duration) (func(), bool) {
+	deadline := time.Now().Add(d)
+	for {
+		if release, ok := c.acquireSlot(); ok {
+			return release, true
+		}
+		if !time.Now().Before(deadline) {
+			return nil, false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 type deadlineSetter interface{ SetDeadline(time.Time) error }
 
 type idleCloser interface{ CloseOnIdle() error }
@@ -508,7 +540,12 @@ func (f *frameWriter) raw(b []byte) error {
 	if _, err := f.w.Write(b); err != nil {
 		return err
 	}
+	// The write completed, so taking tmu cannot stall a writer; without it,
+	// a late write from a helper goroutine (a pong, a shell replay) races
+	// stopIdle when the session returns.
+	f.tmu.Lock()
 	f.touchLocked()
+	f.tmu.Unlock()
 	return nil
 }
 

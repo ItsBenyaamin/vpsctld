@@ -62,7 +62,10 @@ func testCore(t *testing.T) (*Core, config.Device) {
 	if err := cfg.Save(dir); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
-	return NewCore(cfg, testVerifier, dir), dev
+	c := NewCore(cfg, testVerifier, dir)
+	// Parked PTYs must never outlive the test that created them.
+	t.Cleanup(c.shutdownParkedShells)
+	return c, dev
 }
 
 // enrollCore builds a Core over a fully initialized data dir (CA + keys +

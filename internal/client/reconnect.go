@@ -254,9 +254,10 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 	stdinCh, stopStdin := startStdinPump(onLocal)
 	defer stopStdin()
 	// shellID is generated once for this shell and repeated on every
-	// reconnect attempt: the server remembers the old PTY's working
-	// directory under it, so a reconnected shell starts where the lost one
-	// was (a fresh shell from the sidebar gets a new id and starts normally).
+	// reconnect attempt: the server parks the PTY under it when a
+	// transport dies, so the reconnect reattaches the same shell —
+	// running command, state, and buffered output included. (A fresh
+	// shell from the sidebar gets a new id and starts normally.)
 	shellID, idErr := freshOpID()
 	if idErr != nil {
 		shellID = ""
@@ -309,8 +310,8 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 
 // openShell dials + authenticates one new shell session through the
 // failover walk; on success the caller owns conn. shellID ties every
-// reconnect of the same shell together so the server can resume the
-// previous PTY's working directory.
+// reconnect of the same shell together so the server can reattach the PTY
+// it parked when the previous transport died.
 func openShell(ctx context.Context, p vault.Profile, verifier []byte, pairs []dialPair,
 	onNotice func(msg string), shellID string) (io.ReadWriteCloser, error) {
 	notice := func(proto string, cause error, next string) {

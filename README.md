@@ -176,6 +176,14 @@ connection, and returns to the TUI (the server hangs up the remote shell,
 exactly like closing an ssh connection). Use it if a remote program stops
 reading its input and the session looks frozen.
 
+If the link *itself* dies — a blackholed flow, a NAT that forgot the
+4-tuple, a proxy that stopped forwarding — that is not a detach. The client
+pings every 2 s and gives up on a link after 8 s of silence, then
+reconnects; the daemon parks the PTY for up to 2 minutes, so the same
+shell reattaches with the output produced while nobody was listening and
+whatever was running keeps running. Only `Ctrl+]`, an `exit`, or the
+2-minute grace window actually ends the remote shell.
+
 The Commands page itself has a search: `/` filters the list as you type,
 `t/<text>` matches titles only, `c/<text>` commands only, anything else both.
 Enter keeps the filter, Esc clears it and returns to the full list.
@@ -436,8 +444,8 @@ a leaked pairing code as full compromise of every enrolled device.
 
 | Symptom | Cause / fix |
 |---|---|
-| `server busy — another session is active` (exit 2) | One session at a time. Wait, or let the other session idle out (10 min). A hard-killed client can hold the slot until then. |
-| Shell looks frozen / keys do nothing | A remote program stopped reading its input. Press `Ctrl+]` to detach (the only local key while the terminal is handed over); if it still does not return, the read timeout ends the connection within 45 s. |
+| `server busy — another session is active` (exit 2) | One session at a time. Wait, or let the other session idle out (10 min). A hard-killed client can hold the slot until the idle timer; a dropped shell link is detected and parked within 10 s. |
+| Shell looks frozen / keys do nothing | A remote program stopped reading its input. Press `Ctrl+]` to detach (the only local key while the terminal is handed over); if it still does not return, the client notices the dead link within 8 s and reconnects, reattaching the same shell. |
 | `enrollment closed` | `sudo vpsctld enrollment open`, enroll, then close it again. |
 | `cannot reach server at … (timed out after 15s)` | Firewall, wrong port, or the daemon is down. Check `systemctl status vpsctld` and the open ports. |
 | Identity/certificate error on the domain, IP works | The domain is behind a TLS-terminating proxy or points elsewhere. Use `--connect ip`, or let it fall back to `wsn`. |

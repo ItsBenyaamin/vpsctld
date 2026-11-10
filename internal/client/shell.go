@@ -42,8 +42,13 @@ type shellTiming struct {
 	readTimeout time.Duration
 }
 
-// defaultShellTiming is production's pair; tests pass their own.
-var defaultShellTiming = shellTiming{pingEvery: 15 * time.Second, readTimeout: 45 * time.Second}
+// defaultShellTiming is production's pair; tests pass their own. The read
+// deadline is deliberately tight: a link that is silently blackholed (a NAT
+// that forgot the flow, an ISP dropping the 4-tuple, a dead proxy) delivers
+// nothing in either direction and never errors, so the only way to notice is
+// to expect a pong and give up quickly. The daemon parks the PTY for two
+// minutes, so a fast reconnect resumes the same shell instead of losing it.
+var defaultShellTiming = shellTiming{pingEvery: 2 * time.Second, readTimeout: 8 * time.Second}
 
 // shellOutboundQueue bounds stdin chunks waiting for the socket. The writer
 // goroutine is the only caller of FrameWriter.Write, so a blocked socket can
@@ -72,10 +77,12 @@ type ShellHooks struct {
 
 // Shell runs the interactive PTY session (spec §5.7, §6.3): auto-failover
 // across protocols, reconnect with backoff (max 10 attempts, only while a
-// keystroke landed in the last 10 minutes), a fresh shell on every
-// reconnect. verifier is the pre-derived 32B passphrase key (no Argon2 per
-// connection); hooks carries the pin, reconnect notice, and optional
-// transcript tee (see ShellHooks).
+// keystroke landed in the last 10 minutes). A reconnect presents the same
+// ShellID, so the daemon reattaches the PTY it parked when the old transport
+// died; the remote shell and whatever it was running survive the blip.
+// verifier is the pre-derived 32B passphrase key (no Argon2 per connection);
+// hooks carries the pin, reconnect notice, and optional transcript tee (see
+// ShellHooks).
 func Shell(ctx context.Context, p vault.Profile, verifier []byte, hooks ShellHooks) (int, error) {
 	if hooks.Notice == nil {
 		msg := os.Stderr
