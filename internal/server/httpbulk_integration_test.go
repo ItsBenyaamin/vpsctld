@@ -51,6 +51,41 @@ func TestHTTPBulkPutGet(t *testing.T) {
 	}
 }
 
+// TestHTTPBulkGetDirDestinationResumes verifies N7 end to end: a get
+// into a directory destination predicts the joined file (sanitized
+// Base of the remote path — the server's offer name) BEFORE sealing the
+// Hello, so the existing partial there rides the Hello offset instead
+// of being truncated to zero unaware.
+func TestHTTPBulkGetDirDestinationResumes(t *testing.T) {
+	f := startMux(t)
+	p := f.enroll("laptop")
+	p.DialProto = "http"
+
+	data := make([]byte, 4096)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	remote := filepath.Join(f.dir, "report.bin")
+	if err := os.WriteFile(remote, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	destDir := t.TempDir()
+	partial := filepath.Join(destDir, "report.bin")
+	if err := os.WriteFile(partial, data[:1000], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Get(testCtx(t), p, f.verifier, remote, destDir, client.TransferOptions{}); err != nil {
+		t.Fatalf("bulk get into dir: %v", err)
+	}
+	got, err := os.ReadFile(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatalf("resumed download differs: %d bytes, want %d", len(got), len(data))
+	}
+}
+
 // TestHTTPBulkGetRefused verifies a get of a missing (or non-regular) source
 // stays a framed transfer refusal — Error + Exit — not a hung reply.
 func TestHTTPBulkGetRefused(t *testing.T) {

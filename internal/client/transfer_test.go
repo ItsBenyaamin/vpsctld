@@ -641,6 +641,119 @@ func TestConsumeOneShotGetRequiresOfferChunksDone(t *testing.T) {
 	}
 }
 
+// N7(a): FileDone checks size BEFORE hash (getOnce order in
+// transfer.go): a short stream reports "incomplete transfer" and keeps
+// its partial for resume, instead of a sha256 mismatch that discards
+// the destination.
+func TestConsumeOneShotGetSizeBeforeHash(t *testing.T) {
+	payload := []byte("hello world")
+	dest := filepath.Join(t.TempDir(), "short.bin")
+	frames := frameBytes(t,
+		func(b *bytes.Buffer) error { return protocol.WriteJSON(b, protocol.TypeAck, protocol.Ack{}) },
+		func(b *bytes.Buffer) error {
+			return protocol.WriteJSON(b, protocol.TypeFileOffer, protocol.Offer{Name: "short.bin", Size: int64(len(payload))})
+		},
+		func(b *bytes.Buffer) error {
+			return protocol.WriteFrame(b, protocol.TypeFileChunk, protocol.EncodeChunk(0, payload[:5]))
+		},
+		func(b *bytes.Buffer) error {
+			// Wrong hash on purpose: the size verdict must win.
+			return protocol.WriteJSON(b, protocol.TypeFileDone, protocol.FileDone{SHA256: strings.Repeat("00", 32)})
+		},
+		func(b *bytes.Buffer) error {
+			return protocol.WriteJSON(b, protocol.TypeExit, protocol.ExitMsg{Code: 0})
+		},
+	)
+	err := consumeOneShotGet(context.Background(), frames, dest, 0, TransferOptions{})
+	if err == nil || !strings.Contains(err.Error(), "incomplete transfer: got 5 of 11 bytes") {
+		t.Fatalf("err=%v, want incomplete-transfer (size checked before hash)", err)
+	}
+	got, rerr := os.ReadFile(dest)
+	if rerr != nil {
+		t.Fatalf("partial discarded on a size verdict: %v", rerr)
+	}
+	if !bytes.Equal(got, payload[:5]) {
+		t.Fatalf("partial=%q, want the received prefix for resume", got)
+	}
+}
+
+// N7(b): a directory destination is predicted before the Hello is sealed
+// (sanitized Base of the remote path — the server's offer name), so the
+// predicted file's size becomes the resume offset; a mismatched offer is
+// refused before the offered file is opened/truncated.
+func TestConsumeOneShotGetPredictedDest(t *testing.T) {
+	dir := t.TempDir()
+	payload := []byte("hello world")
+	sum := sha256.Sum256(payload)
+	sha := hex.EncodeToString(sum[:])
+
+	predicted, ok := predictedDownloadDest("/remote/dir/report.txt", dir)
+	if !ok || predicted != filepath.Join(dir, "report.txt") {
+		t.Fatalf("predicted=%q ok=%v, want dir/report.txt", predicted, ok)
+	}
+	if _, ok := predictedDownloadDest("/remote/report.txt", filepath.Join(dir, "nope")); ok {
+		t.Fatal("missing localPath must not predict a destination")
+	}
+	if _, ok := predictedDownloadDest("/", dir); ok {
+		t.Fatal("unsafe predicted name must not predict a destination")
+	}
+
+	framesFrom := func(off int64) []byte {
+		return frameBytes(t,
+			func(b *bytes.Buffer) error { return protocol.WriteJSON(b, protocol.TypeAck, protocol.Ack{}) },
+			func(b *bytes.Buffer) error {
+				return protocol.WriteJSON(b, protocol.TypeFileOffer, protocol.Offer{Name: "report.txt", Size: int64(len(payload))})
+			},
+			func(b *bytes.Buffer) error {
+				return protocol.WriteFrame(b, protocol.TypeFileChunk, protocol.EncodeChunk(off, payload[off:]))
+			},
+			func(b *bytes.Buffer) error {
+				return protocol.WriteJSON(b, protocol.TypeFileDone, protocol.FileDone{SHA256: sha})
+			},
+			func(b *bytes.Buffer) error {
+				return protocol.WriteJSON(b, protocol.TypeExit, protocol.ExitMsg{Code: 0})
+			},
+		)
+	}
+
+	// Resume: predicted partial (5 bytes) is the Hello offset, so the
+	// stream starts at 5 and completes the file without re-receiving
+	// the prefix (a reset-to-zero would fault on the chunk offset).
+	if err := os.WriteFile(predicted, payload[:5], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := consumeOneShotGetPredicted(context.Background(), framesFrom(5), dir, 5, predicted, TransferOptions{}); err != nil {
+		t.Fatalf("predicted resume: %v", err)
+	}
+	if got, err := os.ReadFile(predicted); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("resumed file=%q err=%v", got, err)
+	}
+
+	// Mismatch: the server offers a different name than predicted. The
+	// offered file must be left exactly as it was — no open, no
+	// truncate-to-the-predicted-offset before any hash verdict.
+	other := filepath.Join(dir, "other.bin")
+	if err := os.WriteFile(other, []byte("keep me intact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mismatch := frameBytes(t,
+		func(b *bytes.Buffer) error { return protocol.WriteJSON(b, protocol.TypeAck, protocol.Ack{}) },
+		func(b *bytes.Buffer) error {
+			return protocol.WriteJSON(b, protocol.TypeFileOffer, protocol.Offer{Name: "other.bin", Size: int64(len(payload))})
+		},
+		func(b *bytes.Buffer) error {
+			return protocol.WriteJSON(b, protocol.TypeExit, protocol.ExitMsg{Code: 0})
+		},
+	)
+	err := consumeOneShotGetPredicted(context.Background(), mismatch, dir, 5, predicted, TransferOptions{})
+	if err == nil || !strings.Contains(err.Error(), "predicted as") {
+		t.Fatalf("err=%v, want predicted-destination mismatch", err)
+	}
+	if got, rerr := os.ReadFile(other); rerr != nil || string(got) != "keep me intact" {
+		t.Fatalf("offered file touched on mismatch: %q err=%v", got, rerr)
+	}
+}
+
 // H5: the one-shot reply cap must match the server's 64 MiB response
 // buffer (and the bulk reply cap), not the old client-only 16 MiB.
 func TestMaxHTTPReplyMatchesServerCap(t *testing.T) {

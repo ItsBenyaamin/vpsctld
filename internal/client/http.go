@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -39,6 +40,44 @@ var httpClient = &http.Client{
 	// A redirect would replay a sealed one-shot body to a different origin
 	// (and its Host header), so surface 3xx as a wire error instead.
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// httpFirstByteTimeout bounds one attempt's wait for the first response
+// byte (httptrace GotFirstResponseByte). A proxy/address that accepts the
+// connection (or the request) and then stalls — trickling nothing, never
+// sending headers — would otherwise park the attempt forever: the shared
+// httpClient has no timeouts and the caller's ctx may have none either.
+// The bound is per attempt, so expiry fails over to the next address.
+// Once the first byte arrives the timer stops, so a long response body
+// (a bulk reply streaming in) is not cut off by it; for the one-shot run
+// shape the reply is buffered server-side, so the first byte also marks
+// the end of the remote command — a command running longer than this
+// bound over the http transport is abandoned (the server cancels it on
+// disconnect) rather than waited on forever. A variable so tests can
+// shrink it.
+var httpFirstByteTimeout = 30 * time.Second
+
+// httpAttemptClient returns a per-attempt request context, its cancel
+// func, and an http.Client sharing httpClient's transport/redirect
+// policy. The attempt context is cancelled when httpFirstByteTimeout
+// expires without a first response byte, unless GotFirstResponseByte
+// stopped the timer first. Callers must call cancel when the attempt's
+// response body has been read (or on error) so the timer is released.
+// A stall mid-upload of a bulk put is not covered beyond this bound:
+// the upload is client-paced into kernel buffers, and the attempt still
+// fails at the first-byte deadline if the peer never responds.
+func httpAttemptClient(ctx context.Context) (context.Context, func(), *http.Client) {
+	actx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(httpFirstByteTimeout, cancel)
+	trace := &httptrace.ClientTrace{
+		GotFirstResponseByte: func() { timer.Stop() },
+	}
+	stop := func() {
+		timer.Stop()
+		cancel()
+	}
+	c := &http.Client{Transport: httpClient.Transport, CheckRedirect: httpClient.CheckRedirect}
+	return httptrace.WithClientTrace(actx, trace), stop, c
 }
 
 // BuildHTTPBody builds one one-shot request body from a Hello. Every call
@@ -113,13 +152,16 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 		}
 		lg := legFor(p, addr)
 		u := url.URL{Scheme: "http", Host: net.JoinHostPort(v4Addr(lg.Addr), strconv.Itoa(lg.Port)), Path: "/"}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+		actx, cancelAttempt, attemptClient := httpAttemptClient(ctx)
+		req, err := http.NewRequestWithContext(actx, http.MethodPost, u.String(), bytes.NewReader(body))
 		if err != nil {
+			cancelAttempt()
 			return 0, false, err
 		}
 		req.Header.Set("Content-Type", "application/octet-stream")
-		resp, err := httpClient.Do(req)
+		resp, err := attemptClient.Do(req)
 		if err != nil {
+			cancelAttempt()
 			last = err
 			continue
 		}
@@ -128,6 +170,7 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 		// it grow this process's memory without limit.
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPReply+1))
 		resp.Body.Close()
+		cancelAttempt()
 		if err != nil {
 			// A truncated reply is a per-address transport failure (a
 			// proxy that cut the body): try the next address instead of
@@ -151,7 +194,14 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 		}
 		frames, err := finish(respBody)
 		if err != nil {
-			return 0, false, err
+			// A 200 whose body does not verify (a front substituted
+			// garbage, or the wrong server answered) is the same class
+			// as a non-200 from this address: remember it and walk on —
+			// the next address gets a fresh handshake (above) and may
+			// yet serve the real reply. Only a verified reply's frames
+			// (Ack/Error verdicts inside it) are definitive.
+			last = err
+			continue
 		}
 		r := bytes.NewReader(frames)
 		if err := awaitAck(r); err != nil {

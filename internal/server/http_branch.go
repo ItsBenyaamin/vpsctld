@@ -80,11 +80,39 @@ const maxHTTPResponse = 64 << 20
 // those run from connection start and aborted legitimate long operations
 // (a slow command, a bulk transfer) at 30s. serveHTTPClear clears the
 // deadlines while the operation runs and arms a fresh write deadline for
-// the reply. Variables so tests can shrink them.
+// the reply. oneShotBodyTimeout is an IDLE deadline: resettingReader
+// re-arms it on every successful body read, so a slow-but-progressing
+// upload (a large bulk put over a thin path) is not aborted at an
+// absolute 30s, while a peer that stops sending still hits it.
+// Variables so tests can shrink them.
 var (
 	oneShotBodyTimeout  = 30 * time.Second
 	oneShotWriteTimeout = 30 * time.Second
 )
+
+// resettingReader wraps a request body so each successful Read (n > 0)
+// re-arms the connection read deadline one timeout into the future:
+// progress resets the idle window, a true stall still expires it.
+type resettingReader struct {
+	r       io.Reader
+	timeout time.Duration
+	extend  func(time.Time) error
+}
+
+func (rr *resettingReader) Read(p []byte) (int, error) {
+	n, err := rr.r.Read(p)
+	if n > 0 && rr.extend != nil && rr.timeout > 0 {
+		_ = rr.extend(time.Now().Add(rr.timeout))
+	}
+	return n, err
+}
+
+func (rr *resettingReader) Close() error {
+	if c, ok := rr.r.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
+}
 
 func (c *Core) handleHTTPClear(ctx context.Context, conn net.Conn, br *bufio.Reader) error {
 	// classification window over — the request/server timeouts take over.
@@ -156,7 +184,11 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		return
 	}
 	defer releasePreAuth()
-	r.Body = http.MaxBytesReader(w, r.Body, maxHTTPBody)
+	r.Body = &resettingReader{
+		r:       http.MaxBytesReader(w, r.Body, maxHTTPBody),
+		timeout: oneShotBodyTimeout,
+		extend:  rc.SetReadDeadline,
+	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)

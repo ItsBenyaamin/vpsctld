@@ -32,10 +32,31 @@ const syncPSKInfo = "vps-sync-v1"
 // an unbounded stream a malicious or broken serve could grow forever.
 const maxSyncPayload = 64 << 20
 
-// syncJoinTimeout bounds the whole join exchange (dial is separately
-// bounded at 10s; this deadline covers the PSKStream handshake AND the
-// payload decode on the dialed conn). A variable so tests can shrink it.
+// syncJoinTimeout bounds the join exchange (dial is separately bounded
+// at 10s). It is the absolute deadline for the PSKStream handshake, and
+// thereafter an IDLE window: extendingReader re-arms the conn deadline on
+// every successful payload read, so a slow-but-progressing serve is not
+// aborted at an absolute minute, while a serve that goes silent (in the
+// handshake or mid-payload) still times out. A variable so tests can
+// shrink it.
 var syncJoinTimeout = time.Minute
+
+// extendingReader wraps the decrypted sync stream so each successful
+// Read (n > 0) re-arms the underlying conn's deadline one window into
+// the future: payload progress resets the idle window.
+type extendingReader struct {
+	r      io.Reader
+	conn   net.Conn
+	window time.Duration
+}
+
+func (er *extendingReader) Read(p []byte) (int, error) {
+	n, err := er.r.Read(p)
+	if n > 0 {
+		_ = er.conn.SetDeadline(time.Now().Add(er.window))
+	}
+	return n, err
+}
 
 // errPairing is the stable pairing failure (spec §7) — wrong code, exhausted
 // attempts, expired window, or a single-use listener that already served its
@@ -381,7 +402,14 @@ func SyncServe(l net.Listener, code string, data vault.Data, timeout time.Durati
 		// Bound the WHOLE exchange (PSKStream handshake + payload write)
 		// by the serve window: the listener timer alone closed only the
 		// listener, so a silent accepted conn could park the handshake
-		// (and hold this goroutine) forever past expiry.
+		// (and hold this goroutine) forever past expiry. This deadline
+		// deliberately stays ABSOLUTE (unlike the joiner's idle window):
+		// it is the operator-chosen pairing window itself — a hard
+		// expiry, not a stall heuristic — and the payload is one
+		// already-marshaled local write, so there is no progress to
+		// reward by extending it. Extending per write would let a
+		// joiner that completed the handshake park the serve past the
+		// announced expiry indefinitely.
 		_ = conn.SetDeadline(deadline)
 		stream, err := noiseconn.PSKStream(conn, psk, false)
 		if err != nil {
@@ -417,8 +445,12 @@ func SyncJoin(addr, code string, local *vault.Data) (vault.Data, Diff, error) {
 		return zero, Diff{}, errPairing
 	}
 	defer conn.Close()
-	// One deadline for handshake + decode: a serve that accepts then
-	// stalls (or trickles) cannot park the joiner forever.
+	// Absolute deadline for the handshake, then an idle window for the
+	// decode (extendingReader below): a serve that accepts then stalls
+	// cannot park the joiner forever, but a slow trickle of payload
+	// bytes keeps resetting the window instead of dying at an absolute
+	// syncJoinTimeout. The handshake itself is a few fixed frames, so
+	// its absolute bound is not a practical limit on legitimate serves.
 	_ = conn.SetDeadline(time.Now().Add(syncJoinTimeout))
 	stream, err := noiseconn.PSKStream(conn, syncPSK(code), true)
 	if err != nil {
@@ -427,7 +459,8 @@ func SyncJoin(addr, code string, local *vault.Data) (vault.Data, Diff, error) {
 	defer stream.Close()
 	// Bound the decoded body: read at most maxSyncPayload+1 plaintext
 	// bytes and refuse beyond, instead of decoding an unbounded stream.
-	raw, err := io.ReadAll(io.LimitReader(stream, maxSyncPayload+1))
+	raw, err := io.ReadAll(io.LimitReader(
+		&extendingReader{r: stream, conn: conn, window: syncJoinTimeout}, maxSyncPayload+1))
 	if err != nil || len(raw) > maxSyncPayload {
 		return zero, Diff{}, errPairing
 	}

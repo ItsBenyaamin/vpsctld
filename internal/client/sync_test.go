@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"vpscontroller/internal/noiseconn"
 	"vpscontroller/internal/vault"
 )
 
@@ -396,6 +398,69 @@ func TestSyncTimeout(t *testing.T) {
 	err = <-serveErr
 	if err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("want expired error, got %v", err)
+	}
+}
+
+// Join deadlines are idle after the handshake: a serve that trickles the
+// payload (each gap well under syncJoinTimeout, the total well over it)
+// must succeed where an absolute deadline would have killed the decode.
+func TestSyncJoinTrickleServerSucceeds(t *testing.T) {
+	old := syncJoinTimeout
+	syncJoinTimeout = 700 * time.Millisecond
+	t.Cleanup(func() { syncJoinTimeout = old })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	code, err := GenCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(syncPayload{
+		Data:   vault.Data{Profiles: []vault.Profile{{ID: "p1", Name: "web1", Host: "10.0.0.5", UpdatedAt: time.Now()}}},
+		SentAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		stream, err := noiseconn.PSKStream(c, syncPSK(code), false)
+		if err != nil {
+			return
+		}
+		defer stream.Close()
+		// Trickle: 32-byte writes every 180ms — gaps under the 700ms
+		// idle window, total duration over it. (Window/gaps are wide
+		// enough that the Argon2 handshake itself fits comfortably,
+		// including under -race.)
+		for off := 0; off < len(payload); off += 32 {
+			end := min(off+32, len(payload))
+			if _, err := stream.Write(payload[off:end]); err != nil {
+				return
+			}
+			time.Sleep(180 * time.Millisecond)
+		}
+	}()
+
+	var local vault.Data
+	start := time.Now()
+	remote, _, err := SyncJoin(ln.Addr().String(), code, &local)
+	if err != nil {
+		t.Fatalf("trickle join: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed <= syncJoinTimeout {
+		t.Fatalf("join took %v, want longer than the idle window (test must exceed an absolute deadline)", elapsed)
+	}
+	if len(remote.Profiles) != 1 || remote.Profiles[0].ID != "p1" {
+		t.Fatalf("remote = %+v", remote.Profiles)
 	}
 }
 

@@ -126,11 +126,7 @@ func putHTTP(ctx context.Context, p vault.Profile, verifier []byte, src io.ReadS
 		}
 		return body, co.Finish, nil
 	}
-	respBody, finish, err := postOneShotBuild(ctx, p, build)
-	if err != nil {
-		return err
-	}
-	frames, err := finish(respBody)
+	frames, err := postOneShotBuild(ctx, p, build)
 	if err != nil {
 		return err
 	}
@@ -157,10 +153,11 @@ func newClientOneShot(p vault.Profile, verifier []byte) (*noiseconn.ClientOneSho
 // Kept for callers/tests that already hold a sealed body; the bulk put/get
 // paths use postOneShotBuild so each address gets a freshly sealed body.
 func postOneShot(ctx context.Context, p vault.Profile, body []byte) ([]byte, error) {
-	respBody, _, err := postOneShotBuild(ctx, p, func() ([]byte, func([]byte) ([]byte, error), error) {
+	// A nil Finish (below) returns the raw response body, preserving this
+	// legacy helper's contract for callers that hold a pre-sealed body.
+	return postOneShotBuild(ctx, p, func() ([]byte, func([]byte) ([]byte, error), error) {
 		return body, nil, nil
 	})
-	return respBody, err
 }
 
 // postOneShotBuild is postOneShot with a per-address body builder: build is
@@ -168,40 +165,50 @@ func postOneShot(ctx context.Context, p vault.Profile, body []byte) ([]byte, err
 // ephemeral (M1) instead of replaying byte-identical msg1 bytes — a replay
 // would be answered by the server's seen-cache (409) even when the first
 // address never reached it. build also returns the attempt's Finish, bound
-// to that attempt's handshake; the returned finish belongs to the attempt
-// that succeeded. A non-200 (a proxy's 502 above all) or a truncated reply
-// moves on to the next address; the last error is returned after the walk.
-func postOneShotBuild(ctx context.Context, p vault.Profile, build func() ([]byte, func([]byte) ([]byte, error), error)) ([]byte, func([]byte) ([]byte, error), error) {
+// to that attempt's handshake, and Finish runs HERE, inside the walk: a
+// 200 whose body fails Finish (MAC/handshake — a substituted garbage reply
+// from a front or the wrong server) is a per-address failure like a
+// non-200 (a proxy's 502 above all) or a truncated reply, so the walk
+// reseals under a fresh builder for the next address instead of returning
+// the unverifiable reply to the caller. The returned bytes are the
+// verified response frames of the attempt that succeeded; the last error
+// is returned after the walk. A nil Finish (the legacy postOneShot
+// helper) returns the raw response body.
+func postOneShotBuild(ctx context.Context, p vault.Profile, build func() ([]byte, func([]byte) ([]byte, error), error)) ([]byte, error) {
 	if err := ValidateProfileDial(p); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var last error
 	for _, addr := range dialTargets(p, "") {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		body, finish, berr := build()
 		if berr != nil {
-			return nil, nil, berr
+			return nil, berr
 		}
 		lg := legFor(p, addr)
 		target := net.JoinHostPort(v4Addr(lg.Addr), strconv.Itoa(lg.Port))
 		u := url.URL{Scheme: "http", Host: target, Path: "/"}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+		actx, cancelAttempt, attemptClient := httpAttemptClient(ctx)
+		req, err := http.NewRequestWithContext(actx, http.MethodPost, u.String(), bytes.NewReader(body))
 		if err != nil {
-			return nil, nil, err
+			cancelAttempt()
+			return nil, err
 		}
 		if net.ParseIP(lg.Addr) == nil {
 			req.Host = lg.Addr
 		}
 		req.Header.Set("Content-Type", "application/octet-stream")
-		resp, err := httpClient.Do(req)
+		resp, err := attemptClient.Do(req)
 		if err != nil {
+			cancelAttempt()
 			last = err
 			continue
 		}
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxBulkReply+1))
 		resp.Body.Close()
+		cancelAttempt()
 		if err != nil {
 			last = err
 			continue
@@ -214,12 +221,20 @@ func postOneShotBuild(ctx context.Context, p vault.Profile, build func() ([]byte
 			last = httpWireError(resp.StatusCode, respBody)
 			continue
 		}
-		return respBody, finish, nil
+		if finish == nil {
+			return respBody, nil
+		}
+		frames, ferr := finish(respBody)
+		if ferr != nil {
+			last = ferr
+			continue
+		}
+		return frames, nil
 	}
 	if last == nil {
 		last = errors.New("profile has no dial address")
 	}
-	return nil, nil, last
+	return nil, last
 }
 
 // consumeOneShotPut walks the sealed put reply: Ack, FileAck(start 0), Exit.
@@ -269,16 +284,36 @@ func getHTTP(ctx context.Context, p vault.Profile, verifier []byte, remotePath, 
 	opts TransferOptions) error {
 	// One-shot get resume rides the Hello's offset: the server hashes the
 	// [0, offset) prefix server-side and streams only the missing tail.
-	// A directory destination (M2, session-get parity) has no partial of
-	// its own yet: the offered basename is only known after the reply, so
-	// the resume offset inside consumeOneShotGet is resolved from the
-	// joined destination file instead.
+	// A directory destination (session-get parity) resolves its file
+	// BEFORE the Hello is sealed: the server's offer name is
+	// filepath.Base(expandRemotePath(remotePath)) (server handleGet), and
+	// expandRemotePath only rewrites a leading "~"/"~/", under which
+	// Base() still yields the same final component — so for any remote
+	// path the server will actually offer (a regular file), the offered
+	// basename is exactly sanitized filepath.Base(remotePath), the same
+	// rule getOnce applies after the offer. The predicted joined path's
+	// size therefore becomes the Hello offset, and consumeOneShotGet
+	// resumes that file instead of truncating it to zero unaware. The
+	// "~"-alone remote names the home directory itself, which the server
+	// refuses as non-regular, so it never reaches an offer. If a future
+	// server offered a different name, consumeOneShotGet refuses before
+	// touching the offered file (see predictedDest there) rather than
+	// resuming the wrong bytes.
 	partial := int64(0)
+	predictedDest := ""
 	if fi, serr := os.Stat(localPath); serr == nil && !fi.IsDir() {
 		if !fi.Mode().IsRegular() {
 			return errors.New("not a regular file — refused")
 		}
 		partial = max(fi.Size(), 0)
+	} else if predicted, ok := predictedDownloadDest(remotePath, localPath); ok {
+		predictedDest = predicted
+		if pfi, serr := os.Stat(predicted); serr == nil {
+			if !pfi.Mode().IsRegular() {
+				return errors.New("not a regular file — refused")
+			}
+			partial = max(pfi.Size(), 0)
+		}
 	}
 	opID, err := freshOpID()
 	if err != nil {
@@ -306,15 +341,29 @@ func getHTTP(ctx context.Context, p vault.Profile, verifier []byte, remotePath, 
 		}
 		return body, co.Finish, nil
 	}
-	respBody, finish, err := postOneShotBuild(ctx, p, build)
+	frames, err := postOneShotBuild(ctx, p, build)
 	if err != nil {
 		return err
 	}
-	frames, err := finish(respBody)
-	if err != nil {
-		return err
+	return consumeOneShotGetPredicted(ctx, frames, localPath, partial, predictedDest, opts)
+}
+
+// predictedDownloadDest resolves a directory download destination before
+// the offer is known: localPath must be an existing directory, and the
+// destination is the sanitized filepath.Base(remotePath) joined under it
+// — the name the server offers for a regular-file get (see getHTTP).
+// ok=false when localPath is not a directory or the base is not a safe
+// plain name, in which case callers keep the legacy offset-0 behavior.
+func predictedDownloadDest(remotePath, localPath string) (string, bool) {
+	fi, err := os.Stat(localPath)
+	if err != nil || !fi.IsDir() {
+		return "", false
 	}
-	return consumeOneShotGet(ctx, frames, localPath, partial, opts)
+	name, err := sanitizeDownloadName(filepath.Base(remotePath))
+	if err != nil {
+		return "", false
+	}
+	return filepath.Join(localPath, name), true
 }
 
 // consumeOneShotGet walks the sealed get reply into the local destination.
@@ -323,6 +372,19 @@ func getHTTP(ctx context.Context, p vault.Profile, verifier []byte, remotePath, 
 // so chunk offsets start there.
 func consumeOneShotGet(ctx context.Context, frames []byte, localPath string,
 	partial int64, opts TransferOptions) error {
+	return consumeOneShotGetPredicted(ctx, frames, localPath, partial, "", opts)
+}
+
+// consumeOneShotGetPredicted is consumeOneShotGet with the directory
+// destination predicted before the Hello was sealed (getHTTP). When
+// predictedDest is non-empty the offered destination must match it: the
+// server streamed from the predicted file's size, so resuming any other
+// file at those chunk offsets would splice the predicted file's tail onto
+// the wrong content — and truncating the offered file to that offset
+// before any hash verdict would destroy it. A mismatch is refused before
+// the offered file is opened at all.
+func consumeOneShotGetPredicted(ctx context.Context, frames []byte, localPath string,
+	partial int64, predictedDest string, opts TransferOptions) error {
 	r := bytes.NewReader(frames)
 	var offer protocol.Offer
 	var haveOffer bool
@@ -340,11 +402,11 @@ func consumeOneShotGet(ctx context.Context, frames []byte, localPath string,
 	defer closeFile()
 	// The destination opens lazily at the offer: the offered name is joined
 	// under a directory destination like the session download, and the local
-	// partial is hashed but not re-received (session download parity). The
-	// resume offset (partial) was pinned in the Hello before the offer was
-	// known, so a directory destination restarts at zero — getHTTP passes
-	// partial=0 there — rather than resuming a file whose name was not yet
-	// known when the Hello was sealed.
+	// partial is hashed but not re-received (session download parity).
+	// getHTTP now predicts that joined path (predictedDest) and pins its
+	// size in the Hello offset, so the truncation below is to the resume
+	// point the server also used — never a blind truncation to zero of a
+	// partial whose name was unknown when the Hello was sealed.
 	once := func() error {
 		dest := localPath
 		if fi, serr := os.Stat(localPath); serr == nil && fi.IsDir() {
@@ -353,6 +415,9 @@ func consumeOneShotGet(ctx context.Context, frames []byte, localPath string,
 				return nerr
 			}
 			dest = filepath.Join(localPath, name)
+		}
+		if predictedDest != "" && dest != predictedDest {
+			return fmt.Errorf("server offered %q, but the download was predicted as %q — refusing to resume or truncate a different file", dest, predictedDest)
 		}
 		destPath = dest
 		var err error
@@ -437,6 +502,14 @@ func consumeOneShotGet(ctx context.Context, frames []byte, localPath string,
 				}
 				closeFile()
 			}
+			// Size before hash, mirroring the session download
+			// (getOnce, transfer.go): a short stream is an incomplete
+			// transfer first — its partial stays on disk for resume —
+			// and only a complete-length stream earns the hash verdict
+			// (and the discard-on-mismatch below).
+			if haveOffer && off != offer.Size {
+				return fmt.Errorf("incomplete transfer: got %d of %d bytes", off, offer.Size)
+			}
 			if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), done.SHA256) {
 				// Mirror the session download (transfer.go): every later
 				// resume re-hashes this same prefix and fails forever, so
@@ -446,9 +519,6 @@ func consumeOneShotGet(ctx context.Context, frames []byte, localPath string,
 					return fmt.Errorf("sha256 mismatch — could not discard %s: %w", destPath, rerr)
 				}
 				return fmt.Errorf("sha256 mismatch — discarded the partial file %s, run the transfer again to restart", destPath)
-			}
-			if haveOffer && off != offer.Size {
-				return fmt.Errorf("server streamed %d of %d bytes", off, offer.Size)
 			}
 			haveDone = true
 		case protocol.TypeExit:

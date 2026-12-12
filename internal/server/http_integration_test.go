@@ -403,6 +403,67 @@ func TestHTTPDisconnectCancelsCommand(t *testing.T) {
 	}
 }
 
+// trickleReader drips its bytes a few at a time with a delay between
+// reads: gaps under the (shrunk) idle timeout, total duration over it.
+type trickleReader struct {
+	b     []byte
+	off   int
+	chunk int
+	delay time.Duration
+}
+
+func (r *trickleReader) Read(p []byte) (int, error) {
+	if r.off >= len(r.b) {
+		return 0, io.EOF
+	}
+	time.Sleep(r.delay)
+	n := min(r.chunk, len(r.b)-r.off)
+	n = min(n, len(p))
+	copy(p, r.b[r.off:r.off+n])
+	r.off += n
+	return n, nil
+}
+
+// The one-shot body deadline is an IDLE deadline: resettingReader re-arms
+// it on every successful read, so a body that keeps arriving (gaps under
+// oneShotBodyTimeout) completes even when its total transfer time far
+// exceeds the timeout — where an absolute deadline killed it at 30s. A
+// true stall (no progress) still expires via the initial arming.
+func TestHTTPBodyIdleDeadlineResetsOnProgress(t *testing.T) {
+	oldBody := oneShotBodyTimeout
+	t.Cleanup(func() { oneShotBodyTimeout = oldBody })
+	oneShotBodyTimeout = 150 * time.Millisecond
+
+	f := startMux(t)
+	p := f.enroll("laptop")
+	body, finish, err := client.BuildHTTPBody(p, f.verifier, protocol.Hello{
+		Session: "run", OpID: testOpID(t), Ts: time.Now().Unix(), Cmd: "echo trickle-ok",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, "http://"+f.addr+"/",
+		&trickleReader{b: body, chunk: 8, delay: 40 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: &http.Transport{}}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("trickle body = %d, want 200 (idle deadline must reset on progress)", resp.StatusCode)
+	}
+	frames, err := finish(readAll(t, resp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(frames, []byte("trickle-ok")) {
+		t.Fatalf("trickle reply frames = %q, want trickle-ok", frames)
+	}
+}
+
 func countLines(t *testing.T, path string) int {
 	t.Helper()
 	b, err := os.ReadFile(path)
