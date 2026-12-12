@@ -23,8 +23,10 @@ SETUP (run as root on the server)
                 WebSocket upgrade path (default /ws). --max-sessions,
                 --max-connections, --max-connections-per-ip, and
                 --max-handshakes set the server limits (defaults 1, 128,
-                4, 16). --protocol sets the enrollment file's starting
-                client preference (all five transports listen regardless).
+                4, 16). --protocol is stored in the config and enrollment
+                file, but the client never reads EnrollFile.Protocol — the
+                walk always starts at the canonical order (all five
+                transports listen regardless).
                 --hardened enables hardened AEAD framing for clients that
                 support it. --data-dir selects the data directory
                 (default /etc/vpsctld) and --out selects where the
@@ -98,8 +100,8 @@ ADDRESS MODEL
   construction.
 
   When an enroll file carries both addresses, vpsctl setup asks which
-  one to dial instead of assuming — a domain that resolves elsewhere
-  fails as a cert identity error and never falls back to the IP.
+  one to prefer instead of assuming — but the dial still tries the other
+  address on failure (a domain identity failure continues to the IP).
 
 LIMITS
   max_sessions          authenticated sessions server-wide (default 1)

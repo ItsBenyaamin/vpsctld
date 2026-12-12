@@ -19,8 +19,9 @@ AUTHENTICATION
   Every command that reaches a server unlocks the encrypted vault first.
   The vault password is prompted once per invocation; the connection
   passphrase is stored inside the vault and never prompted again.
-  Exit codes: 2 unreachable/busy, 3 auth or identity,
-  4 file too large, 5 command executed but the connection dropped.
+  Exit codes: 1 other errors, 2 unreachable/busy, 3 auth or identity,
+  4 file too large, 5 command executed but the connection dropped,
+  130 interrupted.
 
 ADDRESS SELECTION
   A profile stores both the domain and the public IP of its server.
@@ -48,7 +49,7 @@ TRANSPORT HARDENING
               the standard library elsewhere; native restores the old
               behavior; browser forces uTLS where a DNS identity exists.
   --ech auto|on|off
-              auto (default) uses Encrypted Client Hello when DNS publishes
+              vault setting, else auto: uses Encrypted Client Hello when DNS publishes
               it and falls back silently; on requires it; off only skips
               the ECH fetch — address resolution still uses the resolver
               below (--dns system is what skips DNS-over-HTTPS entirely).
@@ -60,16 +61,17 @@ TRANSPORT HARDENING
               DNS-over-HTTPS endpoint URL (default: the vault setting).
   --doh-server-name <host>
               TLS server name for the DNS-over-HTTPS endpoint
-              (default: the URL host).
+              (built-in endpoint default: 8.8.8.8; custom endpoint: the URL host).
   --doh-host <host>
               HTTP Host header for the DNS-over-HTTPS endpoint
-              (default: the URL host).
+              (built-in endpoint default: dns.google; custom endpoint: the URL host).
   --doh-bootstrap <host[:port]>
               Address to dial for DNS-over-HTTPS without a DNS lookup
-              (default: the URL host).
+              (built-in endpoint default: 8.8.8.8:443; custom endpoint: the URL host).
   --protocol <tcp|ws|grpc|wsn|http>
               Pin one protocol for this invocation; disables the normal
-              auto-failover walk.
+              auto-failover walk (exception: a pinned ws/grpc on a proxied
+              domain may still continue as wsn after a proxy rejection).
   --allow-cleartext
               ws:// attempts are disabled by default so the WebSocket path
               never crosses the network in clear text. Pass this to restore
@@ -77,8 +79,9 @@ TRANSPORT HARDENING
               deployment that has no TLS front.
 
   The hardening and DNS flags apply to setup, shell, run, put, get and
-  renew; --protocol applies where a command offers it. They change only
-  the current invocation; nothing is stored in the vault.
+  renew; --protocol applies where a command offers it. Renew is tcp-only and
+  ignores --tls-profile/--ech/--allow-cleartext (the DNS flags still apply).
+  They change only the current invocation; nothing is stored in the vault.
 
 COMMANDS
   setup       Enroll a device against a server's client.enroll file.

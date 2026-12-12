@@ -63,7 +63,7 @@ sudo vpsctld init \
 | `--max-connections` | Concurrent pre-auth connections server-wide. Default `128`. |
 | `--max-connections-per-ip` | Concurrent pre-auth connections per non-loopback IP. Default `4` (loopback shares one bucket). |
 | `--max-handshakes` | Concurrent connections inside classification/handshake. Default `16`. |
-| `--protocol` | Which transport clients try first. All five listen regardless. Default `tcp`. |
+| `--protocol` | Stored in server config and the enrollment file, but the client never reads `EnrollFile.Protocol` — the walk always starts at the canonical order. All five listen regardless. |
 | `--gen-passphrase` | Generate and print a 24-character connection passphrase once (otherwise `init` prompts for one; minimum 16 characters). |
 | `--interactive` / `-i` | Interactive: prompt for every setting instead of flags. |
 | `--data-dir` | Data directory. Default `/etc/vpsctld`. Most other `vpsctld` commands accept it too. |
@@ -141,8 +141,11 @@ The server's enrollment window must be open:
 vpsctl setup --add --enroll ./client.enroll --fingerprint <ca-sha256> --noise-fingerprint <noise-sha256>
 ```
 
-Enrollment is bounded to 15 seconds. If it times out, the error names the
-address that failed. A wrong fingerprint or passphrase writes nothing.
+Each enrollment leg has its own 15-second bound (TLS, then a `wsn` fallback on a
+domain identity failure), so the total can approach 30 seconds; once a leg's
+deadline expires the walk stops. If it times out, the error names the address
+that failed. Enrollment and renew certificates are capped at 64 KiB. A wrong
+fingerprint or passphrase writes nothing.
 
 ## 4. Connect
 
@@ -193,17 +196,22 @@ reading its input and the session looks frozen.
 If the link *itself* dies — a blackholed flow, a NAT that forgot the
 4-tuple, a proxy that stopped forwarding — that is not a detach. The client
 pings every 2 s and gives up on a link after 8 s of silence, then
-reconnects; the daemon parks the PTY for up to 2 minutes, so the same
-shell reattaches with the output produced while nobody was listening and
-whatever was running keeps running. Only `Ctrl+]`, an `exit`, or the
+reconnects; the daemon parks the PTY for up to 2 minutes, buffering output
+up to 256 KiB (oldest dropped beyond that), so the same shell reattaches with
+the output produced while nobody was listening and whatever was running
+keeps running. Only `Ctrl+]`, an `exit`, or the
 2-minute grace window actually ends the remote shell.
 
 The Commands page itself has a search: `/` filters the list as you type,
 `t/<text>` matches titles only, `c/<text>` commands only, anything else both.
 Enter keeps the filter, Esc clears it and returns to the full list.
 
-Exit codes are stable: `2` unreachable or busy, `3` authentication/identity,
-`4` file too large, `5` command ran but the connection dropped.
+In the TUI Files page, downloads use `Get`; folder download is unsupported,
+and Esc/quit cancels transfers.
+
+Exit codes are stable: `1` other errors, `2` unreachable or busy, `3`
+authentication/identity, `4` file too large, `5` command ran but the
+connection dropped, `130` interrupted.
 
 ## 5. Two addresses, one port
 
@@ -331,7 +339,7 @@ Then route by SNI at layer 4:
 stream {
   map $ssl_preread_server_name $vpsctl_upstream {
     vps.example.com  127.0.0.1:19996;   # vpsctld (raw TLS)
-    ""               127.0.0.1:19996;   # no SNI: IP dials and probes
+    ""               127.0.0.1:19996;   # no SNI: true no-SNI probes
     default          127.0.0.1:8444;    # the website
   }
 
@@ -345,8 +353,9 @@ stream {
 
 - `ssl_preread on` peeks at SNI without decrypting.
 - `vps.example.com` must match `init --host` and DNS.
-- The empty-SNI entry carries the IP-dial path, where the client
-  deliberately sends no SNI.
+- The empty-SNI entry catches true no-SNI probes. Every leg sends the domain
+  SNI when an enrolled domain exists, even when dialing the IP; IP-only
+  profiles send no SNI.
 - `default` covers every other hostname; it must point at a live TLS
   listener, not a directory.
 - Static files still need a process that listens: the nginx `http` server
@@ -384,8 +393,8 @@ If you change the path, change it everywhere: `vpsctld config --ws-path /new`,
 restart, redistribute `client.enroll`, and update each profile with
 `vpsctl set --profile laptop --ws-path /new` (or re-run `setup --add`).
 
-The daemon accepts HAProxy **PROXY v2** headers only from loopback, to
-recover real client IPs for logging/throttling. Add `proxy_protocol on;`
+The daemon accepts HAProxy **PROXY v2** headers only from loopback on a
+`--reverse-proxy` server, to recover real client IPs for logging/throttling. Add `proxy_protocol on;`
 and `proxy_protocol_address on;` to the stream server if you want that;
 otherwise the socket IP is used. Forwarded HTTP headers are never trusted.
 
@@ -397,9 +406,10 @@ checks. `wsn` is the escape hatch: Noise IK runs end-to-end **inside** an
 ordinary WebSocket, so the proxy is a dumb byte pipe and has no key or
 identity power.
 
-Clients discover this automatically. On a domain, `wsn` tries `wss` on 443
-first, then the app port when it is not 443. Cleartext `ws` on port 80 or the
-app port is appended only with `--allow-cleartext`. An identity failure on the
+Clients discover this automatically. The `wsn` ladder is: a proxied domain
+tries `wss` on 443 only; a direct domain tries 443 then the app port; a bare
+IP tries the app port. Cleartext `ws` on port 80 or the app port is appended
+only with `--allow-cleartext`. An identity failure on the
 domain continues the walk; an identity failure on the IP stops it.
 
 - **Cloudflare (orange cloud):** set SSL mode **Full (strict)** with a real
@@ -449,6 +459,10 @@ vpsctl sync join <ip:port>   # review the diff, then merge
 vpsctl purge                 # delete the local vault (confirms, prints the path)
 ```
 
+The `sync join` diff calls out security-critical field changes (profile
+host/IP/port, keys, passphrase/salt, and settings such as DoH/ECH) with
+`WARNING` lines — review them before merging.
+
 `sync serve` sends the **entire vault** — every profile's device TLS key,
 Noise static, and the connection passphrase — to whoever presents the pairing
 code within five minutes. It asks for confirmation and says so first. Treat
@@ -481,6 +495,12 @@ a leaked pairing code as full compromise of every enrolled device.
 - Pre-auth connections and handshakes are capped, and there is one session
   slot by default. All four limits are configurable with `init --max-*` or
   `config --max-*`; changes take effect after a daemon restart.
+- Pre-auth HTTP requests are capped by a separate semaphore (4 concurrent;
+  excess gets `503` with no budget burn).
+- Phase timeouts are bounded: the server's one-shot body read resets on a
+  30 s idle deadline, the client's HTTP transport waits 30 s per attempt for
+  the first byte, and `sync join` allows 60 s idle after an absolute handshake
+  deadline.
 - Nothing listens on UDP. Only the single configured TCP port is opened.
 - A reverse proxy can terminate TLS, but `wsn` keeps identity end-to-end;
   the proxy never holds a key that can impersonate the server.
@@ -538,9 +558,9 @@ escape hatches; the DNS/DoH choices have defaults but are stored in the vault
 | `--ech` | `auto`, `on`, `off` | vault, else `auto` | `auto` offers Encrypted Client Hello when the zone's HTTPS RR publishes it and falls back silently; `on` requires it; `off` disables the ECH lookup. |
 | `--dns` | `auto`, `doh`, `system` | vault, else `auto` | `auto` queries DoH first and falls back to the operating system resolver when the DoH transport fails; `doh` never falls back; `system` skips DoH (and ECH). |
 | `--doh-url` | URL | vault, else `https://8.8.8.8/dns-query` | DoH endpoint. Must be `https`. |
-| `--doh-server-name` | host | URL host | TLS SNI / certificate identity for the DoH endpoint. |
-| `--doh-host` | host | URL host | HTTP `Host` header; the default endpoint uses `dns.google` with the `8.8.8.8` IP. |
-| `--doh-bootstrap` | `host[:port]` | URL host | Address to dial without a DNS lookup — the fix when the system resolver itself is blocked. |
+| `--doh-server-name` | host | `8.8.8.8` (built-in endpoint); URL host for custom endpoints | TLS SNI / certificate identity for the DoH endpoint. |
+| `--doh-host` | host | `dns.google` (built-in endpoint); URL host for custom endpoints | HTTP `Host` header; the default endpoint uses `dns.google` with the `8.8.8.8` IP. |
+| `--doh-bootstrap` | `host[:port]` | `8.8.8.8:443` (built-in endpoint); URL host for custom endpoints | Address to dial without a DNS lookup — the fix when the system resolver itself is blocked. |
 | `--allow-cleartext` | bool | `false` | Re-enables the `ws://` fallbacks at the end of the `wsn` ladder. Off by default so the secret path and `Vps-Noise` marker never cross the network in clear text. |
 
 The browser profile also sends a current Chrome `User-Agent`,
@@ -624,8 +644,13 @@ Transfer sizes and timing remain observable.
 make test          # go test -race ./...
 make e2e           # build both binaries, spawn vpsctld, drive vpsctl end-to-end
 make lint          # golangci-lint run
+make fuzz          # go test -run=NONE -fuzz=FuzzReadFrame ./internal/protocol/
+make clean         # remove bin/vpsctl and bin/vpsctld
+make clean-enroll  # remove bin/client.enroll and bin/remote.client.enroll (explicit; not part of clean)
 govulncheck ./...
 ```
+
+Requires Go 1.27.1 (see `go.mod`).
 
 The live-network diagnostic tests in `internal/client` (`diag_test.go`,
 `identitydiag_test.go`, `sportdiag_test.go`) are quarantined behind the
