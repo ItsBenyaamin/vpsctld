@@ -157,28 +157,159 @@ func startStdinPump(onLocal func()) (<-chan []byte, func()) {
 	return ch, stop
 }
 
-// stdinKeys adapts the long-lived stdin channel to shellpalette.Keys. It
-// never reads ahead, so leftover bytes can be forwarded after the palette.
-// done (may be nil) aborts a blocked Next when the connection ends: without
-// it a palette open at disconnect time would park the stdin goroutine in
-// Next forever (M4) and the pump goroutines could never be joined.
+// stdinSource is the shared stdin dispatch state for one shell session
+// (all reconnects of shellLoop). The producer (startStdinPump) feeds ch for
+// the whole session; each connection's consumer claims a new generation.
+// A consumer left behind by a join timeout (runShellTimed's 2s bound) must
+// never steal bytes from the next connection's consumer: receives from ch
+// are serialized by recvMu (at most one consumer blocked on ch at a time),
+// every receive is generation-checked, and a chunk a stale consumer does
+// receive is stashed in pushback for the current generation — in order,
+// because the serialized receive means pushes happen in channel order and
+// the current consumer drains pushback before touching ch again. The sole
+// residual reorder window is a stale consumer parked inside the palette
+// with un-consumed pending bytes while the new consumer receives a fresh
+// chunk first; those pending bytes are still stashed (never lost) on the
+// stale consumer's next key read, just possibly after a newer chunk.
+type stdinSource struct {
+	ch <-chan []byte
+
+	recvMu sync.Mutex // serializes receives from ch across generations
+
+	mu       sync.Mutex
+	gen      uint64
+	pushback [][]byte // chunks received by stale consumers, in order
+}
+
+func newStdinSource(ch <-chan []byte) *stdinSource { return &stdinSource{ch: ch} }
+
+// claim starts a new consumer generation, poisoning every older one.
+func (s *stdinSource) claim() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gen++
+	return s.gen
+}
+
+func (s *stdinSource) current(gen uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return gen == s.gen
+}
+
+func (s *stdinSource) stash(data []byte) {
+	s.mu.Lock()
+	s.pushback = append(s.pushback, data)
+	s.mu.Unlock()
+}
+
+func (s *stdinSource) popPushback(gen uint64) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if gen != s.gen || len(s.pushback) == 0 {
+		return nil, false
+	}
+	data := s.pushback[0]
+	s.pushback = s.pushback[1:]
+	return data, true
+}
+
+// recv returns the next chunk for generation gen, or ok=false when done
+// closes, ch closes, or gen has been superseded (a chunk received in that
+// race is stashed for the current generation, never dropped or delivered
+// to the stale caller).
+func (s *stdinSource) recv(gen uint64, done <-chan struct{}) ([]byte, bool) {
+	if data, ok := s.popPushback(gen); ok {
+		return data, true
+	}
+	s.recvMu.Lock()
+	defer s.recvMu.Unlock()
+	if data, ok := s.popPushback(gen); ok {
+		return data, true
+	}
+	if !s.current(gen) {
+		return nil, false // superseded before receiving: touch nothing
+	}
+	select {
+	case <-done:
+		return nil, false
+	case data, ok := <-s.ch:
+		if !ok {
+			return nil, false
+		}
+		if !s.current(gen) {
+			s.stash(data)
+			return nil, false
+		}
+		return data, true
+	}
+}
+
+// recvTimeout is recv with an idle timeout (the palette's Esc detection).
+func (s *stdinSource) recvTimeout(gen uint64, done <-chan struct{}, d time.Duration) ([]byte, bool) {
+	if data, ok := s.popPushback(gen); ok {
+		return data, true
+	}
+	s.recvMu.Lock()
+	defer s.recvMu.Unlock()
+	if data, ok := s.popPushback(gen); ok {
+		return data, true
+	}
+	if !s.current(gen) {
+		return nil, false
+	}
+	select {
+	case <-done:
+		return nil, false
+	case data, ok := <-s.ch:
+		if !ok {
+			return nil, false
+		}
+		if !s.current(gen) {
+			s.stash(data)
+			return nil, false
+		}
+		return data, true
+	case <-time.After(d):
+		return nil, false
+	}
+}
+
+// stdinKeys adapts one generation of a stdinSource to shellpalette.Keys.
+// It never reads ahead, so leftover bytes can be forwarded after the
+// palette. done (may be nil) aborts a blocked Next when the connection
+// ends: without it a palette open at disconnect time would park the stdin
+// goroutine in Next forever (M4) and the pump goroutines could never be
+// joined. If this generation is superseded mid-palette, unconsumed pending
+// bytes are stashed back into the source for the live consumer.
 type stdinKeys struct {
-	ch      <-chan []byte
+	src     *stdinSource
+	gen     uint64
 	done    <-chan struct{}
 	pending []byte
 }
 
+func (k *stdinKeys) stalePending() bool {
+	if k.src.current(k.gen) {
+		return false
+	}
+	if len(k.pending) > 0 {
+		k.src.stash(append([]byte(nil), k.pending...))
+		k.pending = nil
+	}
+	return true
+}
+
 func (k *stdinKeys) Next() (byte, error) {
 	for len(k.pending) == 0 {
-		select {
-		case <-k.done:
+		data, ok := k.src.recv(k.gen, k.done)
+		if !ok {
 			return 0, io.EOF
-		case data, ok := <-k.ch:
-			if !ok {
-				return 0, io.EOF
-			}
-			k.pending = data
 		}
+		k.pending = data
+	}
+	if k.stalePending() {
+		return 0, io.EOF
 	}
 	b := k.pending[0]
 	k.pending = k.pending[1:]
@@ -187,17 +318,14 @@ func (k *stdinKeys) Next() (byte, error) {
 
 func (k *stdinKeys) NextTimeout(d time.Duration) (byte, bool) {
 	if len(k.pending) == 0 {
-		select {
-		case <-k.done:
-			return 0, false
-		case data, ok := <-k.ch:
-			if !ok {
-				return 0, false
-			}
-			k.pending = data
-		case <-time.After(d):
+		data, ok := k.src.recvTimeout(k.gen, k.done, d)
+		if !ok {
 			return 0, false
 		}
+		k.pending = data
+	}
+	if k.stalePending() {
+		return 0, false
 	}
 	b := k.pending[0]
 	k.pending = k.pending[1:]
@@ -250,6 +378,13 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 	return runShellTimed(rw, stdinCh, done, onLocal, out, tee, palette, defaultShellTiming)
 }
 
+// runShellPumpsSrc is runShellPumps over a shared stdinSource (shellLoop's
+// reconnects): generations + pushback guarantee a consumer leaked by a
+// join timeout can never steal the next connection's bytes.
+func runShellPumpsSrc(rw io.ReadWriteCloser, src *stdinSource, done <-chan struct{}, onLocal func(), out io.Writer, tee io.Writer, palette *shellpalette.Config) (int, error) {
+	return runShellTimedSrc(rw, src, done, onLocal, out, tee, palette, defaultShellTiming)
+}
+
 // runShellTimed is runShellPumps with explicit liveness timings — raw mode,
 // the stdin consumer (Ctrl+] detach, Ctrl+P palette), the resize watcher, and
 // the filtered output loop. stdinCh is the long-lived pump from shellLoop;
@@ -261,6 +396,14 @@ func runShellPumps(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 // recorder) even while the palette owns the screen; palette nil leaves Ctrl+P
 // alone for the remote.
 func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan struct{}, onLocal func(), out io.Writer, tee io.Writer, palette *shellpalette.Config, timing shellTiming) (int, error) {
+	return runShellTimedSrc(rw, newStdinSource(stdinCh), done, onLocal, out, tee, palette, timing)
+}
+
+func runShellTimedSrc(rw io.ReadWriteCloser, src *stdinSource, done <-chan struct{}, onLocal func(), out io.Writer, tee io.Writer, palette *shellpalette.Config, timing shellTiming) (int, error) {
+	// Claim a new stdin generation up front: any consumer leaked by a
+	// previous connection's join timeout is stale from here on and can
+	// only stash bytes for us (see stdinSource).
+	gen := src.claim()
 	fw := protocol.NewFrameWriter(rw)
 	if out == nil {
 		out = os.Stdout
@@ -309,6 +452,14 @@ func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 		case <-stopCh:
 		}
 	}()
+	// NOTE residual leak on join timeout (bounded, bytes-safe): a pump
+	// blocked in a transport Write that ignores Close (the outbound
+	// writer / pinger inside fw.Write, one goroutine each) and the wg
+	// waiter spawned by the cleanup defer can outlive this return.
+	// They hold no stdin: the stdin consumer is generation-fenced
+	// (stdinSource), so a leaked consumer can at worst stash one chunk
+	// for the live generation — it can never steal or drop a byte. If no
+	// byte ever arrives a leaked consumer simply stays parked.
 
 	// The only path to the connection's write side. The stdin consumer below
 	// only enqueues, so Ctrl+] is still processed while a write is stuck
@@ -394,56 +545,55 @@ func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		keys := &stdinKeys{ch: stdinCh, done: stopCh}
+		keys := &stdinKeys{src: src, gen: gen, done: stopCh}
 		for {
-			select {
-			case <-stopCh:
+			// Generation-fenced receive (stdinSource): a stale consumer
+			// stashes rather than steals, and stopCh still aborts a
+			// blocked receive. Superseded/closed/done all end the loop.
+			data, ok := src.recv(gen, stopCh)
+			if !ok {
 				return
-			case data, ok := <-stdinCh:
-				if !ok {
+			}
+			stop := false
+			for i, b := range data {
+				if b == detachByte {
+					// Tell the server explicitly, bounded: a wedged
+					// socket must never delay the detach itself.
+					select {
+					case detachReq <- struct{}{}:
+					default:
+					}
+					select {
+					case <-detachSent:
+					case <-time.After(detachSignalGrace):
+					}
+					// Detach is independent of the outbound queue: close
+					// the connection now (a stuck writer then errors out)
+					// and let the read loop report errDetach.
+					close(detached)
+					_ = rw.Close()
 					return
 				}
-				stop := false
-				for i, b := range data {
-					if b == detachByte {
-						// Tell the server explicitly, bounded: a wedged
-						// socket must never delay the detach itself.
-						select {
-						case detachReq <- struct{}{}:
-						default:
-						}
-						select {
-						case <-detachSent:
-						case <-time.After(detachSignalGrace):
-						}
-						// Detach is independent of the outbound queue: close
-						// the connection now (a stuck writer then errors out)
-						// and let the read loop report errDetach.
-						close(detached)
-						_ = rw.Close()
-						return
-					}
-					if palette == nil || b != paletteByte {
-						continue
-					}
-					enqueue(data[:i])
-					keys.pending = append([]byte(nil), data[i+1:]...)
-					paletteActive.Store(true)
-					line, ok := shellpalette.Run(palette, keys, paletteWriter)
-					paletteActive.Store(false)
-					if ok && line != "" {
-						enqueue([]byte(line + "\n"))
-					}
-					enqueue(keys.pending)
-					keys.pending = nil
-					stop = true
-					break
-				}
-				if stop {
+				if palette == nil || b != paletteByte {
 					continue
 				}
-				enqueue(data)
+				enqueue(data[:i])
+				keys.pending = append([]byte(nil), data[i+1:]...)
+				paletteActive.Store(true)
+				line, ok := shellpalette.Run(palette, keys, paletteWriter)
+				paletteActive.Store(false)
+				if ok && line != "" {
+					enqueue([]byte(line + "\n"))
+				}
+				enqueue(keys.pending)
+				keys.pending = nil
+				stop = true
+				break
 			}
+			if stop {
+				continue
+			}
+			enqueue(data)
 		}
 	}()
 

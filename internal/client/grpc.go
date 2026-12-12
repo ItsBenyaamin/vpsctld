@@ -99,23 +99,41 @@ func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 // os.ErrDeadlineExceeded; that matches how the client uses read deadlines:
 // they guard an exchange and a timeout there abandons the connection). A
 // WRITE deadline expiry, by contrast, no longer cancels anything: it only
-// marks writes expired, so reads keep working and a later SetWriteDeadline
-// (or a zero clear) re-arms writes. Previously all three setters armed one
-// timer, so a per-chunk boundWrite in a transfer poisoned the read side
-// permanently. A blocked SendMsg is raced against the write expiry in
-// Write (cancelling it would kill RecvMsg too — the same single stream);
-// expiry returns a timeout to the writer while reads keep working, and
-// the abandoned SendMsg goroutine exits when the transport moves again.
+// marks writes expired, so reads keep working. Previously all three setters
+// armed one timer, so a per-chunk boundWrite in a transfer poisoned the
+// read side permanently. A blocked SendMsg is raced against the write
+// expiry in Write (cancelling it would kill RecvMsg too — the same single
+// stream); expiry returns a timeout to the writer while reads keep
+// working, and the abandoned SendMsg goroutine exits when the transport
+// moves again.
+//
+// Poisoning (N2): expiry permanently poisons the write side
+// (writePoisoned, sticky until Close). An abandoned SendMsg may still be
+// in flight on the stream after its Write returned a timeout — letting a
+// later Write send a second SendMsg concurrently would interleave two
+// in-flight sends on one gRPC stream (and re-arming a deadline must not
+// resurrect the conn while the zombie is outstanding). So after expiry
+// every Write fails fast with a timeout, SetWriteDeadline — zero-clear or
+// future — does NOT clear the poison, and writeMu serializes Write calls
+// so at most one SendMsg goroutine is ever outstanding. A wedged transport
+// therefore fails the attempt (the caller re-dials/resumes on a fresh
+// conn) instead of corrupting the stream. Reads are unaffected until
+// Close. Note the pre-poison behavior change: a conn whose write deadline
+// fired mid-transfer used to be reusable after the deadline was cleared;
+// callers that relied on that must now treat write expiry as fatal for
+// the conn (transfer paths already abandon stalled attempts and re-dial).
 type grpcClientConn struct {
 	stream tunnel.Tunnel_SessionClient
 	cc     *grpc.ClientConn
 	cancel context.CancelFunc
 
-	mu           sync.Mutex
-	readTimer    *time.Timer
-	writeTimer   *time.Timer
-	readExpired  bool
-	writeExpired bool
+	mu            sync.Mutex
+	writeMu       sync.Mutex // serializes Write: one SendMsg outstanding at a time
+	readTimer     *time.Timer
+	writeTimer    *time.Timer
+	readExpired   bool
+	writeExpired  bool
+	writePoisoned bool // sticky after a write-deadline expiry until Close (N2)
 	// writeCh is closed when the current write deadline fires; a blocked
 	// SendMsg is raced against it in Write (see there).
 	writeCh chan struct{}
@@ -142,10 +160,15 @@ func (g *grpcClientConn) Read(p []byte) (int, error) {
 }
 
 func (g *grpcClientConn) Write(p []byte) (int, error) {
+	// Single-flight: at most one SendMsg goroutine outstanding. Combined
+	// with the sticky poison below, a Write that timed out can never be
+	// followed by a second concurrent send on the same stream.
+	g.writeMu.Lock()
+	defer g.writeMu.Unlock()
 	written := len(p)
 	for len(p) > 0 {
 		g.mu.Lock()
-		writeExpired := g.writeExpired
+		writeExpired := g.writeExpired || g.writePoisoned
 		writeCh := g.writeCh
 		g.mu.Unlock()
 		if writeExpired {
@@ -165,12 +188,15 @@ func (g *grpcClientConn) Write(p []byte) (int, error) {
 			// A write deadline is armed: race the blocking SendMsg
 			// against its expiry so a wedged transport surfaces a
 			// timeout WITHOUT cancelling the shared stream (which
-			// would poison reads — M10). If expiry wins, the SendMsg
+			// would poison reads — M10). If expiry wins (the timer
+			// sets writePoisoned before closing writeCh), the SendMsg
 			// goroutine is abandoned on a buffered channel: it exits
 			// when the transport eventually moves or the conn closes.
-			// grpc marshals the chunk before blocking on flow control,
-			// so the zombie holds its own copy of the bytes and a caller
-			// reusing p after this error cannot race it.
+			// The poison plus writeMu guarantee no second SendMsg is
+			// started while the zombie is outstanding. grpc marshals
+			// the chunk before blocking on flow control, so the zombie
+			// holds its own copy of the bytes and a caller reusing p
+			// after this error cannot race it.
 			done := make(chan error, 1)
 			go func() { done <- g.stream.SendMsg(chunk) }()
 			select {
@@ -197,6 +223,7 @@ func (g *grpcClientConn) Close() error {
 		g.writeTimer.Stop()
 		g.writeTimer = nil
 	}
+	g.writePoisoned = true // Close is the only end to a poisoned write side
 	g.mu.Unlock()
 	g.cancel() // unblock a RecvMsg waiting on another goroutine
 	_ = g.stream.CloseSend()
@@ -241,14 +268,20 @@ func (g *grpcClientConn) armRead(t time.Time) error {
 }
 
 // armWrite (re)sets the write deadline timer. Unlike reads, expiry does not
-// cancel the stream, and re-arming (a future time, or zero to clear) clears
-// the expired mark so writes can proceed again (M10).
+// cancel the stream. Before any expiry, re-arming (a future time, or zero
+// to clear) clears a superseded deadline so writes proceed (M10). After an
+// expiry the conn is POISONED (N2): an abandoned SendMsg may still be in
+// flight, so neither a zero clear nor a future deadline resurrects writes —
+// every later Write fails fast until Close.
 func (g *grpcClientConn) armWrite(t time.Time) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.writeTimer != nil {
 		g.writeTimer.Stop()
 		g.writeTimer = nil
+	}
+	if g.writePoisoned {
+		return nil // sticky: only Close ends a poisoned write side
 	}
 	if t.IsZero() {
 		g.writeExpired = false
@@ -263,6 +296,7 @@ func (g *grpcClientConn) armWrite(t time.Time) error {
 		if g.writeCh == ch { // a stale timer from before a re-arm must not fire into the new one
 			g.writeTimer = nil
 			g.writeExpired = true
+			g.writePoisoned = true
 			close(ch)
 		}
 		g.mu.Unlock()
@@ -272,6 +306,7 @@ func (g *grpcClientConn) armWrite(t time.Time) error {
 		return nil
 	}
 	g.writeExpired = true
+	g.writePoisoned = true
 	close(ch)
 	return nil
 }

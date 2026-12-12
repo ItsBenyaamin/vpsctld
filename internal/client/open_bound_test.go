@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,6 +100,7 @@ type fakeTunnelStream struct {
 	ctx       context.Context
 	chunks    chan []byte
 	blockSend bool
+	sends     atomic.Int32
 }
 
 func (f *fakeTunnelStream) RecvMsg(m any) error {
@@ -117,6 +119,7 @@ func (f *fakeTunnelStream) RecvMsg(m any) error {
 }
 
 func (f *fakeTunnelStream) SendMsg(any) error {
+	f.sends.Add(1)
 	if !f.blockSend {
 		return nil
 	}
@@ -189,6 +192,43 @@ func TestGRPCConnDeadlineInterruptsWrite(t *testing.T) {
 	}
 	if !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("Write err = %v, want os.ErrDeadlineExceeded", err)
+	}
+}
+
+// After a write-deadline expiry the abandoned SendMsg goroutine may still
+// be outstanding: the conn is poisoned, so neither a zero clear nor a
+// future deadline resurrects writes, later Writes fail fast, and no second
+// SendMsg is ever started (N2).
+func TestGRPCConnWritePoisonedAfterTimeout(t *testing.T) {
+	g, fs := newFakeGRPCConn(t)
+	fs.blockSend = true
+
+	_ = g.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
+	if _, err := g.Write([]byte("x")); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("first Write err = %v, want os.ErrDeadlineExceeded", err)
+	}
+	// Wait until the (single) SendMsg goroutine has actually entered.
+	deadline := time.Now().Add(2 * time.Second)
+	for fs.sends.Load() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("sends = %d, want 1 SendMsg in flight", fs.sends.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	for _, clear := range []time.Time{time.Time{}, time.Now().Add(time.Hour)} {
+		_ = g.SetWriteDeadline(clear)
+		start := time.Now()
+		_, err := g.Write([]byte("y"))
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("Write after poison (deadline %v) err = %v, want os.ErrDeadlineExceeded", clear, err)
+		}
+		if d := time.Since(start); d > 500*time.Millisecond {
+			t.Fatalf("poisoned Write took %v, want fail-fast", d)
+		}
+		if n := fs.sends.Load(); n != 1 {
+			t.Fatalf("sends = %d after poisoned Write, want still 1 (no second SendMsg)", n)
+		}
 	}
 }
 

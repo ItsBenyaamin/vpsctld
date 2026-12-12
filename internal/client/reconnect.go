@@ -253,6 +253,10 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 	// leftover pump would steal its keys.
 	stdinCh, stopStdin := startStdinPump(onLocal)
 	defer stopStdin()
+	// One shared dispatch source for every reconnect: a consumer leaked
+	// by the 2s join bound in runShellTimed is generation-fenced and can
+	// no longer steal bytes from the next connection (shell.go).
+	stdinSrc := newStdinSource(stdinCh)
 	// shellID is generated once for this shell and repeated on every
 	// reconnect attempt: the server parks the PTY under it when a
 	// transport dies, so the reconnect reattaches the same shell —
@@ -271,7 +275,7 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 			// done stops this connection's stdin consumer before a
 			// reconnect's new pump starts — no two consumers racing.
 			done := make(chan struct{})
-			code, perr := runShellPumps(conn, stdinCh, done, onLocal, os.Stdout, hooks.Tee, hooks.Palette)
+			code, perr := runShellPumpsSrc(conn, stdinSrc, done, onLocal, os.Stdout, hooks.Tee, hooks.Palette)
 			close(done)
 			// Close our end now: a leaked-open conn keeps the server's
 			// session slot busy until GC, blocking the next shell.

@@ -198,10 +198,10 @@ func (m *model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(func() tea.Msg {
 			p, err := client.EnrollProfile(e, connPass, deviceName, connect)
 			if err != nil {
-				ch <- errMsg{err}
+				sendWaitTerminal(ch, errMsg{err})
 				return nil
 			}
-			ch <- profileAddedMsg{p}
+			sendWaitTerminal(ch, profileAddedMsg{p})
 			return nil
 		}, m.awaitMsg())
 	}

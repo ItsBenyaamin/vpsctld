@@ -293,3 +293,78 @@ func TestRunShellPumpsPalette(t *testing.T) {
 		t.Fatalf("stdin frames = %q", got)
 	}
 }
+
+// A consumer superseded by a new generation must stash — never steal or
+// drop — the chunk it receives, and the live generation must then drain
+// the pushback in order (the join-timeout leak fix).
+func TestStdinSourceStaleConsumerStashes(t *testing.T) {
+	ch := make(chan []byte, 4)
+	ch <- []byte("old")
+	ch <- []byte("new")
+	src := newStdinSource(ch)
+	done := make(chan struct{})
+
+	g1 := src.claim()
+	data, ok := src.recv(g1, done)
+	if !ok || string(data) != "old" {
+		t.Fatalf("gen1 recv = %q,%v, want old,true", data, ok)
+	}
+	g2 := src.claim()
+	if _, ok := src.recv(g1, done); ok {
+		t.Fatal("stale gen1 recv succeeded, want ok=false")
+	}
+	data, ok = src.recv(g2, done)
+	if !ok || string(data) != "new" {
+		t.Fatalf("gen2 recv = %q,%v, want stashed new,true", data, ok)
+	}
+}
+
+// A stale consumer blocked in recv when the generation advances receives
+// the next chunk, stashes it, and exits; the live consumer gets it whole.
+func TestStdinSourceBlockedStaleConsumer(t *testing.T) {
+	ch := make(chan []byte)
+	src := newStdinSource(ch)
+	g1 := src.claim()
+
+	staleDone := make(chan bool, 1)
+	go func() {
+		_, ok := src.recv(g1, make(chan struct{}))
+		staleDone <- ok
+	}()
+	time.Sleep(50 * time.Millisecond) // let the stale consumer block on ch
+
+	g2 := src.claim()
+	ch <- []byte("hello")
+	select {
+	case ok := <-staleDone:
+		if ok {
+			t.Fatal("blocked stale consumer recv succeeded, want ok=false")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked stale consumer never returned")
+	}
+	data, ok := src.recv(g2, make(chan struct{}))
+	if !ok || string(data) != "hello" {
+		t.Fatalf("gen2 recv = %q,%v, want stashed hello,true", data, ok)
+	}
+}
+
+// Palette bytes a stale consumer has not yet consumed are stashed back
+// for the live generation on its next key read (EOF to the stale caller).
+func TestStdinKeysStalePendingStashed(t *testing.T) {
+	src := newStdinSource(make(chan []byte))
+	g1 := src.claim()
+	stale := &stdinKeys{src: src, gen: g1, pending: []byte("xy")}
+
+	g2 := src.claim()
+	if _, err := stale.Next(); err == nil {
+		t.Fatal("stale Next succeeded, want EOF")
+	}
+	live := &stdinKeys{src: src, gen: g2}
+	for _, want := range []byte("xy") {
+		b, err := live.Next()
+		if err != nil || b != want {
+			t.Fatalf("live Next = %q,%v, want %q,nil", b, err, want)
+		}
+	}
+}

@@ -216,7 +216,7 @@ func (m *model) beginFiles() {
 
 type transferProgressMsg struct {
 	epoch       int
-	phase       string // "zipping" or "uploading"
+	phase       string // "zipping", "uploading" or "downloading"
 	done, total int64
 }
 type transferLogMsg struct {
@@ -493,6 +493,58 @@ func resolveRemoteDest(dst, local string) string {
 	return path.Join(dst, path.Base(filepath.ToSlash(local)))
 }
 
+// Transfer seams (tests swap these to observe routing without a server).
+var (
+	putFileFn    = client.Put
+	getFileFn    = client.Get
+	putArchiveFn = client.PutArchive
+)
+
+// transferKind selects which client call a transfer runs. It is a pure
+// function of direction + folder so the routing can be unit-tested directly
+// (and so startTransfer can never again send a Put for a download).
+type transferKind int
+
+const (
+	transferKindPut transferKind = iota
+	transferKindPutArchive
+	transferKindGet
+	transferKindUnsupported // folder download: no client/server support
+)
+
+func transferCmdKind(upload, folder bool) transferKind {
+	if !upload {
+		if folder {
+			// Unreachable from the wizard today (folder is only set on
+			// the upload path): the server refuses non-regular files on
+			// Get and there is no GetArchive, so a folder download has
+			// no transport. Surface a clear error instead of guessing.
+			return transferKindUnsupported
+		}
+		return transferKindGet
+	}
+	if folder {
+		return transferKindPutArchive
+	}
+	return transferKindPut
+}
+
+// downloadDest picks the localPath handed to client.Get for a download
+// whose display/resume path is local (transferPaths: downloadDir/basename).
+// Get treats an existing directory as "join the sanitized server-offered
+// name under it" and any other path as the literal destination file, so
+// passing the (existing) download directory aligns both paths: Get joins
+// the sanitized basename onto the same file transferPaths computed. When
+// the directory does not exist we pass the full file path, preserving
+// Get's create-the-file failure for a missing parent.
+func downloadDest(local string) string {
+	dir := filepath.Dir(local)
+	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+		return dir
+	}
+	return local
+}
+
 // startTransfer launches the transfer in a goroutine, streaming the
 // connection log, the current phase and byte progress into the transfer
 // screen. A folder is zipped first and uploaded as one archive.
@@ -515,12 +567,22 @@ func (m *model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
 	m.files.started = time.Now()
 	local, remote := m.transferPaths(upload)
 	m.files.local, m.files.remote = local, remote
-	if upload && m.files.folder {
+	switch transferCmdKind(upload, m.files.folder) {
+	case transferKindPutArchive:
 		m.files.logs = []string{"zipping " + local + "…"}
 		return m, tea.Batch(m.zipCmd(epoch), m.awaitMsg())
+	case transferKindUnsupported:
+		m.files.step = filesDone
+		m.files.err = "downloading a folder is not supported — download a single file"
+		m.files.cancelTransfer()
+		return m, nil
+	case transferKindGet:
+		m.files.logs = []string{"dialing " + dialTarget(p, "") + "…"}
+		return m, tea.Batch(m.downloadCmd(epoch), m.awaitMsg())
+	default: // transferKindPut
+		m.files.logs = []string{"dialing " + dialTarget(p, "") + "…"}
+		return m, tea.Batch(m.uploadCmd(epoch, client.ConflictRefuse), m.awaitMsg())
 	}
-	m.files.logs = []string{"dialing " + dialTarget(p, "") + "…"}
-	return m, tea.Batch(m.uploadCmd(epoch, client.ConflictRefuse), m.awaitMsg())
 }
 
 // zipCmd packs the folder off the UI goroutine and reports the archive back.
@@ -575,15 +637,47 @@ func (m *model) uploadCmd(epoch int, mode client.ConflictMode) tea.Cmd {
 	return func() tea.Msg {
 		var err error
 		if arc != nil {
-			err = client.PutArchive(ctx, p, verifier, arc, remote,
+			err = putArchiveFn(ctx, p, verifier, arc, remote,
 				client.ArchiveOptions{TransferOptions: opts, Mode: mode})
 		} else {
-			err = client.Put(ctx, p, verifier, local, remote, opts)
+			err = putFileFn(ctx, p, verifier, local, remote, opts)
 		}
+		// Terminal message: never drop it (a drop strands the wizard on
+		// the busy screen); park until the tea loop drains the funnel.
+		sendWaitTerminal(ch, transferDoneMsg{epoch: epoch, err: err})
+		return nil
+	}
+}
+
+// downloadCmd runs the download half of the transfer (client.Get) and posts
+// its outcome to the async funnel. It mirrors uploadCmd's progress/notice/
+// ctx plumbing exactly; only the direction — and the "downloading" phase —
+// differ.
+func (m *model) downloadCmd(epoch int) tea.Cmd {
+	p, ok := m.selectedProfile()
+	if !ok {
+		return func() tea.Msg { return transferDoneMsg{epoch: epoch, err: errors.New("no profile")} }
+	}
+	verifier := verifierFor(p)
+	local, remote := downloadDest(m.files.local), m.files.remote
+	ch := m.waiting
+	notice := func(proto string, cause error, next string) {
 		select {
-		case ch <- transferDoneMsg{epoch: epoch, err: err}:
-		default: // nobody is watching (user left the page) — drop it
+		case ch <- transferLogMsg{epoch: epoch, text: client.NoticeMessage(proto, cause, next)}:
+		default: // channel full — drop the notice, never block the dial
 		}
+	}
+	progress := client.Progress(func(done, total int64) {
+		select {
+		case ch <- transferProgressMsg{epoch: epoch, phase: "downloading", done: done, total: total}:
+		default:
+		}
+	})
+	opts := client.TransferOptions{Progress: progress, Notice: notice}
+	ctx := m.files.transferCtx()
+	return func() tea.Msg {
+		err := getFileFn(ctx, p, verifier, remote, local, opts)
+		sendWaitTerminal(ch, transferDoneMsg{epoch: epoch, err: err})
 		return nil
 	}
 }

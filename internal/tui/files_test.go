@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -392,6 +393,155 @@ func TestProgressLine(t *testing.T) {
 	line = progressLine(2048, 0, time.Now(), 60)
 	if !strings.Contains(line, "2.0 KiB") || strings.Contains(line, "%") {
 		t.Errorf("unknown total should show bytes only: %q", line)
+	}
+}
+
+// The routing decision is a pure function of direction + folder: a
+// download must never select a Put (the original bug), and a folder
+// download (unreachable in the wizard, no GetArchive on the wire) is an
+// explicit unsupported case rather than a silent upload.
+func TestTransferCmdKind(t *testing.T) {
+	cases := []struct {
+		upload, folder bool
+		want           transferKind
+	}{
+		{true, false, transferKindPut},
+		{true, true, transferKindPutArchive},
+		{false, false, transferKindGet},
+		{false, true, transferKindUnsupported},
+	}
+	for _, tc := range cases {
+		if got := transferCmdKind(tc.upload, tc.folder); got != tc.want {
+			t.Errorf("transferCmdKind(upload=%v, folder=%v) = %d, want %d",
+				tc.upload, tc.folder, got, tc.want)
+		}
+	}
+}
+
+// downloadDest aligns transferPaths' dlDir/basename display path with
+// client.Get's semantics: existing directory → the directory (Get joins
+// the sanitized offered name under it, landing on the same file);
+// missing directory → the full file path (Get fails creating it, as a
+// missing parent should).
+func TestDownloadDest(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "app.log")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := downloadDest(file); got != dir {
+		t.Errorf("downloadDest(existing dir) = %q, want %q", got, dir)
+	}
+	missing := filepath.Join(t.TempDir(), "nope", "app.log")
+	if got := downloadDest(missing); got != missing {
+		t.Errorf("downloadDest(missing dir) = %q, want %q", got, missing)
+	}
+}
+
+// With the client calls swapped for recorders, a download command must
+// invoke Get (never Put/PutArchive), an upload command must invoke Put
+// (never Get), and both must post their terminal transferDoneMsg.
+func TestTransferCmdsInvokeCorrectClientCall(t *testing.T) {
+	var puts, gets, archives int
+	var gotLocal, gotRemote string
+	oldPut, oldGet, oldArc := putFileFn, getFileFn, putArchiveFn
+	putFileFn = func(_ context.Context, _ vault.Profile, _ []byte, localPath, remotePath string, _ client.TransferOptions) error {
+		puts++
+		gotLocal, gotRemote = localPath, remotePath
+		return nil
+	}
+	getFileFn = func(_ context.Context, _ vault.Profile, _ []byte, remotePath, localPath string, _ client.TransferOptions) error {
+		gets++
+		gotLocal, gotRemote = localPath, remotePath
+		return nil
+	}
+	putArchiveFn = func(_ context.Context, _ vault.Profile, _ []byte, _ *client.FolderArchive, _ string, _ client.ArchiveOptions) error {
+		archives++
+		return nil
+	}
+	t.Cleanup(func() { putFileFn, getFileFn, putArchiveFn = oldPut, oldGet, oldArc })
+
+	dir := t.TempDir()
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{ID: "p1", Name: "p1"}}
+		d.Settings.DownloadDir = dir
+	})
+	m := newModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	m.store = st
+
+	m.files.local = filepath.Join(dir, "app.log")
+	m.files.remote = "/var/log/app.log"
+	m.files.epoch = 11
+	if msg := m.downloadCmd(11)(); msg != nil {
+		t.Fatalf("downloadCmd returned %T, want nil (outcome via funnel)", msg)
+	}
+	if gets != 1 || puts != 0 || archives != 0 {
+		t.Fatalf("download invoked get=%d put=%d archive=%d, want get=1 only", gets, puts, archives)
+	}
+	// Get received the download directory (existing), so it joins the
+	// sanitized offered basename onto transferPaths' file path.
+	if gotLocal != dir || gotRemote != "/var/log/app.log" {
+		t.Fatalf("Get args local=%q remote=%q, want (%q, /var/log/app.log)", gotLocal, gotRemote, dir)
+	}
+	select {
+	case msg := <-m.waiting:
+		done, ok := msg.(transferDoneMsg)
+		if !ok || done.epoch != 11 || done.err != nil {
+			t.Fatalf("funnel msg = %#v, want transferDoneMsg{11, nil}", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("download never posted its terminal message")
+	}
+
+	m.files.local = "/home/ben/up.txt"
+	m.files.remote = "/srv/up.txt"
+	if msg := m.uploadCmd(12, client.ConflictRefuse)(); msg != nil {
+		t.Fatalf("uploadCmd returned %T, want nil", msg)
+	}
+	if puts != 1 || gets != 1 || archives != 0 {
+		t.Fatalf("upload invoked get=%d put=%d archive=%d, want put=1 (gets unchanged at 1)", gets, puts, archives)
+	}
+	if gotLocal != "/home/ben/up.txt" || gotRemote != "/srv/up.txt" {
+		t.Fatalf("Put args local=%q remote=%q, want (/home/ben/up.txt, /srv/up.txt)", gotLocal, gotRemote)
+	}
+	select {
+	case msg := <-m.waiting:
+		done, ok := msg.(transferDoneMsg)
+		if !ok || done.epoch != 12 || done.err != nil {
+			t.Fatalf("funnel msg = %#v, want transferDoneMsg{12, nil}", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("upload never posted its terminal message")
+	}
+}
+
+// A folder download (defensive: unreachable via the wizard) lands on the
+// result screen with a clear reason instead of running any transfer.
+func TestStartTransferFolderDownloadUnsupported(t *testing.T) {
+	path := newTestVault(t, func(d *vault.Data) {
+		d.Profiles = []vault.Profile{{ID: "p1", Name: "p1"}}
+	})
+	m := newModel(path)
+	st, err := vault.Open(path, testPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	m.store = st
+
+	m.files.folder = true
+	m.files.remoteSrc = "/srv/somedir"
+	m.startTransfer(false)
+	if m.files.step != filesDone || !strings.Contains(m.files.err, "not supported") {
+		t.Fatalf("step=%d err=%q, want filesDone with a not-supported reason", m.files.step, m.files.err)
+	}
+	if m.files.upload {
+		t.Fatal("folder download marked as upload")
 	}
 }
 

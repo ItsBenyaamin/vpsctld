@@ -101,16 +101,22 @@ type sessionViewState struct {
 	saveSel   selectState
 }
 
-// trySendWait posts msg to the async funnel without ever blocking the
-// sender (M6): a bare send on the 16-slot waiting channel parks the
-// dial/run/handover goroutine forever once the user has left the page and
-// nobody is draining it. A full channel drops the message instead, exactly
-// like the files-page notices (files.go).
-func trySendWait(ch chan tea.Msg, msg tea.Msg) {
-	select {
-	case ch <- msg:
-	default:
-	}
+// sendWaitTerminal posts a TERMINAL message (connect/entry/handover done)
+// to the async funnel. Terminal messages must never be dropped: dropping
+// one leaves the page stuck in its busy/connecting state forever (the old
+// trySendWait silently discarded them when the 16-slot funnel was full).
+// The sender is always a tea.Cmd goroutine, so parking here is safe and
+// bounded: the tea loop is armed via awaitMsg and drains the funnel —
+// during a shell handover the message is what triggers RestoreTerminal,
+// so the loop resumes precisely by consuming it. There is no page-alive
+// context to select on at these sites: the handover site has already
+// cancelled the view ctx (beginHandover), and selecting on the
+// connect/run ctx would drop the verdict exactly on disconnect, where
+// the handler distinguishes context.Canceled from a real failure.
+// Non-terminal traffic (conn logs, run output, transfer progress) keeps
+// the non-blocking drop pattern at its call sites.
+func sendWaitTerminal(ch chan tea.Msg, msg tea.Msg) {
+	ch <- msg
 }
 
 // Async messages: everything funnels through m.waiting and carries the
@@ -532,7 +538,7 @@ func (m *model) startConnect() tea.Cmd {
 			Pinned:   pin,
 			Notice:   notice,
 		})
-		trySendWait(ch, connectDoneMsg{epoch: epoch, err: err})
+		sendWaitTerminal(ch, connectDoneMsg{epoch: epoch, err: err})
 		return nil
 	}
 }
@@ -590,7 +596,7 @@ func (m *model) runEntry(idx int) tea.Cmd {
 			Stdout:   w,
 			Pinned:   pin,
 		})
-		trySendWait(ch, entryDoneMsg{epoch: epoch, idx: idx, code: code, err: err})
+		sendWaitTerminal(ch, entryDoneMsg{epoch: epoch, idx: idx, code: code, err: err})
 		return nil
 	}
 }
@@ -676,7 +682,7 @@ func (m *model) beginHandover() (tea.Model, tea.Cmd) {
 			}),
 			Palette: palette,
 		})
-		trySendWait(ch, handoverDoneMsg{epoch: epoch, idx: idx, code: code, err: err, transcript: buf.Bytes()})
+		sendWaitTerminal(ch, handoverDoneMsg{epoch: epoch, idx: idx, code: code, err: err, transcript: buf.Bytes()})
 		return nil
 	}, m.awaitMsg())
 }

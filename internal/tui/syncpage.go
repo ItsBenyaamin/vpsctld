@@ -299,7 +299,7 @@ func (m *model) startServe() (tea.Model, tea.Cmd) {
 		tea.Tick(time.Second, func(time.Time) tea.Msg { return syncTickMsg{} }),
 		func() tea.Msg {
 			_, err := client.SyncServe(lsn, code, data, 5*time.Minute)
-			ch <- syncServeDoneMsg{err: err}
+			sendWaitTerminal(ch, syncServeDoneMsg{err: err})
 			return nil
 		},
 		m.awaitMsg(),
@@ -326,7 +326,7 @@ func (m *model) syncEnter() (tea.Model, tea.Cmd) {
 		m.sync.err = ""
 		return m, tea.Batch(func() tea.Msg {
 			data, diff, err := client.SyncJoin(addr, val, &local)
-			ch <- syncJoinResultMsg{data: data, diff: diff, err: err}
+			sendWaitTerminal(ch, syncJoinResultMsg{data: data, diff: diff, err: err})
 			return nil
 		}, m.awaitMsg())
 	case syncConfirm:
