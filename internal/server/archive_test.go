@@ -181,6 +181,52 @@ func TestExtractZipConflictModes(t *testing.T) {
 	})
 }
 
+// N9: a stale deterministic backup (dest.vpsctl-old) left by a crashed
+// earlier replace must be cleared at entry so this replace succeeds —
+// and must be gone afterwards (the fresh tree replaced dest, the backup
+// was removed after the swap).
+func TestExtractZipReplaceClearsStaleOld(t *testing.T) {
+	archive := makeZip(t, map[string]string{"a.txt": "new"})
+	parent := t.TempDir()
+	dest := filepath.Join(parent, "out")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "keep.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Crash leftover: garbage tree at the deterministic backup path.
+	stale := dest + ".vpsctl-old"
+	if err := os.MkdirAll(filepath.Join(stale, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "sub", "garbage.txt"), []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := extractZip(context.Background(), archive, dest, "replace", 1<<20); err != nil {
+		t.Fatalf("replace with stale .vpsctl-old: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "a.txt")); err != nil || string(b) != "new" {
+		t.Fatalf("a.txt = %q, %v, want the archive's file", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "keep.txt")); !os.IsNotExist(err) {
+		t.Fatal("keep.txt survived a replace")
+	}
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale backup %s left behind (err=%v)", stale, err)
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "out" {
+			t.Fatalf("sibling leftover %q after replace", e.Name())
+		}
+	}
+}
+
 // A folder upload end-to-end: zip, send, extract into a fresh folder, with
 // no archive or .part left behind. Then the same folder into an existing
 // directory lands under its own name.

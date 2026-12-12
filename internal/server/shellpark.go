@@ -75,7 +75,10 @@ func (s *shellSink) bufferLocked(frame []byte) {
 // into the bounded buffer while parked. A transport write error detaches the
 // sink instead of failing: the PTY must keep being drained (a full PTY would
 // freeze the shell) and the output produced after the link died is what a
-// reconnect replays.
+// reconnect replays. A frame that partially reached the dead transport
+// before erroring is dropped with that transport (detach bumps gen and
+// past-deadlines it) — replaying it whole would duplicate its prefix; see
+// the N3 handling in flush.
 func (s *shellSink) write(frame []byte) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
@@ -171,8 +174,48 @@ func (s *shellSink) flush(gen uint64) {
 				werr = errFlushStale
 				break
 			}
-			if werr = fw.raw(f); werr != nil {
-				requeue(i)
+			// N3: rawN reports how much of the frame reached the wire
+			// before any error. Replaying a partially-written frame
+			// whole on the next attachment would duplicate its prefix
+			// (in the parked backlog's own terms) and poison the old
+			// stream's framing — the prefix is already gone. So:
+			//   n == 0:          nothing went out — requeue whole.
+			//   0 < n < len(f):  DROP this frame (counted in drops, so
+			//                    the loss is logged on the next flush),
+			//                    requeue only the frames after it. The
+			//                    werr path below then detaches (gen
+			//                    bump + past-deadline), stopping this
+			//                    flush; the next attachment starts on a
+			//                    clean frame boundary, missing only this
+			//                    frame's bytes. No error reaches the
+			//                    client here — the attachment that got
+			//                    the partial prefix is the dead transport
+			//                    being detached either way, and the shell
+			//                    surfaces the loss on its next operation
+			//                    via that detach, not via a frame.
+			//   n >= len(f):     the frame is fully on the wire despite
+			//                    the error — record it, never requeue
+			//                    (requeue would duplicate it).
+			// This holds for both writer kinds: an in-memory buffer
+			// (respConn) never partial-returns, so it lands in the
+			// n==0/n==len arms; a TCP conn can partial-write and error.
+			var n int
+			if n, werr = fw.rawN(f); werr != nil {
+				switch {
+				case n == 0:
+					requeue(i)
+				case n < len(f):
+					s.mu.Lock()
+					s.drops += len(f)
+					s.mu.Unlock()
+					log.Printf("parked shell: dropped partially-written %d-byte frame (%d bytes reached the dead transport)", len(f), n)
+					requeue(i + 1)
+				default:
+					if entry != nil {
+						entry.record(f)
+					}
+					requeue(i + 1)
+				}
 				break
 			}
 			if entry != nil {

@@ -254,6 +254,12 @@ func commitStaged(f *os.File, target, claimed string) error {
 	}
 	// Dir fsync (M-8): make the rename durable — this is the emergency path
 	// used during disasters; "put ok" must survive a crash seconds later.
+	// N10: surfacing a dir-sync failure here is INTENTIONALLY asymmetric
+	// with atomicfile.Write, which treats SyncDir as best-effort: there the
+	// rename has landed for config/vault saves and reporting an error
+	// would falsely claim the write failed. Here no success has been sent
+	// to the client yet, so failing surfaces the durability loss instead
+	// of acking a put a crash could silently undo.
 	if err := atomicfile.SyncDir(filepath.Dir(target)); err != nil {
 		return errors.New("cannot write file")
 	}

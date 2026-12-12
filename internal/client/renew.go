@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -41,7 +42,19 @@ func RenewCert(ctx context.Context, p vault.Profile, verifier []byte) ([]byte, e
 		switch typ {
 		case protocol.TypeStdout:
 			certPEM = append(certPEM, payload...)
+			if len(certPEM) > maxCertBytes {
+				return nil, errors.New("cannot renew — server returned too much data")
+			}
 		case protocol.TypeExit:
+			// Mirror transfer.go's awaitFileAck: only Exit{0} is success,
+			// even if certificate-looking bytes preceded it.
+			var e protocol.ExitMsg
+			if err := json.Unmarshal(payload, &e); err != nil {
+				return nil, errors.New("cannot renew — bad exit from server")
+			}
+			if e.Code != 0 {
+				return nil, fmt.Errorf("cannot renew — server failed (exit %d)", e.Code)
+			}
 			if len(certPEM) == 0 {
 				return nil, errors.New("cannot renew — server returned no certificate")
 			}

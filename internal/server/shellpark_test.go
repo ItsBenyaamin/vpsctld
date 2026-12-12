@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -105,6 +106,61 @@ func exitZero(t *testing.T, cli net.Conn, out *[]byte) {
 		}
 		return true
 	})
+}
+
+// partialErrWriter consumes a prefix of the first frame it is handed and
+// then errors, simulating a TCP conn dying mid-write (an in-memory buffer
+// writer such as respConn never behaves this way).
+type partialErrWriter struct {
+	buf bytes.Buffer
+	n   int
+}
+
+func (w *partialErrWriter) Write(p []byte) (int, error) {
+	if w.buf.Len() == 0 {
+		m := w.n
+		if m > len(p) {
+			m = len(p)
+		}
+		w.buf.Write(p[:m])
+		return m, errors.New("boom mid-frame")
+	}
+	return 0, errors.New("boom")
+}
+
+// N3: a flush interrupted mid-frame must NOT requeue that frame whole —
+// its prefix already reached the (dead) transport, so a whole-frame replay
+// on the next attachment would duplicate the prefix. The frame is dropped
+// (counted in drops), later frames stay queued, and the sink detaches.
+func TestShellFlushPartialFrameNotReplayed(t *testing.T) {
+	sink := newShellSink()
+	pw := &partialErrWriter{n: 5}
+	fw := newFrameWriter(pw)
+	gen := sink.attach(fw, nil)
+
+	frame1 := []byte("frame-one-payload")
+	frame2 := []byte("frame-two")
+	sink.mu.Lock()
+	sink.bufferLocked(frame1)
+	sink.bufferLocked(frame2)
+	sink.mu.Unlock()
+
+	sink.flush(gen)
+
+	if !bytes.Equal(pw.buf.Bytes(), frame1[:5]) {
+		t.Fatalf("wire = %q, want only the 5-byte prefix %q", pw.buf.Bytes(), frame1[:5])
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if sink.fw != nil {
+		t.Fatal("sink still attached after a partial-frame write error, want detach")
+	}
+	if len(sink.buf) != 1 || !bytes.Equal(sink.buf[0], frame2) {
+		t.Fatalf("backlog = %q, want only frame-two queued whole (frame-one dropped, not replayed)", sink.buf)
+	}
+	if sink.drops != len(frame1) {
+		t.Fatalf("drops = %d, want %d (the dropped partial frame)", sink.drops, len(frame1))
+	}
 }
 
 // A transport that dies without TypeDetach must park the PTY, not kill it: the

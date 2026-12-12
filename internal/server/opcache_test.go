@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -231,6 +232,62 @@ func TestFrameWriterRecordsResultFramesOnce(t *testing.T) {
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("replay frames = %v, want %v", got, want)
+	}
+}
+
+// N8: fw.write holds f.mu across wire-write + record, so under
+// concurrency the op-cache replay order must match the wire order
+// exactly. (Recording after raw released f.mu let a second writer's
+// frame land between the first frame's write and its record.)
+func TestFrameWriterWriteRecordOrderConcurrent(t *testing.T) {
+	c := newOpCache()
+	e, _ := c.lookupOrReserve("fw-order")
+	var buf bytes.Buffer // writes are serialized by fw.mu
+	fw := newFrameWriter(&buf)
+	fw.entry = e
+
+	const writers, per = 8, 25
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < per; i++ {
+				payload := []byte(fmt.Sprintf("w%d-%03d", w, i))
+				if err := fw.write(protocol.TypeStdout, payload); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	e.finish()
+
+	frames := func(r io.Reader) []string {
+		var out []string
+		for {
+			_, payload, err := protocol.ReadFrame(r)
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					return out
+				}
+				t.Fatal(err)
+			}
+			out = append(out, string(payload))
+		}
+	}
+	wire := frames(bytes.NewReader(buf.Bytes()))
+	var replay bytes.Buffer
+	if err := e.replayTo(&replay); err != nil {
+		t.Fatal(err)
+	}
+	got := frames(bytes.NewReader(replay.Bytes()))
+	if fmt.Sprint(got) != fmt.Sprint(wire) {
+		t.Fatalf("replay order diverged from wire order:\nwire=%v\nreplay=%v", wire, got)
+	}
+	if len(got) != writers*per {
+		t.Fatalf("replayed %d frames, want %d", len(got), writers*per)
 	}
 }
 

@@ -580,7 +580,17 @@ func (f *frameWriter) write(t protocol.Type, payload []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := f.raw(b); err != nil {
+	// N8: hold f.mu across BOTH the wire write and the op-cache record.
+	// Recording after raw() released f.mu let a concurrent writer slip its
+	// frame between this write and this record, so wire order and replay
+	// order diverged (a duplicate would replay frames in the wrong order).
+	// Encoding above stays outside the lock (pure); the entry lock taken by
+	// record is brief, in-memory, and never calls back into the writer, so
+	// there is no lock inversion with the raw callers below, which record
+	// explicitly after raw returns and never hold f.mu while recording.
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := f.writeAllLocked(b); err != nil {
 		return err
 	}
 	if f.entry != nil && recordableFrame(t) {
@@ -598,11 +608,45 @@ func (f *frameWriter) json(t protocol.Type, v any) error {
 }
 
 // raw writes pre-encoded framed bytes (record-once/send-once semantics).
+// Callers (run/shell sinks, writeExit) record explicitly after raw returns.
 func (f *frameWriter) raw(b []byte) error {
+	_, err := f.rawN(b)
+	return err
+}
+
+// rawN is raw plus the byte count actually written. A writer may consume
+// part of a frame and then error (a TCP conn dying mid-write); callers that
+// requeue unwritten work (the parked-shell flush, N3) need the count to tell
+// "nothing went out — safe to retry whole" from "a prefix is on the wire —
+// replaying the whole frame would duplicate that prefix and desync the
+// stream". In-memory writers (respConn's buffer) never partial-write, but
+// the contract holds for them too: n == len(b) on success.
+func (f *frameWriter) rawN(b []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, err := f.w.Write(b); err != nil {
-		return err
+	return f.writeAllLocked(b)
+}
+
+// writeAllLocked writes all of b, assuming f.mu is held. It loops over
+// short writes that report no error (a contract-violating writer would
+// otherwise silently truncate a frame) and stops at the first error,
+// returning how many bytes were consumed before it.
+func (f *frameWriter) writeAllLocked(b []byte) (int, error) {
+	written := 0
+	for written < len(b) {
+		n, err := f.w.Write(b[written:])
+		if n > 0 {
+			written += n
+			if written > len(b) {
+				written = len(b)
+			}
+		}
+		if err != nil {
+			return written, err
+		}
+		if n <= 0 {
+			return written, io.ErrShortWrite
+		}
 	}
 	// The write completed, so taking tmu cannot stall a writer; without it,
 	// a late write from a helper goroutine (a pong, a shell replay) races
@@ -610,7 +654,7 @@ func (f *frameWriter) raw(b []byte) error {
 	f.tmu.Lock()
 	f.touchLocked()
 	f.tmu.Unlock()
-	return nil
+	return written, nil
 }
 
 // armIdle closes the connection after idle of no activity (spec §5.10:

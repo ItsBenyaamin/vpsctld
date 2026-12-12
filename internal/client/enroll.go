@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,13 @@ func isWireVerdict(err error) bool {
 // enrollTimeout bounds one whole enrollment attempt (dial + handshake +
 // challenge + cert). A var so tests can shrink it.
 var enrollTimeout = 15 * time.Second
+
+// maxCertBytes caps the accumulated certificate PEM in the enroll/renew
+// exchanges (F3+N6). A legitimate server sends one ~1–2 KiB PEM in a
+// single Stdout frame; 64 KiB is generous headroom that still stops a
+// peer streaming Stdout frames forever from growing this buffer without
+// bound before any Exit verdict arrives.
+const maxCertBytes = 64 << 10
 
 // Enroll performs the bootstrap enrollment (spec §5.3): TLS WITHOUT a client
 // cert, passphrase challenge, enroll Hello with a fresh CSR + Noise static.
@@ -165,7 +173,17 @@ func enrollVia(ctx context.Context, o EnrollOptions, dial func(context.Context) 
 		switch typ {
 		case protocol.TypeStdout:
 			certPEM = append(certPEM, payload...)
+			if len(certPEM) > maxCertBytes {
+				return nil, &wireVerdict{errors.New("cannot enroll — server returned too much data")}
+			}
 		case protocol.TypeExit:
+			// Mirror transfer.go's awaitFileAck: only Exit{0} is success.
+			// Any certificate bytes preceding a failing exit are not a
+			// usable credential and must not be returned as one.
+			var e protocol.ExitMsg
+			if err := json.Unmarshal(payload, &e); err != nil || e.Code != 0 {
+				return nil, &wireVerdict{errors.New("cannot enroll — wrong passphrase, expired, or server refused")}
+			}
 			if len(certPEM) > 0 {
 				return certPEM, nil
 			}

@@ -93,6 +93,24 @@ func extractZip(ctx context.Context, archive, dest, mode string, maxBytes int64)
 		return 0, errors.New("cannot check destination")
 	}
 
+	// N9: the replace backup is a DETERMINISTIC sibling of dest (below),
+	// so a crash between the two renames leaves a known path the next
+	// replace can clear. Clearing it here — at entry, in replace mode
+	// only — is safe under the daemon's single-session invariant:
+	// extractZip only runs inside the one active session slot, so no
+	// concurrent in-process extractZip can be between its renames (the
+	// window sweeping a random .old could otherwise hit). Two daemons
+	// extracting to the same dest concurrently are out of scope.
+	// Sweeping arbitrary .vpsctl-unzip-* staging dirs is deliberately
+	// NOT done for the same reason in reverse: a staging dir owned by
+	// another process must never be deleted mid-flight.
+	oldDest := dest + ".vpsctl-old"
+	if mode == "replace" {
+		if err := os.RemoveAll(oldDest); err != nil {
+			return 0, errors.New("cannot replace existing folder")
+		}
+	}
+
 	tmp, err := os.MkdirTemp(parent, ".vpsctl-unzip-*")
 	if err != nil {
 		return 0, errors.New("cannot create destination folder")
@@ -113,20 +131,11 @@ func extractZip(ctx context.Context, archive, dest, mode string, maxBytes int64)
 			return 0, errors.New("cannot create destination folder")
 		}
 	case mode == "replace":
-		old := tmp + ".old"
-		// A stale .old left by an interrupted earlier replace would make
-		// the rename below fail forever; clear it first.
-		if fi, err := os.Lstat(old); err == nil {
-			var rerr error
-			if fi.IsDir() {
-				rerr = os.RemoveAll(old)
-			} else {
-				rerr = os.Remove(old)
-			}
-			if rerr != nil {
-				return 0, errors.New("cannot replace existing folder")
-			}
-		}
+		// oldDest was pre-cleaned at entry (N9): the previous tmp+".old"
+		// here was dead code — tmp is a fresh MkdirTemp, so tmp+".old"
+		// could never pre-exist — and a crash still orphaned the renamed
+		// tree under a random name nobody could find again.
+		old := oldDest
 		if err := os.Rename(dest, old); err != nil {
 			return 0, errors.New("cannot replace existing folder")
 		}
