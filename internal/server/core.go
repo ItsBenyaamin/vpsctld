@@ -357,6 +357,14 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 	// 8. Ack + at-most-once dedup (spec §5.9): first sight owns execution;
 	// duplicates wait for completion and replay the recorded frames
 	entry, isNew := c.ops.lookupOrReserve(h.OpID)
+	if isNew {
+		// H1: the owner must finish even when the Ack write or the
+		// hardened Enable below fails — registering the finish here,
+		// before either can return, keeps a waiter from parking on
+		// entry.done forever. A duplicate (isNew == false) must NOT
+		// finish someone else's entry.
+		defer entry.finish()
+	}
 	if len(msg1) > 0 && !entry.setMsg1(sha256.Sum256(msg1)) {
 		_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
 		log.Printf("authentication failed from %s: msg1 replay rejected (session=%s op=%s)", meta.ClientIP, h.Session, h.OpID)
@@ -408,8 +416,15 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 		}
 		return entry.replayTo(cc.rw)
 	}
-	defer entry.finish()
 	cc.entry = entry
+	// H2/H3: bind the entry to the frame writer so every json/write
+	// frame a handler emits (Error refusals, transfer Offer/chunk/
+	// FileDone frames, the renew cert) is recorded for replay. Frames
+	// sent before this point (Challenge, Ack, pre-dispatch errors) are
+	// not part of the op result and stay unrecorded; the raw path below
+	// keeps its explicit recording (run/shell sinks, writeExit) so
+	// nothing is recorded twice.
+	cc.fw.entry = entry
 
 	// 9. dispatch — handlers always write exactly one TypeExit
 	switch h.Session {
@@ -508,6 +523,12 @@ func deltaSec(a, b int64) int64 {
 type frameWriter struct {
 	w io.Writer
 
+	// entry, when bound (serveAfterHello, owner only), records every
+	// write/json frame for op-cache replay. Bound once before dispatch,
+	// read-only afterwards. raw frames are NOT recorded here — their
+	// callers (run/shell sinks, writeExit) record explicitly.
+	entry *opEntry
+
 	mu     sync.Mutex
 	timer  *time.Timer
 	idle   time.Duration
@@ -517,12 +538,32 @@ type frameWriter struct {
 
 func newFrameWriter(w io.Writer) *frameWriter { return &frameWriter{w: w} }
 
+// recordableFrame reports whether a write/json frame belongs to the op
+// result a duplicate should replay. Excluded: liveness (Pong), framing
+// handshake (Ack, Challenge — sent before an entry is bound anyway), and
+// FileAck — the put resume handshake: replaying it would make a
+// duplicate re-stream chunks into a server that only replays, while the
+// verdict frames (Error, Exit) already tell it the outcome.
+func recordableFrame(t protocol.Type) bool {
+	switch t {
+	case protocol.TypePong, protocol.TypeAck, protocol.TypeChallenge, protocol.TypeFileAck:
+		return false
+	}
+	return true
+}
+
 func (f *frameWriter) write(t protocol.Type, payload []byte) error {
 	b, err := protocol.EncodeFrame(t, payload)
 	if err != nil {
 		return err
 	}
-	return f.raw(b)
+	if err := f.raw(b); err != nil {
+		return err
+	}
+	if f.entry != nil && recordableFrame(t) {
+		f.entry.record(b)
+	}
+	return nil
 }
 
 func (f *frameWriter) json(t protocol.Type, v any) error {

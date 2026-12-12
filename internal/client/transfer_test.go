@@ -540,3 +540,114 @@ func TestPutResumesAfterStalledAck(t *testing.T) {
 		t.Fatalf("dials = %d, want 2 (one stalled ack + one resume)", dials)
 	}
 }
+
+func frameBytes(t *testing.T, frames ...func(*bytes.Buffer) error) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	for _, f := range frames {
+		if err := f(&buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return buf.Bytes()
+}
+
+// H2: a replayed Exit{non-zero} is a failed transfer, not "already
+// done" — only Exit{0} completes via the duplicate path.
+func TestAwaitFileAckExitCodeVerdict(t *testing.T) {
+	ctx := context.Background()
+	exit := func(code int) []byte {
+		var buf bytes.Buffer
+		if err := protocol.WriteJSON(&buf, protocol.TypeExit, protocol.ExitMsg{Code: code}); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	_, done, err := awaitFileAck(ctx, bytes.NewReader(exit(1)))
+	if err == nil || !strings.Contains(err.Error(), "exit 1") || done {
+		t.Fatalf("Exit{1}: done=%v err=%v, want failure", done, err)
+	}
+	_, done, err = awaitFileAck(ctx, bytes.NewReader(exit(0)))
+	if err != nil || !done {
+		t.Fatalf("Exit{0}: done=%v err=%v, want done", done, err)
+	}
+}
+
+// H2 (http bulk): consumeOneShotPut must not report success on a
+// non-zero Exit (e.g. a replayed failed put).
+func TestConsumeOneShotPutExitCodeVerdict(t *testing.T) {
+	put := func(code int) []byte {
+		return frameBytes(t,
+			func(b *bytes.Buffer) error { return protocol.WriteJSON(b, protocol.TypeAck, protocol.Ack{}) },
+			func(b *bytes.Buffer) error {
+				return protocol.WriteJSON(b, protocol.TypeFileAck, protocol.FileAck{Offset: 0})
+			},
+			func(b *bytes.Buffer) error {
+				return protocol.WriteJSON(b, protocol.TypeExit, protocol.ExitMsg{Code: code})
+			},
+		)
+	}
+	if err := consumeOneShotPut(put(1), TransferOptions{}, 3); err == nil || !strings.Contains(err.Error(), "exit 1") {
+		t.Fatalf("Exit{1} err = %v, want exit-1 failure", err)
+	}
+	if err := consumeOneShotPut(put(0), TransferOptions{}, 3); err != nil {
+		t.Fatalf("Exit{0} err = %v, want nil", err)
+	}
+}
+
+// H3 (http bulk): Exit{0} alone (or after only an offer) is not a
+// completed download — offer + chunks + hash-verified FileDone are
+// required before Exit is accepted as success.
+func TestConsumeOneShotGetRequiresOfferChunksDone(t *testing.T) {
+	payload := []byte("one-shot get payload")
+	sum := sha256.Sum256(payload)
+	sha := hex.EncodeToString(sum[:])
+	ack := func(b *bytes.Buffer) error { return protocol.WriteJSON(b, protocol.TypeAck, protocol.Ack{}) }
+	offer := func(b *bytes.Buffer) error {
+		return protocol.WriteJSON(b, protocol.TypeFileOffer, protocol.Offer{Name: "f.bin", Size: int64(len(payload))})
+	}
+	chunk := func(b *bytes.Buffer) error {
+		return protocol.WriteFrame(b, protocol.TypeFileChunk, protocol.EncodeChunk(0, payload))
+	}
+	doneF := func(b *bytes.Buffer) error {
+		return protocol.WriteJSON(b, protocol.TypeFileDone, protocol.FileDone{SHA256: sha})
+	}
+	exit := func(code int) func(*bytes.Buffer) error {
+		return func(b *bytes.Buffer) error {
+			return protocol.WriteJSON(b, protocol.TypeExit, protocol.ExitMsg{Code: code})
+		}
+	}
+	dir := t.TempDir()
+	dest := func(name string) string { return filepath.Join(dir, name) }
+
+	if err := consumeOneShotGet(context.Background(), frameBytes(t, ack, exit(0)), dest("a.bin"), 0, TransferOptions{}); err == nil {
+		t.Fatal("Ack+Exit{0} with no offer/done accepted as success")
+	}
+	if err := consumeOneShotGet(context.Background(), frameBytes(t, ack, offer, exit(0)), dest("b.bin"), 0, TransferOptions{}); err == nil {
+		t.Fatal("offer+Exit{0} with no FileDone accepted as success")
+	}
+	if err := consumeOneShotGet(context.Background(), frameBytes(t, ack, offer, chunk, doneF, exit(1)), dest("c.bin"), 0, TransferOptions{}); err == nil {
+		t.Fatal("complete frames + Exit{1} accepted as success")
+	}
+	if err := consumeOneShotGet(context.Background(), frameBytes(t, ack, offer, chunk, doneF, exit(0)), dest("d.bin"), 0, TransferOptions{}); err != nil {
+		t.Fatalf("complete download err = %v, want nil", err)
+	}
+	got, err := os.ReadFile(dest("d.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("download = %q, want %q", got, payload)
+	}
+}
+
+// H5: the one-shot reply cap must match the server's 64 MiB response
+// buffer (and the bulk reply cap), not the old client-only 16 MiB.
+func TestMaxHTTPReplyMatchesServerCap(t *testing.T) {
+	if maxHTTPReply != 64<<20 {
+		t.Fatalf("maxHTTPReply = %d, want %d (64 MiB, server maxHTTPResponse)", maxHTTPReply, 64<<20)
+	}
+	if maxHTTPReply != maxBulkReply {
+		t.Fatalf("maxHTTPReply = %d, maxBulkReply = %d, want equal caps", maxHTTPReply, maxBulkReply)
+	}
+}

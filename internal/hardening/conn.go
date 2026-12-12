@@ -17,10 +17,6 @@ import (
 	"vpscontroller/internal/noiseconn"
 )
 
-// Capability is the token a server advertises in its Ack to say it can speak
-// hardened framing on this connection.
-const Capability = "hf1"
-
 // Conn is an io.ReadWriteCloser that starts as a passthrough and can be
 // upgraded to hardened framing once both ends agree.
 type Conn struct {

@@ -19,7 +19,7 @@ AUTHENTICATION
   Every command that reaches a server unlocks the encrypted vault first.
   The vault password is prompted once per invocation; the connection
   passphrase is stored inside the vault and never prompted again.
-  Exit codes follow spec §7: 2 unreachable/busy, 3 auth or identity,
+  Exit codes: 2 unreachable/busy, 3 auth or identity,
   4 file too large, 5 command executed but the connection dropped.
 
 ADDRESS SELECTION
@@ -49,22 +49,42 @@ TRANSPORT HARDENING
               behavior; browser forces uTLS where a DNS identity exists.
   --ech auto|on|off
               auto (default) uses Encrypted Client Hello when DNS publishes
-              it and falls back silently; on requires it; off disables the
-              DNS-over-HTTPS lookup entirely.
+              it and falls back silently; on requires it; off only skips
+              the ECH fetch — address resolution still uses the resolver
+              below (--dns system is what skips DNS-over-HTTPS entirely).
+  --dns auto|doh|system
+              DNS resolver (default: the vault setting). auto queries
+              DNS-over-HTTPS first and falls back to the system resolver;
+              doh never falls back; system skips DNS-over-HTTPS (and ECH).
+  --doh-url <url>
+              DNS-over-HTTPS endpoint URL (default: the vault setting).
+  --doh-server-name <host>
+              TLS server name for the DNS-over-HTTPS endpoint
+              (default: the URL host).
+  --doh-host <host>
+              HTTP Host header for the DNS-over-HTTPS endpoint
+              (default: the URL host).
+  --doh-bootstrap <host[:port]>
+              Address to dial for DNS-over-HTTPS without a DNS lookup
+              (default: the URL host).
+  --protocol <tcp|ws|grpc|wsn|http>
+              Pin one protocol for this invocation; disables the normal
+              auto-failover walk.
   --allow-cleartext
               ws:// attempts are disabled by default so the WebSocket path
               never crosses the network in clear text. Pass this to restore
               the old wsn cleartext fallbacks (port 80 / the app port) for a
               deployment that has no TLS front.
 
-  These flags apply to setup, shell, run, put, get and renew. They change
-  only the current invocation; nothing is stored in the vault.
+  The hardening and DNS flags apply to setup, shell, run, put, get and
+  renew; --protocol applies where a command offers it. They change only
+  the current invocation; nothing is stored in the vault.
 
 COMMANDS
   setup       Enroll a device against a server's client.enroll file.
               Asks for the connection passphrase, which decrypts the
               enrollment file and authenticates enrollment. Verifies the
-              CA/Noise fingerprints (H3), then stores the device key,
+              CA/Noise fingerprints, then stores the device key,
               certificate, and profile in the vault (0600).
 
   shell       Open an interactive shell on the server. Reconnects on
@@ -81,7 +101,7 @@ COMMANDS
   get         Download a file. sha256 is verified on both ends.
 
   renew       Re-sign this device's certificate, keeping the same serial
-              and public key (H5). Run it before the 1-year expiry.
+              and public key. Run it before the 1-year expiry.
 
   set         Edit a stored profile: --ws-path, --ip, --port,
               --reverse-proxy, --dial-host, --clear-dial-host. The

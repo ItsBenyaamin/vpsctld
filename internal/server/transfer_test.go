@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -516,5 +517,168 @@ func TestPutStalledReadFreesSlot(t *testing.T) {
 	case <-done2:
 	case <-time.After(5 * time.Second):
 		t.Fatal("second session did not exit after close")
+	}
+}
+
+// H2: a failed put (sha mismatch → Error+Exit{1}) replayed under the
+// same op_id must replay the failure, not a bare successful-looking
+// Exit. The duplicate never re-executes and never re-streams: its
+// post-Ack frames are the recorded Error and Exit{1}.
+func TestTransferPutFailedReplayIsNotSuccess(t *testing.T) {
+	core, dev := testCore(t)
+	meta := ConnMeta{NeedsChallenge: true, PeerSerial: dev.Serial, PeerPub: dev.TlsPub}
+	target := filepath.Join(t.TempDir(), "target.bin")
+	wrong := []byte("different bytes, wrong hash claimed below")
+	rightSum := sha256.Sum256([]byte("the correct bytes"))
+	op := hexOpID(t)
+
+	cli, done := startConn(core, meta)
+	challenge(t, cli)
+	hello(t, cli, protocol.Hello{
+		Session: "put", OpID: op, Name: target, Size: int64(len(wrong)),
+	})
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeAck {
+		t.Fatalf("want ack, got %#02x", typ)
+	}
+	if err := protocol.WriteJSON(cli, protocol.TypeFileOffer, protocol.Offer{
+		Name: target, Size: int64(len(wrong)), Offset: int64(len(wrong)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeFileAck {
+		t.Fatalf("want file ack, got %#02x", typ)
+	}
+	if err := protocol.WriteFrame(cli, protocol.TypeFileChunk, protocol.EncodeChunk(0, wrong)); err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.WriteJSON(cli, protocol.TypeFileDone, protocol.FileDone{
+		SHA256: hex.EncodeToString(rightSum[:]),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if typ, payload := readFrameT(t, cli); typ != protocol.TypeError || string(payload) != `{"msg":"sha256 mismatch"}` {
+		t.Fatalf("want sha mismatch, got %#02x %s", typ, payload)
+	}
+	if typ, payload := readFrameT(t, cli); typ != protocol.TypeExit || exitCode(t, payload) != 1 {
+		t.Fatalf("want exit 1, got %#02x %s", typ, payload)
+	}
+	_ = cli.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+
+	// Duplicate presentation of the same op: replayed Error+Exit{1}.
+	cli, done = startConn(core, meta)
+	defer cli.Close()
+	challenge(t, cli)
+	hello(t, cli, protocol.Hello{
+		Session: "put", OpID: op, Name: target, Size: int64(len(wrong)),
+	})
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeAck {
+		t.Fatalf("duplicate want ack, got %#02x", typ)
+	}
+	if typ, payload := readFrameT(t, cli); typ != protocol.TypeError || string(payload) != `{"msg":"sha256 mismatch"}` {
+		t.Fatalf("duplicate want replayed sha mismatch, got %#02x %s", typ, payload)
+	}
+	if typ, payload := readFrameT(t, cli); typ != protocol.TypeExit || exitCode(t, payload) != 1 {
+		t.Fatalf("duplicate want replayed exit 1, got %#02x %s", typ, payload)
+	}
+	_ = cli.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("duplicate serve: %v", err)
+	}
+}
+
+// H3: a completed get replayed under the same op_id delivers the
+// recorded Offer, chunks and FileDone (plus Exit) — the duplicate
+// streams nothing and needs no FileAck from the client.
+func TestTransferGetReplayDeliversOfferChunksDone(t *testing.T) {
+	core, dev := testCore(t)
+	meta := ConnMeta{NeedsChallenge: true, PeerSerial: dev.Serial, PeerPub: dev.TlsPub}
+	content := []byte("get replay payload, delivered twice")
+	sum := sha256.Sum256(content)
+	src := filepath.Join(t.TempDir(), "src.bin")
+	if err := os.WriteFile(src, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	op := hexOpID(t)
+
+	// First presentation: full fresh get.
+	cli, done := startConn(core, meta)
+	challenge(t, cli)
+	hello(t, cli, protocol.Hello{Session: "get", OpID: op, Name: src})
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeAck {
+		t.Fatalf("want ack, got %#02x", typ)
+	}
+	typ, payload := readFrameT(t, cli)
+	if typ != protocol.TypeFileOffer {
+		t.Fatalf("want offer, got %#02x %s", typ, payload)
+	}
+	var offer protocol.Offer
+	if err := json.Unmarshal(payload, &offer); err != nil || offer.Size != int64(len(content)) {
+		t.Fatalf("offer = %+v err=%v", offer, err)
+	}
+	if err := protocol.WriteJSON(cli, protocol.TypeFileAck, protocol.FileAck{Offset: 0}); err != nil {
+		t.Fatal(err)
+	}
+	typ, payload = readFrameT(t, cli)
+	if typ != protocol.TypeFileChunk {
+		t.Fatalf("want chunk, got %#02x %s", typ, payload)
+	}
+	if off, data, derr := protocol.DecodeChunk(payload); derr != nil || off != 0 || string(data) != string(content) {
+		t.Fatalf("chunk off=%d data=%q err=%v", off, data, derr)
+	}
+	typ, payload = readFrameT(t, cli)
+	if typ != protocol.TypeFileDone {
+		t.Fatalf("want done, got %#02x %s", typ, payload)
+	}
+	var fd protocol.FileDone
+	if err := json.Unmarshal(payload, &fd); err != nil || fd.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("done = %+v err=%v", fd, err)
+	}
+	if typ, payload := readFrameT(t, cli); typ != protocol.TypeExit || exitCode(t, payload) != 0 {
+		t.Fatalf("want exit 0, got %#02x %s", typ, payload)
+	}
+	_ = cli.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+
+	// Duplicate: Ack, then the recorded Offer/chunk/FileDone/Exit —
+	// no FileAck is written (the replaying server never reads one).
+	cli, done = startConn(core, meta)
+	defer cli.Close()
+	challenge(t, cli)
+	hello(t, cli, protocol.Hello{Session: "get", OpID: op, Name: src})
+	if typ, _ := readFrameT(t, cli); typ != protocol.TypeAck {
+		t.Fatalf("duplicate want ack, got %#02x", typ)
+	}
+	typ, payload = readFrameT(t, cli)
+	if typ != protocol.TypeFileOffer {
+		t.Fatalf("duplicate want replayed offer, got %#02x %s", typ, payload)
+	}
+	if err := json.Unmarshal(payload, &offer); err != nil || offer.Size != int64(len(content)) {
+		t.Fatalf("duplicate offer = %+v err=%v", offer, err)
+	}
+	typ, payload = readFrameT(t, cli)
+	if typ != protocol.TypeFileChunk {
+		t.Fatalf("duplicate want replayed chunk, got %#02x %s", typ, payload)
+	}
+	if off, data, derr := protocol.DecodeChunk(payload); derr != nil || off != 0 || string(data) != string(content) {
+		t.Fatalf("duplicate chunk off=%d data=%q err=%v", off, data, derr)
+	}
+	typ, payload = readFrameT(t, cli)
+	if typ != protocol.TypeFileDone {
+		t.Fatalf("duplicate want replayed done, got %#02x %s", typ, payload)
+	}
+	if err := json.Unmarshal(payload, &fd); err != nil || fd.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("duplicate done = %+v err=%v", fd, err)
+	}
+	if typ, payload := readFrameT(t, cli); typ != protocol.TypeExit || exitCode(t, payload) != 0 {
+		t.Fatalf("duplicate want replayed exit 0, got %#02x %s", typ, payload)
+	}
+	_ = cli.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("duplicate serve: %v", err)
 	}
 }

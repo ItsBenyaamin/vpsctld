@@ -297,6 +297,27 @@ func TestHTTPBranchIsolation(t *testing.T) {
 	}
 }
 
+// H4: the old server-wide Read/WriteTimeout (30s from connection start)
+// aborted long one-shot operations. With the phase deadlines shrunk to
+// 200ms, a 1s command must still complete: deadlines are cleared while
+// the operation runs and re-armed only for the reply write.
+func TestHTTPLongOpSurvivesPhaseDeadlines(t *testing.T) {
+	oldBody, oldWrite := oneShotBodyTimeout, oneShotWriteTimeout
+	t.Cleanup(func() { oneShotBodyTimeout, oneShotWriteTimeout = oldBody, oldWrite })
+	oneShotBodyTimeout, oneShotWriteTimeout = 200*time.Millisecond, 200*time.Millisecond
+
+	f := startMux(t)
+	p := f.enroll("laptop")
+	var out bytes.Buffer
+	code, err := client.RunHTTP(testCtx(t), p, f.verifier, "sleep 1; echo long-ok", &out)
+	if err != nil {
+		t.Fatalf("long RunHTTP: %v", err)
+	}
+	if code != 0 || out.String() != "long-ok\n" {
+		t.Fatalf("long RunHTTP: code=%d out=%q, want 0/long-ok", code, out.String())
+	}
+}
+
 func countLines(t *testing.T, path string) int {
 	t.Helper()
 	b, err := os.ReadFile(path)

@@ -40,20 +40,31 @@ const maxHTTPBody = 64 << 20
 // MaxTransferBytes — bounds what a one-shot download can carry.
 const maxHTTPResponse = 64 << 20
 
+// Phase deadlines for one one-shot request (H4): the body read and each
+// response write are bounded so a stalled peer cannot park the handler,
+// but there is deliberately NO overall Read/WriteTimeout on the server —
+// those run from connection start and aborted legitimate long operations
+// (a slow command, a bulk transfer) at 30s. serveHTTPClear clears the
+// deadlines while the operation runs and arms a fresh write deadline for
+// the reply. Variables so tests can shrink them.
+var (
+	oneShotBodyTimeout  = 30 * time.Second
+	oneShotWriteTimeout = 30 * time.Second
+)
+
 func (c *Core) handleHTTPClear(ctx context.Context, conn net.Conn, br *bufio.Reader) error {
 	// classification window over — the request/server timeouts take over.
 	_ = conn.SetDeadline(time.Time{})
 	// Wait for StateClosed, NOT handler return: net/http writes the
 	// response after the handler returns — closing the conn there raced the
 	// flush and produced bare-EOF failures (same class as the T12 gRPC
-	// flake). Read/WriteTimeouts bound a stalled peer so the wait ends.
+	// flake). The handler's phase deadlines (serveHTTPClear) bound a
+	// stalled peer so the wait ends.
 	done := make(chan struct{})
 	var once sync.Once
 	srv := &http.Server{
 		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { c.serveHTTPClear(ctx, w, r) }),
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
 		ConnState: func(_ net.Conn, st http.ConnState) {
 			if st == http.StateClosed {
 				once.Do(func() { close(done) })
@@ -71,6 +82,14 @@ func (c *Core) handleHTTPClear(ctx context.Context, conn net.Conn, br *bufio.Rea
 // inside msg2, except authentication failures where no shared key exists
 // (wrong verifier) — those are plain HTTP statuses.
 func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *http.Request) {
+	// H4 phase deadlines (see oneShotBodyTimeout): bound the body read
+	// and any early error reply, then clear both while the operation
+	// itself runs — handler lifetime is the operation's, and the
+	// operation has its own bounds. Best-effort: a ResponseWriter
+	// without deadline support keeps the server's header timeout only.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(oneShotBodyTimeout))
+	_ = rc.SetWriteDeadline(time.Now().Add(oneShotWriteTimeout))
 	if r.Method != http.MethodPost || (r.URL.Path != "/" && r.URL.Path != "/exec") {
 		http.NotFound(w, r) // neutral 404 — a garbage probe sees a boring server.
 		// Deliberately NOT authFail (H1): Internet-wide path scanners hit
@@ -98,6 +117,9 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		c.authFail(hostOf(r.RemoteAddr)) // H1: oversize/aborted body = garbage probe
 		return
 	}
+	// Body is in: refresh the write deadline for any auth-failure reply
+	// below (the one at handler entry may be nearly spent on a slow body).
+	_ = rc.SetWriteDeadline(time.Now().Add(oneShotWriteTimeout))
 	msg1, sealed, err := noiseconn.SplitHandshakeBody(body)
 	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -155,15 +177,23 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		NoisePeer:    peer,
 		ClientIP:     hostOf(r.RemoteAddr),
 	}
+	// H4: clear the phase deadlines for the operation's lifetime, then
+	// arm a fresh write deadline for the reply (below) so a peer that
+	// stops reading still cannot park the flush forever.
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
 	_ = c.serveAfterHello(connCtx{ctx: ctx, fw: fw, rw: rw, h: h}, meta, msg1)
 
+	_ = rc.SetWriteDeadline(time.Now().Add(oneShotWriteTimeout))
 	body2, err := so.Respond(resp.Bytes())
 	if err != nil {
 		http.Error(w, "bad handshake state", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	_, _ = w.Write(body2)
+	if _, err := w.Write(body2); err != nil {
+		log.Printf("http one-shot response write to %s failed: %v", hostOf(r.RemoteAddr), err)
+	}
 }
 
 // serverNoise lazily loads keys/noise.key (one read per daemon).
@@ -193,7 +223,7 @@ func (c *Core) acceptOneShot(msg1 []byte) (*noiseconn.ServerOneShot, [32]byte, e
 func seenKey(msg1 []byte) [32]byte {
 	n := min(len(msg1), 32)
 	return sha256.Sum256(msg1[:n])
-}// parseHTTPPayload validates the sealed payload frames: the transcript HMAC
+} // parseHTTPPayload validates the sealed payload frames: the transcript HMAC
 // (auth as strong as the TLS challenge) then a strict Hello. The bytes after
 // the Hello are returned as rest — one-shot put carries the transfer's
 // FileOffer/Chunk/Done frames there, and serveHTTPClear replays them to the
@@ -284,7 +314,7 @@ func (r *oneShotDataConn) Read(p []byte) (int, error) {
 }
 
 func (r *oneShotDataConn) Write(p []byte) (int, error) { return r.wr.Write(p) }
-func (r *oneShotDataConn) Close() error { return nil }
+func (r *oneShotDataConn) Close() error                { return nil }
 func (r *oneShotDataConn) Bytes() []byte {
 	return r.wr.Bytes()
 }

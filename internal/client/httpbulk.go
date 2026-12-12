@@ -196,6 +196,13 @@ func consumeOneShotPut(frames []byte, opts TransferOptions, size int64) error {
 				opts.Progress(size, size)
 			}
 		case protocol.TypeExit:
+			var e protocol.ExitMsg
+			if err := json.Unmarshal(payload, &e); err != nil {
+				return fmt.Errorf("bad exit from server")
+			}
+			if e.Code != 0 {
+				return fmt.Errorf("transfer failed (exit %d)", e.Code)
+			}
 			return nil
 		case protocol.TypeError:
 			return mapWireError(payload)
@@ -267,6 +274,7 @@ func consumeOneShotGet(ctx context.Context, frames []byte, localPath string,
 	r := bytes.NewReader(frames)
 	var offer protocol.Offer
 	var haveOffer bool
+	var haveDone bool // a hash-verified FileDone arrived (see TypeFileDone)
 	hash := sha256.New()
 	var f *os.File
 	off := partial
@@ -364,9 +372,23 @@ func consumeOneShotGet(ctx context.Context, frames []byte, localPath string,
 			if haveOffer && off != offer.Size {
 				return fmt.Errorf("server streamed %d of %d bytes", off, offer.Size)
 			}
+			haveDone = true
 		case protocol.TypeExit:
 			if f != nil {
 				_ = f.Close()
+			}
+			var e protocol.ExitMsg
+			if err := json.Unmarshal(payload, &e); err != nil {
+				return fmt.Errorf("bad exit from server")
+			}
+			if e.Code != 0 {
+				return fmt.Errorf("transfer failed (exit %d)", e.Code)
+			}
+			// Exit alone is not success: a duplicate replay must still
+			// deliver the offer, the chunks and a hash-verified
+			// FileDone before completion is accepted.
+			if !haveOffer || !haveDone {
+				return errors.New("server exit before transfer completed")
 			}
 			return nil
 		case protocol.TypeError:

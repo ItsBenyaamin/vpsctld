@@ -562,7 +562,7 @@ func (m *model) sidebar() string {
 	if h < 4 {
 		h = 4
 	}
-	return sidebarStyle.Copy().Height(h).Render(b.String())
+	return sidebarStyle.Height(h).Render(b.String())
 }
 
 func (m *model) statusBar() string {
@@ -595,7 +595,7 @@ func (m *model) statusBarWidth(s ...string) string {
 	if w < 1 {
 		w = 80
 	}
-	return statusStyle.Copy().Width(w).Render(text)
+	return statusStyle.Width(w).Render(text)
 }
 
 // writerFunc adapts a func to io.Writer (async progress → tea msgs).

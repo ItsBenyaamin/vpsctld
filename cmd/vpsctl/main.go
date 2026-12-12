@@ -214,7 +214,7 @@ func checkDialHost(d string) error {
 	if d == "" {
 		return nil
 	}
-	host := d
+	var host string
 	if h, _, err := net.SplitHostPort(d); err == nil {
 		host = h
 	} else {

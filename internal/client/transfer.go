@@ -169,6 +169,16 @@ func awaitFileAck(ctx context.Context, r io.Reader) (off int64, done bool, err e
 		}
 		return ack.Offset, false, nil
 	case protocol.TypeExit:
+		// A replayed duplicate's verdict: only Exit{0} means the op
+		// already completed successfully — a recorded failure
+		// (Error+Exit{1}) must surface as a failure, not a false done.
+		var e protocol.ExitMsg
+		if err := json.Unmarshal(payload, &e); err != nil {
+			return 0, false, fmt.Errorf("bad exit from server")
+		}
+		if e.Code != 0 {
+			return 0, false, fmt.Errorf("transfer failed (exit %d)", e.Code)
+		}
 		return 0, true, nil
 	case protocol.TypeError:
 		return 0, false, mapWireError(payload)

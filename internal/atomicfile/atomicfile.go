@@ -34,7 +34,12 @@ func Write(path string, data []byte, mode os.FileMode) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	return SyncDir(dir)
+	// The rename has landed: the new contents are in place at path. A
+	// failing directory sync only weakens crash durability of the dirent,
+	// so it is best-effort here — reporting it as an error would tell
+	// callers (vault/config saves) the write failed when it succeeded.
+	_ = SyncDir(dir)
+	return nil
 }
 
 // SyncDir fsyncs a directory so a completed rename's dirent is durable.

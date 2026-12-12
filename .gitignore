@@ -4,3 +4,4 @@ bin/
 *.vpx
 dist/
 docs/superpowers/
+.cloud-attachments/

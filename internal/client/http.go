@@ -28,8 +28,9 @@ import (
 // inside msg2. Stateless: no session, no challenge round-trip.
 
 // maxHTTPReply bounds one one-shot reply read into memory; the server caps
-// its own buffer at the same size.
-const maxHTTPReply = 16 << 20
+// its own buffer (maxHTTPResponse in server/http_branch.go) at the same
+// 64 MiB, and the bulk one-shot reply below uses the same bound.
+const maxHTTPReply = 64 << 20
 
 // httpClient skips proxy env vars (a stray http_proxy must not see or
 // rewrite sealed bodies) and inherits ctx deadlines.

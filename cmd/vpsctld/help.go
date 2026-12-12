@@ -21,31 +21,43 @@ SETUP (run as root on the server)
                 WebSocket upgrade path (default /ws). --max-sessions,
                 --max-connections, --max-connections-per-ip, and
                 --max-handshakes set the server limits (defaults 1, 128,
-                4, 16).
+                4, 16). --protocol sets the enrollment file's starting
+                client preference (all five transports listen regardless).
+                --hardened enables hardened AEAD framing for clients that
+                support it. --data-dir selects the data directory
+                (default /etc/vpsctld) and --out selects where the
+                enrollment file is written (default
+                <data-dir>/client.enroll). Most other commands also accept
+                --data-dir.
 
   install       Write the systemd unit and enable --now the daemon.
 
   server        Run the daemon in the foreground (systemd does this for
                 you after ` + "`install`" + `).
 
-  config        Edit config.json in place (--ws-path and the four
-                --max-* limits), and remind you to restart. A WebSocket
-                path change also regenerates client.enroll; limits do not
-                affect clients. The daemon reads the config at startup;
-                clients and any proxy must match the path.
+  config        Edit config.json in place (--ws-path, the four --max-*
+                limits, and --hardened/--no-hardened for hardened AEAD
+                framing — the two are mutually exclusive), and remind you
+                to restart. A WebSocket path change also regenerates
+                client.enroll; limits do not affect clients. The daemon
+                reads the config at startup; clients and any proxy must
+                match the path.
 
-  enroll-file   Re-emit client.enroll from the stored config and keys.
-                Prompts for the connection passphrase, then encrypts the
-                file with it. Run this after renew or an address change.
+  enroll-file   Re-emit client.enroll from the stored config and keys
+                (--out selects the destination path; default
+                <data-dir>/client.enroll). Prompts for the connection
+                passphrase, then encrypts the file with it. Run this
+                after renew or an address change.
 
 LIFECYCLE
   renew         Re-sign the server certificate (1 year) from the stored
-                key. Never touches client certificates (H5). Passing
+                key. Never touches client certificates. Passing
                 --host or --ip updates the config first, then re-signs
                 with the new SAN — the supported way to change the
                 advertised address without a full re-init.
 
-  revoke        Remove a device from the allowlist by name.
+  revoke        Remove a device from the allowlist by name
+                (--name <device>, required).
 
   enrollment    Show the enrollment window state and the authorized
                 devices.

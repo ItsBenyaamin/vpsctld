@@ -122,9 +122,7 @@ func validateHost(host string) error {
 	if strings.HasPrefix(host, "*.") || strings.Contains(host, "*") {
 		return errors.New("host must not contain a wildcard (*)")
 	}
-	if strings.HasSuffix(host, ".") {
-		host = strings.TrimSuffix(host, ".") // allow a single trailing dot (FQDN)
-	}
+	host = strings.TrimSuffix(host, ".") // allow a single trailing dot (FQDN)
 	for _, label := range strings.Split(host, ".") {
 		if label == "" {
 			return errors.New("host has an empty label (consecutive dots)")

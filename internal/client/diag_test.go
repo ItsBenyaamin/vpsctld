@@ -365,7 +365,6 @@ func TestDiagLadderSplit(t *testing.T) {
 	defer conn.Close()
 
 	start = time.Now()
-	_ = conn.(interface{ SetReadDeadline(time.Time) error }).(interface{}).(interface{})
 	type deadliner interface{ SetReadDeadline(time.Time) error }
 	if d, ok := conn.(deadliner); ok {
 		_ = d.SetReadDeadline(time.Now().Add(8 * time.Second))

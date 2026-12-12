@@ -65,7 +65,11 @@ sudo vpsctld init \
 | `--max-handshakes` | Concurrent connections inside classification/handshake. Default `16`. |
 | `--protocol` | Which transport clients try first. All five listen regardless. Default `tcp`. |
 | `--gen-passphrase` | Generate and print a 24-character connection passphrase once (otherwise `init` prompts for one; minimum 16 characters). |
-| `-i` | Interactive: prompt for every setting instead of flags. |
+| `--interactive` / `-i` | Interactive: prompt for every setting instead of flags. |
+| `--data-dir` | Data directory. Default `/etc/vpsctld`. Most other `vpsctld` commands accept it too. |
+| `--force` | Overwrite an existing install. Without it, `init` refuses to re-initialize an existing data directory. |
+| `--out` | Enrollment file path. Default `<data-dir>/client.enroll`. |
+| `--hardened` | Enable hardened AEAD framing for clients that support it. On an existing install use `vpsctld config --hardened` (or `--no-hardened` to disable); changes apply after a restart. |
 
 `init` creates `/etc/vpsctld/` (0700, files 0600) and prints:
 
@@ -110,8 +114,12 @@ connection passphrase — but do not send the passphrase over that same
 channel), then verify it against the fingerprints you saved:
 
 ```sh
-vpsctl setup --enroll ./client.enroll --fingerprint <ca-or-noise-fingerprint>
+vpsctl setup --enroll ./client.enroll --fingerprint <ca-sha256> --noise-fingerprint <noise-sha256>
 ```
+
+`--fingerprint` (the CA SHA-256) and `--noise-fingerprint` (the Noise key
+SHA-256) are given together and assert both fingerprints, so nothing is
+prompted for verification.
 
 `setup` asks for the connection passphrase first — it decrypts the enrollment
 file *and* authenticates the enrollment, so it is asked once. A wrong
@@ -130,7 +138,7 @@ device into the same vault, add `--add` (and pick a different device name).
 The server's enrollment window must be open:
 
 ```sh
-vpsctl setup --add --enroll ./client.enroll --fingerprint <fp>
+vpsctl setup --add --enroll ./client.enroll --fingerprint <ca-sha256> --noise-fingerprint <noise-sha256>
 ```
 
 Enrollment is bounded to 15 seconds. If it times out, the error names the
@@ -156,6 +164,12 @@ vpsctl get --profile laptop /var/log/syslog ./syslog
   and pipes are sent verbatim. Quote deliberately.
 - `put`/`get` verify SHA-256 on both ends; an interrupted upload resumes
   from `.part`.
+- `put --zip <folder>` packs a local folder into one archive, sends it once,
+  and extracts it on the server (under the folder's own name when the
+  destination is an existing directory). If the target folder already
+  exists, the upload is refused before any bytes are sent unless
+  `--zip-mode merge` (keep existing extras) or `--zip-mode replace` (swap
+  the whole folder) is passed; the default is `--zip-mode refuse`.
 
 ### Saved commands
 
@@ -453,7 +467,7 @@ a leaked pairing code as full compromise of every enrolled device.
 | `setup` prompts for domain vs IP | Intended when both are enrolled. Pass `--connect domain` or `--connect ip` to skip. |
 | Commands hang, shell is slow | Raw `tcp` may be filtered. Try `--protocol ws` or `--protocol wsn`. |
 | `cleartext WebSocket attempts are disabled by default` | The profile has no working TLS carriage. Put a TLS front in front of the daemon, or pass `--allow-cleartext` for a legacy `ws://` deployment. |
-| Browser TLS path fails but the old path worked | `--tls-profile native --ech off` restores the pre-hardening hello and skips DoH for that invocation. |
+| Browser TLS path fails but the old path worked | `--tls-profile native --ech off` restores the pre-hardening hello and skips the ECH fetch for that invocation (address resolution still uses DoH unless `--dns system` is passed). |
 
 ## 10. Security model (short)
 

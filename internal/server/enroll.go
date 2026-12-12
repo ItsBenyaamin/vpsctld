@@ -190,5 +190,8 @@ func (c *Core) handleRenew(cc connCtx, meta ConnMeta) error {
 	if err := fw.write(protocol.TypeStdout, certPEM); err != nil {
 		return err
 	}
-	return writeExit(fw, nil, 0)
+	// Renew is op-deduplicated: fw.write recorded the cert frame via the
+	// bound entry, and the Exit must be recorded too so a duplicate
+	// renew replays cert+Exit instead of an empty result.
+	return writeExit(fw, cc.entry, 0)
 }

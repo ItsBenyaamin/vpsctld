@@ -2,8 +2,11 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -163,6 +166,104 @@ func TestOpCacheMsg1ReplayRejected(t *testing.T) {
 	}
 	if !e.setMsg1(h2) {
 		t.Fatal("different bytes rejected")
+	}
+}
+
+// H2/H3 recording: with an entry bound, fw.json/write frames (Error,
+// transfer Offer/chunk, the renew cert Stdout) are recorded exactly
+// once; Pong and the FileAck resume handshake are not op results and
+// stay out; raw frames keep their explicit single recording (run/shell
+// sinks, writeExit) with no double-count from the writer.
+func TestFrameWriterRecordsResultFramesOnce(t *testing.T) {
+	c := newOpCache()
+	e, _ := c.lookupOrReserve("fw-op")
+	var buf bytes.Buffer
+	fw := newFrameWriter(&buf)
+	fw.entry = e
+	if err := fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "nope"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fw.json(protocol.TypeFileOffer, protocol.Offer{Name: "f", Size: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fw.write(protocol.TypeFileChunk, protocol.EncodeChunk(0, []byte("abc"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := fw.write(protocol.TypePong, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := fw.json(protocol.TypeFileAck, protocol.FileAck{Offset: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeExit(fw, e, 1); err != nil {
+		t.Fatal(err)
+	}
+	// run/shell sink shape: raw + explicit record, exactly once.
+	b, err := protocol.EncodeFrame(protocol.TypeStdout, []byte("out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fw.raw(b); err != nil {
+		t.Fatal(err)
+	}
+	e.record(b)
+	e.finish()
+
+	var replay bytes.Buffer
+	if err := e.replayTo(&replay); err != nil {
+		t.Fatal(err)
+	}
+	var got []protocol.Type
+	r := bytes.NewReader(replay.Bytes())
+	for {
+		typ, _, err := protocol.ReadFrame(r)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			t.Fatal(err)
+		}
+		got = append(got, typ)
+	}
+	want := []protocol.Type{
+		protocol.TypeError, protocol.TypeFileOffer, protocol.TypeFileChunk,
+		protocol.TypeExit, protocol.TypeStdout,
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("replay frames = %v, want %v", got, want)
+	}
+}
+
+type failConn struct{}
+
+func (failConn) Read([]byte) (int, error)  { return 0, io.EOF }
+func (failConn) Write([]byte) (int, error) { return 0, errors.New("boom") }
+func (failConn) Close() error              { return nil }
+
+// H1: when the Ack write fails, the reserved entry must still finish —
+// a duplicate waiting on it would otherwise hang forever (the finish
+// used to be registered only after the Ack/hardened-Enable returns).
+func TestServeAfterHelloAckFailureFinishesEntry(t *testing.T) {
+	c, dev := testCore(t)
+	op := hexOpID(t)
+	rw := failConn{}
+	err := c.serveAfterHello(connCtx{
+		ctx: context.Background(),
+		fw:  newFrameWriter(rw),
+		rw:  rw,
+		h: protocol.Hello{
+			Session: "run", OpID: op, Cmd: "echo x", Ts: time.Now().Unix(),
+		},
+	}, ConnMeta{PeerSerial: dev.Serial, PeerPub: dev.TlsPub, ClientIP: "127.0.0.1"}, nil)
+	if err == nil {
+		t.Fatal("Ack write to a failing conn must fail serveAfterHello")
+	}
+	e, isNew := c.ops.lookupOrReserve(op)
+	if isNew {
+		t.Fatal("op entry lost after Ack failure")
+	}
+	if !e.isDone() {
+		t.Fatal("entry never finished after Ack failure — duplicates would hang")
 	}
 }
 

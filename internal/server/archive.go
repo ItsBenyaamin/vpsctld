@@ -68,7 +68,7 @@ func zipDestination(dest, mode string) error {
 }
 
 // extractZip unpacks archive into dest under mode ("" refuse, "merge",
-// "replace") and returns the number of entries written. Entries are
+// "replace") and returns the number of files written. Entries are
 // validated before touching the filesystem — absolute paths and ".."
 // escapes are refused (zip-slip), symlinks and special files are refused —
 // and the total uncompressed size is capped (zip-bomb). Extraction lands in
@@ -114,6 +114,19 @@ func extractZip(ctx context.Context, archive, dest, mode string, maxBytes int64)
 		}
 	case mode == "replace":
 		old := tmp + ".old"
+		// A stale .old left by an interrupted earlier replace would make
+		// the rename below fail forever; clear it first.
+		if fi, err := os.Lstat(old); err == nil {
+			var rerr error
+			if fi.IsDir() {
+				rerr = os.RemoveAll(old)
+			} else {
+				rerr = os.Remove(old)
+			}
+			if rerr != nil {
+				return 0, errors.New("cannot replace existing folder")
+			}
+		}
 		if err := os.Rename(dest, old); err != nil {
 			return 0, errors.New("cannot replace existing folder")
 		}
@@ -142,6 +155,7 @@ func unpackZip(ctx context.Context, archive, root string, maxBytes int64) (int, 
 	defer func() { _ = zr.Close() }()
 
 	var total int64
+	var extracted int
 	for i, f := range zr.File {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -175,8 +189,9 @@ func unpackZip(ctx context.Context, archive, root string, maxBytes int64) (int, 
 			return 0, err
 		}
 		total += written
+		extracted++
 	}
-	return len(zr.File), nil
+	return extracted, nil
 }
 
 // unpackEntry writes one file entry, capping it at remaining+1 bytes so a
