@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -158,18 +159,26 @@ func startStdinPump(onLocal func()) (<-chan []byte, func()) {
 
 // stdinKeys adapts the long-lived stdin channel to shellpalette.Keys. It
 // never reads ahead, so leftover bytes can be forwarded after the palette.
+// done (may be nil) aborts a blocked Next when the connection ends: without
+// it a palette open at disconnect time would park the stdin goroutine in
+// Next forever (M4) and the pump goroutines could never be joined.
 type stdinKeys struct {
 	ch      <-chan []byte
+	done    <-chan struct{}
 	pending []byte
 }
 
 func (k *stdinKeys) Next() (byte, error) {
 	for len(k.pending) == 0 {
-		data, ok := <-k.ch
-		if !ok {
+		select {
+		case <-k.done:
 			return 0, io.EOF
+		case data, ok := <-k.ch:
+			if !ok {
+				return 0, io.EOF
+			}
+			k.pending = data
 		}
-		k.pending = data
 	}
 	b := k.pending[0]
 	k.pending = k.pending[1:]
@@ -179,6 +188,8 @@ func (k *stdinKeys) Next() (byte, error) {
 func (k *stdinKeys) NextTimeout(d time.Duration) (byte, bool) {
 	if len(k.pending) == 0 {
 		select {
+		case <-k.done:
+			return 0, false
 		case data, ok := <-k.ch:
 			if !ok {
 				return 0, false
@@ -194,7 +205,7 @@ func (k *stdinKeys) NextTimeout(d time.Duration) (byte, bool) {
 }
 
 // winchC returns the SIGWINCH source. Tests swap it for a fake channel.
-var winchC = func() <-chan os.Signal {
+var winchC = func() chan os.Signal {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGWINCH)
 	return ch
@@ -209,7 +220,11 @@ var paletteWriter io.Writer = os.Stdout
 // watchResize forwards terminal resizes to the remote PTY (ssh parity):
 // every SIGWINCH → a TypeResize frame with the current size. FrameWriter
 // serializes against the stdin consumer's writes. Stops on done.
-func watchResize(sig <-chan os.Signal, fw *protocol.FrameWriter, fd int, done <-chan struct{}) {
+func watchResize(sig chan os.Signal, fw *protocol.FrameWriter, fd int, done <-chan struct{}) {
+	// Registered via signal.Notify in winchC: stop delivery on exit or
+	// every reconnect leaks a SIGWINCH registration (M4). A no-op for
+	// caller-supplied fake channels.
+	defer signal.Stop(sig)
 	for {
 		select {
 		case <-done:
@@ -265,6 +280,36 @@ func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 	// detach from a transport loss.
 	detached := make(chan struct{})
 
+	// stopCh is closed by the cleanup defer on every return path; the pump
+	// goroutines below select on it (and are joined via wg) so none of them
+	// outlives this connection — a palette blocked in stdinKeys.Next, a
+	// writer parked on a full socket, a resize watcher. The caller closes
+	// done only AFTER we return, so cleanup cannot rely on done: the
+	// watcher translates an external done into a conn close (unblocking
+	// the main read loop), and cleanup then closes stopCh to release the
+	// rest. Closing rw in cleanup unblocks a writer stuck in fw.Write.
+	stopCh := make(chan struct{})
+	var wg sync.WaitGroup
+	defer func() {
+		close(stopCh)
+		_ = rw.Close()
+		joined := make(chan struct{})
+		go func() { wg.Wait(); close(joined) }()
+		select {
+		case <-joined:
+		case <-time.After(2 * time.Second): // a transport ignoring Close must not wedge the return
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		select {
+		case <-done:
+			_ = rw.Close()
+		case <-stopCh:
+		}
+	}()
+
 	// The only path to the connection's write side. The stdin consumer below
 	// only enqueues, so Ctrl+] is still processed while a write is stuck
 	// behind a full socket buffer (the freeze that made detach impossible).
@@ -287,12 +332,14 @@ func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 	// stdin and detach (two consumers of outbound would reorder keystrokes).
 	detachReq := make(chan struct{}, 1)
 	detachSent := make(chan struct{})
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		defer close(detachSent)
 		for {
 			// Detach wins over queued input: it must not wait behind a paste.
 			select {
-			case <-done:
+			case <-stopCh:
 				return
 			case <-detachReq:
 				_ = fw.Write(protocol.TypeDetach, nil)
@@ -300,7 +347,7 @@ func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 			default:
 			}
 			select {
-			case <-done:
+			case <-stopCh:
 				return
 			case <-detachReq:
 				_ = fw.Write(protocol.TypeDetach, nil)
@@ -318,7 +365,9 @@ func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 	// never errors). The first ping is immediate so the server arms its
 	// watchdog right away; the per-read deadline below turns a silent
 	// half-open transport into a normal reconnect instead of an eternal block.
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		if err := fw.Write(protocol.TypePing, nil); err != nil {
 			return
 		}
@@ -326,7 +375,7 @@ func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 		defer t.Stop()
 		for {
 			select {
-			case <-done:
+			case <-stopCh:
 				return
 			case <-t.C:
 				if err := fw.Write(protocol.TypePing, nil); err != nil {
@@ -342,11 +391,13 @@ func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 	// touches os.Stdin. Stops on done (connection over) — the producer keeps
 	// running for the next connection.
 	var paletteActive atomic.Bool
+	wg.Add(1)
 	go func() {
-		keys := &stdinKeys{ch: stdinCh}
+		defer wg.Done()
+		keys := &stdinKeys{ch: stdinCh, done: stopCh}
 		for {
 			select {
-			case <-done:
+			case <-stopCh:
 				return
 			case data, ok := <-stdinCh:
 				if !ok {
@@ -398,7 +449,11 @@ func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan str
 
 	// ssh parity: window resizes reach the remote PTY mid-session.
 	if fd := os.Stdin.Fd(); term.IsTerminal(int(fd)) {
-		go watchResize(winchC(), fw, int(fd), done)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			watchResize(winchC(), fw, int(fd), stopCh)
+		}()
 	}
 
 	// main loop: remote output → filtered stdout; Exit/Error → done. This

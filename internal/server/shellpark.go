@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"log"
 	"os"
 	"os/exec"
@@ -139,9 +140,39 @@ func (s *shellSink) flush(gen uint64) {
 		if drops > 0 {
 			log.Printf("parked shell: dropped %d bytes of the oldest output", drops)
 		}
+		// requeue puts the not-yet-written tail of batch back at the head
+		// of the backlog (M12): a flush interrupted by detach/write error
+		// used to silently drop the frames it had already dequeued.
+		requeue := func(from int) {
+			if from >= len(batch) {
+				return
+			}
+			rest := append([][]byte(nil), batch[from:]...)
+			n := 0
+			for _, f := range rest {
+				n += len(f)
+			}
+			s.mu.Lock()
+			s.buf = append(rest, s.buf...)
+			s.size += n
+			s.mu.Unlock()
+		}
 		var werr error
-		for _, f := range batch {
+		for i, f := range batch {
+			// M12: a detach/reattach bumps gen — stop before writing to
+			// the stale transport again. detach also past-deadlines the
+			// old conn, so a write already blocked in fw.raw errors out
+			// promptly instead of holding wmu (and the PTY pump) forever.
+			s.mu.Lock()
+			stale := s.gen != gen
+			s.mu.Unlock()
+			if stale {
+				requeue(i)
+				werr = errFlushStale
+				break
+			}
 			if werr = fw.raw(f); werr != nil {
+				requeue(i)
 				break
 			}
 			if entry != nil {
@@ -150,6 +181,9 @@ func (s *shellSink) flush(gen uint64) {
 		}
 		s.wmu.Unlock()
 		if werr != nil {
+			if werr == errFlushStale {
+				return
+			}
 			// The transport died again: keep buffering for the next
 			// reattach. Stale flushes leave the current attachment alone.
 			s.mu.Lock()
@@ -163,11 +197,25 @@ func (s *shellSink) flush(gen uint64) {
 	}
 }
 
+var errFlushStale = errors.New("shell flush superseded by a newer attachment")
+
 // detach stops routing to the transport; output is buffered from here on.
+// M12: it also (a) bumps the generation so a flush still running for the old
+// attachment stops at its next per-frame check instead of writing into the
+// new attachment's stream, and (b) past-deadlines the old transport's write
+// side (frameWriter.boundWrite(0) → SetWriteDeadline(now) where supported)
+// so a flush blocked in fw.raw against a client that stopped reading errors
+// promptly and releases wmu — without it the PTY pump stays wedged behind
+// the parked flush until the transport's own timeouts fire.
 func (s *shellSink) detach() {
 	s.mu.Lock()
+	old := s.fw
 	s.fw, s.entry = nil, nil
+	s.gen++
 	s.mu.Unlock()
+	if old != nil {
+		old.boundWrite(0)
+	}
 }
 
 // shellProc owns one PTY child. Exactly one goroutine may signal the process
@@ -354,6 +402,7 @@ func (c *Core) expireParked(run *shellRun, ttl time.Duration) {
 
 // killRun signals the tree down and reaps the child.
 func (c *Core) killRun(run *shellRun) {
+	run.sink.detach() // stop any flush still writing to the dead transport (M12)
 	exitWithin(run.proc, true, run.pump)
 	_ = run.proc.ptmx.Close()
 }

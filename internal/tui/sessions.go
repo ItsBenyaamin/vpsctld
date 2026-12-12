@@ -114,7 +114,7 @@ func (m *model) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// rename — minimal: cycle a suffix so the field is exercisable.
 				if m.sessions.cursor < len(recs) {
 					recs[m.sessions.cursor].Name += "-renamed"
-					_ = m.store.Save()
+					m.saveStore()
 				}
 			case 'd':
 				// Confirm first — same Cancel-first modal as Commands.
@@ -176,7 +176,7 @@ func (m *model) updateSessionDelete(km tea.KeyMsg) (tea.Model, tea.Cmd) {
 	d.Sessions = slices.DeleteFunc(d.Sessions, func(s vault.SessionRec) bool {
 		return s.ID == id
 	})
-	_ = m.store.Save()
+	m.saveStore()
 	m.sessions.cursor = 0
 	return m, nil
 }

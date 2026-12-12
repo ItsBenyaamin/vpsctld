@@ -95,6 +95,9 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 	// pair's single address (the other address is a later walk group).
 	var last error
 	for _, addr := range dialTargets(p, "") {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
 		// A FRESH handshake per address. msg1 carries this attempt's
 		// ephemeral, and the server's seen-cache keys on exactly those
 		// bytes (spec §5.9 layer 1): replaying one body would make the
@@ -126,13 +129,25 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPReply+1))
 		resp.Body.Close()
 		if err != nil {
-			return 0, false, err
+			// A truncated reply is a per-address transport failure (a
+			// proxy that cut the body): try the next address instead of
+			// abandoning failover.
+			last = err
+			continue
 		}
 		if len(respBody) > maxHTTPReply {
-			return 0, false, fmt.Errorf("http response exceeds %d bytes", maxHTTPReply)
+			last = fmt.Errorf("http response exceeds %d bytes", maxHTTPReply)
+			continue
 		}
 		if resp.StatusCode != http.StatusOK {
-			return 0, false, httpWireError(resp.StatusCode, respBody)
+			// M1: a non-200 from one address — above all a proxy's
+			// 502/503 — must not defeat per-address failover. Remember
+			// the wire error and try the next address; a definitive
+			// verdict (e.g. 401/409 from the real server) simply repeats
+			// on the next address and the last error is returned after
+			// the walk, which the caller classifies exactly as before.
+			last = httpWireError(resp.StatusCode, respBody)
+			continue
 		}
 		frames, err := finish(respBody)
 		if err != nil {

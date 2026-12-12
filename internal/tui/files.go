@@ -61,6 +61,36 @@ type filesState struct {
 	progTotal int64
 	started   time.Time
 	err       string // failure reason shown on the result screen
+
+	// ctx/cancel scope the running zip/transfer (M5): abandoning the page
+	// or closing the app cancels the context instead of leaving an
+	// uncancellable context.Background() transfer running behind the UI.
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// cancelTransfer aborts the running zip/transfer, if any.
+func (s *filesState) cancelTransfer() {
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	s.ctx = nil
+}
+
+// newTransferCtx replaces any previous transfer context with a fresh one.
+func (s *filesState) newTransferCtx() context.Context {
+	s.cancelTransfer()
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	return s.ctx
+}
+
+// transferCtx returns the running transfer's context (Background if none).
+func (s *filesState) transferCtx() context.Context {
+	if s.ctx != nil {
+		return s.ctx
+	}
+	return context.Background()
 }
 
 func (s *filesState) view(m *model) string {
@@ -175,6 +205,7 @@ func (s *filesState) discardArchive() {
 
 // beginFiles resets the wizard to the direction select.
 func (m *model) beginFiles() {
+	m.files.cancelTransfer() // abandoning the wizard aborts its transfer (M5)
 	m.files.discardArchive()
 	m.files = filesState{
 		step:   filesDir,
@@ -229,6 +260,7 @@ func (m *model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.arc != nil {
 				_ = msg.arc.Close() // a partial archive is never uploaded
 			}
+			m.files.cancelTransfer()
 			m.files.step = filesDone
 			m.files.err = msg.err.Error()
 			return m, nil
@@ -242,6 +274,7 @@ func (m *model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.epoch != m.files.epoch || m.files.step != filesBusy {
 			return m, m.awaitMsg()
 		}
+		m.files.cancelTransfer() // the transfer that produced this verdict is over
 		if errors.Is(msg.err, client.ErrDestExists) && m.files.archive != nil {
 			// The destination folder already exists: ask before touching it.
 			m.files.step = filesConflict
@@ -375,6 +408,7 @@ func (m *model) resolveConflict() (tea.Model, tea.Cmd) {
 
 // retryUpload re-runs the upload from the cached archive under mode.
 func (m *model) retryUpload(mode client.ConflictMode) tea.Cmd {
+	m.files.newTransferCtx()
 	m.files.step = filesBusy
 	m.files.err = ""
 	m.files.phase = ""
@@ -470,6 +504,7 @@ func (m *model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
 	}
 	m.files.epoch++
 	epoch := m.files.epoch
+	m.files.newTransferCtx()
 	m.files.discardArchive() // a previous attempt's zip is stale
 	m.files.step = filesBusy
 	m.files.upload = upload
@@ -491,6 +526,7 @@ func (m *model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
 // zipCmd packs the folder off the UI goroutine and reports the archive back.
 func (m *model) zipCmd(epoch int) tea.Cmd {
 	local := m.files.local
+	ctx := m.files.transferCtx()
 	ch := m.waiting
 	notice := func(line string) {
 		select {
@@ -505,7 +541,7 @@ func (m *model) zipCmd(epoch int) tea.Cmd {
 		}
 	})
 	return func() tea.Msg {
-		arc, err := client.ZipFolder(context.Background(), local,
+		arc, err := client.ZipFolder(ctx, local,
 			client.ZipOptions{Progress: progress, Notice: notice})
 		return transferZippedMsg{epoch: epoch, arc: arc, err: err}
 	}
@@ -535,13 +571,14 @@ func (m *model) uploadCmd(epoch int, mode client.ConflictMode) tea.Cmd {
 		}
 	})
 	opts := client.TransferOptions{Progress: progress, Notice: notice}
+	ctx := m.files.transferCtx()
 	return func() tea.Msg {
 		var err error
 		if arc != nil {
-			err = client.PutArchive(context.Background(), p, verifier, arc, remote,
+			err = client.PutArchive(ctx, p, verifier, arc, remote,
 				client.ArchiveOptions{TransferOptions: opts, Mode: mode})
 		} else {
-			err = client.Put(context.Background(), p, verifier, local, remote, opts)
+			err = client.Put(ctx, p, verifier, local, remote, opts)
 		}
 		select {
 		case ch <- transferDoneMsg{epoch: epoch, err: err}:

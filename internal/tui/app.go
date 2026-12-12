@@ -189,7 +189,23 @@ func (m *model) openQuitConfirm() {
 	m.quitSel = newSelect("quit vpsctl?", "Cancel", "Quit")
 }
 
+// saveStore persists the vault and surfaces a failure inline (pageErr,
+// rendered in the content pane) instead of swallowing it (M8b): a silently
+// lost save looks exactly like a successful one until the next unlock.
+// Callers that must only report success after a good save (settings.go)
+// check the error themselves; recordSession uses the status notice because
+// goHome clears pageErr right after it runs.
+func (m *model) saveStore() {
+	if m.store == nil {
+		return
+	}
+	if err := m.store.Save(); err != nil {
+		m.pageErr = "vault save failed: " + err.Error()
+	}
+}
+
 func (m *model) closeStore() {
+	m.files.cancelTransfer() // abort any in-flight zip/transfer (M5)
 	if m.store != nil {
 		m.files.discardArchive() // don't leave a zipped folder in /tmp
 		m.sync.stopServe()
@@ -464,6 +480,7 @@ func (m *model) goHome() {
 // (Vault) returns to Settings instead of jumping all the way home.
 func (m *model) leavePage() {
 	if m.page == pageFiles {
+		m.files.cancelTransfer() // page exit aborts the transfer (M5)
 		m.files.discardArchive()
 	}
 	if m.page == pageVault && m.settingsReturn {

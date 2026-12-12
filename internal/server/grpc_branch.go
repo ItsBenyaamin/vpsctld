@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,6 +26,12 @@ import (
 
 func init() { setBranchGRPC((*Core).handleGRPC) }
 
+// grpcDrainGrace bounds the fallback wait for http2's stream-drained signal
+// after the gRPC handler returns (see handleGRPC). The normal path is
+// event-driven; this only fires when http2 never reports the stream closed
+// (a peer that stopped reading), where closing anyway is the only exit.
+var grpcDrainGrace = 5 * time.Second
+
 func (c *Core) handleGRPC(ctx context.Context, conn net.Conn, br *bufio.Reader) error {
 	meta := ConnMeta{NeedsChallenge: true, ClientIP: hostOf(conn.RemoteAddr().String())}
 	if tc := tlsUnderlying(conn); tc != nil {
@@ -35,11 +42,61 @@ func (c *Core) handleGRPC(ctx context.Context, conn net.Conn, br *bufio.Reader) 
 	defer gs.Stop()
 
 	var sessionDone atomic.Bool
+	// M7: http2 delivers the final frames (Exit, trailers) from its
+	// writeLoop goroutine after the handler returns; closing the conn here
+	// raced that flush and the client saw a bare EOF instead of the frames
+	// (the old fixed 100ms AfterFunc truncated them under load/-race).
+	// Instead: the handler closes handlerDone when gs.ServeHTTP returns,
+	// and the http2 ConnState hook — plumbed through ServeConnOpts'
+	// BaseConfig — reports StateIdle once the last stream has closed,
+	// which http2 only does after the END_STREAM/RST frames have been
+	// written. A closer goroutine waits for that pair (plus a grace
+	// fallback and ctx/ServeConn exit) before closing the conn, so the
+	// flush always wins the race.
+	handlerDone := make(chan struct{})
+	var handlerOnce sync.Once
+	streamIdle := make(chan struct{})
+	var idleOnce sync.Once
+	serveDone := make(chan struct{})
+	defer close(serveDone)
+	go func() {
+		select {
+		case <-handlerDone:
+		case <-serveDone:
+			return
+		case <-ctx.Done():
+			return
+		}
+		// GracefulShutdown on the grpc server signals its transports to
+		// finish in-flight streams; give http2 its StateIdle first.
+		select {
+		case <-streamIdle:
+		case <-serveDone:
+		case <-ctx.Done():
+		case <-time.After(grpcDrainGrace):
+		}
+		_ = conn.Close()
+	}()
 	// http2.Server.ServeConn is deprecated (staticcheck SA1019) but is the
 	// only way to hand an already-established mux connection to h2 —
 	// http.Server.Serve needs a listener.
 	//nolint:staticcheck
 	(&http2.Server{}).ServeConn(conn, &http2.ServeConnOpts{
+		BaseConfig: &http.Server{
+			ConnState: func(_ net.Conn, st http.ConnState) {
+				if st != http.StateIdle {
+					return
+				}
+				// StateIdle also fires right after the preface, before
+				// any stream exists (and on every stream close): only a
+				// post-handler idle means the stream drained.
+				select {
+				case <-handlerDone:
+					idleOnce.Do(func() { close(streamIdle) })
+				default:
+				}
+			},
+		},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// One session per mux connection (spec §5.5).
 			if !sessionDone.CompareAndSwap(false, true) {
@@ -47,10 +104,7 @@ func (c *Core) handleGRPC(ctx context.Context, conn net.Conn, br *bufio.Reader) 
 				return
 			}
 			gs.ServeHTTP(w, r)
-			// http2 delivers the final frames (Exit, trailers) from its
-			// writeLoop goroutine; closing synchronously here races that
-			// flush and the client sees a bare EOF instead of the frames.
-			time.AfterFunc(100*time.Millisecond, func() { _ = conn.Close() })
+			handlerOnce.Do(func() { close(handlerDone) })
 		}),
 	})
 	return nil
@@ -100,6 +154,10 @@ type grpcStreamConn struct {
 	raw    net.Conn
 	cancel context.CancelFunc
 	buf    []byte
+
+	mu            sync.Mutex // guards the two deadline fields below
+	readDeadline  time.Time
+	writeDeadline time.Time
 }
 
 func newGRPCStreamConn(ss gsStream, raw net.Conn, cancel context.CancelFunc) *grpcStreamConn {
@@ -151,15 +209,49 @@ func (g *grpcStreamConn) CloseOnIdle() error {
 	return nil
 }
 
-// ponytail: client-side deadlines are no-ops — the DialGRPC/test context
-// bounds every read; server side forwards to the mux TLS conn, which is where
-// the handshake window (core.go) arms and clears deadlines.
+// Deadlines (M10): the gRPC stream itself has no per-direction deadlines,
+// and the wrapped mux TLS conn has only a single both-directions deadline,
+// so true per-direction enforcement on one conn is impossible. What we can
+// (and must) do is track the read and write deadlines SEPARATELY so a
+// SetWriteDeadline call from boundWrite (per chunk) never moves the read
+// deadline an earlier SetReadDeadline armed, and vice versa. The deadline
+// applied to the raw conn is the earlier of the two non-zero deadlines
+// (zero when both are clear): the transport-level backstop stays whichever
+// direction expires first, while each direction's bookkeeping stays
+// independent. Client side (raw == nil) remains a no-op — the DialGRPC/test
+// context bounds every read there.
 func (g *grpcStreamConn) SetDeadline(t time.Time) error {
+	g.mu.Lock()
+	g.readDeadline, g.writeDeadline = t, t
+	g.mu.Unlock()
+	return g.applyDeadline()
+}
+
+func (g *grpcStreamConn) SetReadDeadline(t time.Time) error {
+	g.mu.Lock()
+	g.readDeadline = t
+	g.mu.Unlock()
+	return g.applyDeadline()
+}
+
+func (g *grpcStreamConn) SetWriteDeadline(t time.Time) error {
+	g.mu.Lock()
+	g.writeDeadline = t
+	g.mu.Unlock()
+	return g.applyDeadline()
+}
+
+// applyDeadline pushes min(read, write) (ignoring zero) onto the raw
+// conn. The caller does not hold g.mu.
+func (g *grpcStreamConn) applyDeadline() error {
 	if g.raw == nil {
 		return nil
 	}
-	return g.raw.SetDeadline(t)
+	g.mu.Lock()
+	d := g.readDeadline
+	if !g.writeDeadline.IsZero() && (d.IsZero() || g.writeDeadline.Before(d)) {
+		d = g.writeDeadline
+	}
+	g.mu.Unlock()
+	return g.raw.SetDeadline(d)
 }
-
-func (g *grpcStreamConn) SetReadDeadline(t time.Time) error  { return g.SetDeadline(t) }
-func (g *grpcStreamConn) SetWriteDeadline(t time.Time) error { return g.SetDeadline(t) }

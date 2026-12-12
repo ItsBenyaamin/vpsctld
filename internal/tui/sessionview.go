@@ -101,6 +101,18 @@ type sessionViewState struct {
 	saveSel   selectState
 }
 
+// trySendWait posts msg to the async funnel without ever blocking the
+// sender (M6): a bare send on the 16-slot waiting channel parks the
+// dial/run/handover goroutine forever once the user has left the page and
+// nobody is draining it. A full channel drops the message instead, exactly
+// like the files-page notices (files.go).
+func trySendWait(ch chan tea.Msg, msg tea.Msg) {
+	select {
+	case ch <- msg:
+	default:
+	}
+}
+
 // Async messages: everything funnels through m.waiting and carries the
 // session epoch so a previous session's stragglers are ignored.
 type connLogMsg struct {
@@ -520,7 +532,7 @@ func (m *model) startConnect() tea.Cmd {
 			Pinned:   pin,
 			Notice:   notice,
 		})
-		ch <- connectDoneMsg{epoch: epoch, err: err}
+		trySendWait(ch, connectDoneMsg{epoch: epoch, err: err})
 		return nil
 	}
 }
@@ -561,7 +573,14 @@ func (m *model) runEntry(idx int) tea.Cmd {
 	ch := m.waiting
 	return func() tea.Msg {
 		w := writerFunc(func(b []byte) (int, error) {
-			ch <- runOutputMsg{epoch: epoch, idx: idx, data: append([]byte(nil), b...)}
+			// Non-blocking (M6): a full funnel drops output rather than
+			// parking the run goroutine in the writer — and a cancelled
+			// ctx drops it too, so a disconnect cannot wedge here either.
+			select {
+			case ch <- runOutputMsg{epoch: epoch, idx: idx, data: append([]byte(nil), b...)}:
+			case <-ctx.Done():
+			default:
+			}
 			return len(b), nil
 		})
 		code, err := client.Run(ctx, client.RunOptions{
@@ -571,7 +590,7 @@ func (m *model) runEntry(idx int) tea.Cmd {
 			Stdout:   w,
 			Pinned:   pin,
 		})
-		ch <- entryDoneMsg{epoch: epoch, idx: idx, code: code, err: err}
+		trySendWait(ch, entryDoneMsg{epoch: epoch, idx: idx, code: code, err: err})
 		return nil
 	}
 }
@@ -657,7 +676,7 @@ func (m *model) beginHandover() (tea.Model, tea.Cmd) {
 			}),
 			Palette: palette,
 		})
-		ch <- handoverDoneMsg{epoch: epoch, idx: idx, code: code, err: err, transcript: buf.Bytes()}
+		trySendWait(ch, handoverDoneMsg{epoch: epoch, idx: idx, code: code, err: err, transcript: buf.Bytes()})
 		return nil
 	}, m.awaitMsg())
 }
@@ -930,5 +949,9 @@ func (m *model) recordSession() {
 	}
 	d := m.store.Data()
 	d.Sessions = append(d.Sessions, rec)
-	_ = m.store.Save()
+	if err := m.store.Save(); err != nil {
+		// Status notice, not pageErr: every caller goes home/leaves the
+		// page right after recording, and goHome clears pageErr (M8b).
+		m.notice = "could not save session: " + err.Error()
+	}
 }

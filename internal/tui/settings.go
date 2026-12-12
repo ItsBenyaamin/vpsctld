@@ -606,7 +606,10 @@ func (m *model) toggleProfileBool(i int) {
 		if d.Profiles[j].ID == p.ID {
 			d.Profiles[j].ReverseProxy = !d.Profiles[j].ReverseProxy
 			d.Profiles[j].UpdatedAt = nowUTC()
-			_ = m.store.Save()
+			if err := m.store.Save(); err != nil {
+				m.pageErr = "vault save failed: " + err.Error()
+				return
+			}
 			m.notice = "profile saved"
 			return
 		}

@@ -32,7 +32,7 @@ func (m *model) cycleProfile(dir int) {
 	cur = (cur + dir + len(d.Profiles)) % len(d.Profiles)
 	d.Settings.DefaultProfile = d.Profiles[cur].Name
 	d.Settings.UpdatedAt = nowUTC()
-	_ = m.store.Save()
+	m.saveStore()
 }
 
 // selectProfile switches the selected profile by ID or name — a continued
@@ -47,7 +47,7 @@ func (m *model) selectProfile(id string) {
 			if d.Settings.DefaultProfile != p.Name {
 				d.Settings.DefaultProfile = p.Name
 				d.Settings.UpdatedAt = nowUTC()
-				_ = m.store.Save()
+				m.saveStore()
 			}
 			return
 		}

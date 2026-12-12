@@ -59,12 +59,16 @@ func Enroll(ctx context.Context, o EnrollOptions) ([]byte, error) {
 	// Callers pass context.Background() (setup, TUI): without this bound a
 	// blackholed address or a server that accepts TCP and stalls leaves the
 	// client waiting forever after the device-name prompt.
-	ctx, cancel := context.WithTimeout(ctx, enrollTimeout)
-	defer cancel()
-
-	cert, err := enrollVia(ctx, o, func(ctx context.Context) (io.ReadWriteCloser, error) {
+	//
+	// M9: each leg gets its OWN timeout context (<= enrollTimeout). The old
+	// single outer timeout let a stalled TLS leg consume the whole budget,
+	// leaving the wsn fallback a dead context that failed instantly — its
+	// error then chained over the real TLS cause.
+	tlsCtx, tlsCancel := context.WithTimeout(ctx, enrollTimeout)
+	cert, err := enrollVia(tlsCtx, o, func(ctx context.Context) (io.ReadWriteCloser, error) {
 		return DialEnroll(ctx, o.Enroll, o.Connect)
 	})
+	tlsCancel()
 	if err == nil {
 		return cert, nil
 	}
@@ -84,7 +88,9 @@ func Enroll(ctx context.Context, o EnrollOptions) ([]byte, error) {
 	}
 	tlsErr := err
 	debugf("tls enroll failed (%v) — retrying over wsn", tlsErr)
-	cert, werr := enrollVia(ctx, o, func(ctx context.Context) (io.ReadWriteCloser, error) {
+	wsnCtx, wsnCancel := context.WithTimeout(ctx, enrollTimeout)
+	defer wsnCancel()
+	cert, werr := enrollVia(wsnCtx, o, func(ctx context.Context) (io.ReadWriteCloser, error) {
 		return DialWSNEnroll(ctx, o.Enroll, o.NoisePriv)
 	})
 	if werr == nil {
@@ -114,6 +120,19 @@ func enrollVia(ctx context.Context, o EnrollOptions, dial func(context.Context) 
 			_ = c.SetDeadline(dl)
 		}
 	}
+	// M9: a transport that is not a net.Conn cannot take that pin, so bound
+	// the exchange through ctx alone: closing rw on ctx.Done unblocks the
+	// frame read/write below (every transport's Close does). The watcher
+	// exits when the exchange returns (stopWatch) — or with the close.
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = rw.Close()
+		case <-stopWatch:
+		}
+	}()
 	w := protocol.NewFrameWriter(rw)
 	nonce, err := doChallengeNonce(rw, w, o.Verifier)
 	if err != nil {

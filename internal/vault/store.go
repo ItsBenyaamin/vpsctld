@@ -167,6 +167,21 @@ func Open(path, password string) (*Store, error) {
 }
 
 // Data returns the live vault body; call Save to persist it.
+//
+// Concurrency contract (M8c): Data is the UNSYNCHRONIZED live struct — this
+// is deliberate, as every caller mutates the returned pointer in place and
+// then calls Save. All production callers are the single UI/CLI thread, so
+// in practice there is exactly one mutator. The contract is therefore:
+//   - mutate Data only from one goroutine at a time, and never concurrently
+//     with a Save (Save snapshots under s.mu, but the snapshot Clone reads
+//     the same unsynchronized fields a racing mutation would write);
+//   - a goroutine that needs the body while the UI edits must take its own
+//     Data().Clone() snapshot on the UI thread and work from the copy
+//     (syncpage.go does exactly this).
+//
+// A full copy-on-read accessor would break the mutate-in-place pattern at
+// ~100 call sites for no in-tree concurrency win, so the residual race is
+// documented here rather than engineered away.
 func (s *Store) Data() *Data { return &s.data }
 
 // ChangePassword re-keys the open vault: fresh salt, bcrypt hash and nonce
@@ -195,9 +210,20 @@ func (s *Store) ChangePassword(newPass string) error {
 		zero(key)
 		return err
 	}
+	// Write-then-swap (M8a): seal and persist with the NEW material while
+	// the store still holds the OLD salt/key/gcm. Only after the write
+	// succeeds are the new values installed and the old key zeroed — a
+	// failed write (disk full, rename error) leaves the open store fully
+	// usable under the old password matching the untouched file, instead
+	// of stranding it with new in-memory material over an old-password
+	// file.
+	if err := s.writeWith(salt, bcHash, gcm); err != nil {
+		zero(key)
+		return err
+	}
 	zero(s.key)
 	s.salt, s.bcHash, s.key, s.gcm = salt, bcHash, key, gcm
-	return s.writeLocked()
+	return nil
 }
 
 // Save atomically rewrites the vault (temp file + rename, no .tmp left
@@ -230,7 +256,20 @@ func (s *Store) Close() {
 // writeLocked seals the body and replaces the file. Caller holds s.mu (or
 // owns the store exclusively, as in Create).
 func (s *Store) writeLocked() error {
-	pt, err := json.Marshal(&s.data)
+	return s.writeWith(s.salt, s.bcHash, s.gcm)
+}
+
+// writeWith seals a snapshot of the body under the given material and
+// atomically replaces the file, without touching the store's own fields —
+// ChangePassword uses it to persist the new password BEFORE swapping the
+// live material (M8a). The body is marshaled from a Clone taken under
+// s.mu (M8c): Save callers on the UI thread therefore never marshal the
+// live struct the encoder might still be walking while a later edit lands,
+// though the residual unsynchronized-mutation contract on Data() still
+// applies (see Data).
+func (s *Store) writeWith(salt, bcHash []byte, gcm cipher.AEAD) error {
+	snapshot := s.data.Clone()
+	pt, err := json.Marshal(&snapshot)
 	if err != nil {
 		return err
 	}
@@ -238,15 +277,15 @@ func (s *Store) writeLocked() error {
 	if _, err := rand.Read(nonce); err != nil {
 		return err
 	}
-	ct := s.gcm.Seal(nil, nonce, pt, nil)
-	buf := make([]byte, 0, 4+1+saltLen+2+len(s.bcHash)+nonceLen+len(ct))
+	ct := gcm.Seal(nil, nonce, pt, nil)
+	buf := make([]byte, 0, 4+1+saltLen+2+len(bcHash)+nonceLen+len(ct))
 	buf = append(buf, magic...)
 	buf = append(buf, byte(version))
-	buf = append(buf, s.salt...)
+	buf = append(buf, salt...)
 	var l [2]byte
-	binary.BigEndian.PutUint16(l[:], uint16(len(s.bcHash)))
+	binary.BigEndian.PutUint16(l[:], uint16(len(bcHash)))
 	buf = append(buf, l[:]...)
-	buf = append(buf, s.bcHash...)
+	buf = append(buf, bcHash...)
 	buf = append(buf, nonce...)
 	buf = append(buf, ct...)
 	return atomicWrite(s.path, buf)
