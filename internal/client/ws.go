@@ -26,10 +26,14 @@ func DialWS(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	}
 	lg := dialHostLeg(p)
 	opts := wsClientOptions{
-		Identity:    lg.ServerName,
-		VerifyCA:    p.ServerVerifyCA,
-		Cert:        &cert,
-		TrustSystem: lg.TrustSystem,
+		Identity: lg.ServerName,
+		VerifyCA: p.ServerVerifyCA,
+		Cert:     &cert,
+		// Pinned CA only (S1): plain ws carries the session over TLS, so
+		// widening to system roots on the proxied domain leg would let a
+		// public-cert holder impersonate the server. The authenticated
+		// escape through a terminating front is wsn, not ws.
+		TrustSystem: false,
 	}
 	hc, err := newWSHTTPClient(opts)
 	if err != nil {

@@ -30,6 +30,12 @@ const (
 // ErrCodecUnsupported reports a codec this binary cannot open.
 var ErrCodecUnsupported = errors.New("noiseconn: unsupported packet codec")
 
+// ErrSeqExhausted reports a sequence space that is spent. The maximum
+// sequence value is never sealed: sealing it (and then wrapping to 0)
+// would reuse a (key, nonce) pair, so callers must refuse before sealing
+// and latch the stream dead.
+var ErrSeqExhausted = errors.New("noiseconn: hardened sequence exhausted")
+
 const (
 	// nonceSize is the shared AEAD nonce size (96 bits).
 	nonceSize = chacha20poly1305.NonceSize
@@ -125,6 +131,12 @@ func (p *Packet) packetNonce(seq uint32) []byte {
 // included). The pad is authenticated: it is part of the AEAD payload and is
 // stripped by Open, so a tampered pad fails authentication.
 func (p *Packet) Seal(seq uint32, recvOff uint64, plaintext, pad []byte) ([]byte, error) {
+	if seq == ^uint32(0) {
+		// Refuse BEFORE sealing: the max value is the exhaustion sentinel,
+		// never a usable nonce. Sealing it and letting a caller wrap to 0
+		// would reuse a (key, nonce) pair.
+		return nil, ErrSeqExhausted
+	}
 	total := pktOverhead + len(plaintext) + len(pad)
 	if total > maxPacketFrame {
 		return nil, fmt.Errorf("noiseconn: hardened frame too large (%d)", total)

@@ -41,7 +41,11 @@ func (t *Throttle) Allow(key string) bool {
 	return e.fails < t.max
 }
 
-// Fail records a failed authentication attempt.
+// Fail records a failed authentication attempt. Failures recorded while
+// the key is already blocked are dropped (no-op): an attacker hammering a
+// blocked key must not count, accumulate, or otherwise sustain the block
+// beyond its window. The window is anchored at the first failure and is
+// never extended here.
 func (t *Throttle) Fail(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -50,6 +54,9 @@ func (t *Throttle) Fail(key string) {
 		t.makeRoom()
 		t.entries[key] = &throttleEntry{fails: 1, first: time.Now()}
 		return
+	}
+	if e.fails >= t.max {
+		return // already blocked: do not record or extend
 	}
 	e.fails++
 }
@@ -114,11 +121,19 @@ func (b *Budget) Allow() bool {
 	return true
 }
 
-// Fail records a failure against the global budget.
+// Fail records a failure against the global budget. While the budget is
+// already blocked this is a no-op: recording further failures (and,
+// worse, re-arming the exponential backoff on each batch) would let an
+// attacker extend the lockout indefinitely simply by continuing to probe
+// while blocked. The block ends at blockedTo regardless of blocked-state
+// traffic; only a success (Succeed) or expiry clears it.
 func (b *Budget) Fail() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
+	if now.Before(b.blockedTo) {
+		return // already blocked: do not record or extend
+	}
 	b.fails = append(b.fails, now)
 	b.prune()
 	if len(b.fails) >= b.max {

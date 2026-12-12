@@ -78,6 +78,7 @@ type HardenedStream struct {
 
 	wmu    sync.Mutex
 	seq    uint32
+	dead   error // latched send failure (e.g. sequence exhaustion): every later Write fails with it
 	off    uint64
 	pacer  *pacer
 	padMax int
@@ -202,9 +203,23 @@ func (s *HardenedStream) Write(p []byte) (int, error) {
 
 // writeFrame seals and writes one datagram. Caller holds wmu.
 func (s *HardenedStream) writeFrame(chunk []byte) error {
+	if s.dead != nil {
+		return s.dead
+	}
+	if s.seq == ^uint32(0) {
+		// Sequence space is exhausted — refuse BEFORE sealing and latch
+		// the stream dead: a reused (key, seq) pair would reuse a nonce,
+		// and a retry must fail the same way instead of sealing the
+		// sentinel (or wrapping to 0) on a second attempt.
+		s.dead = ErrSeqExhausted
+		return s.dead
+	}
 	pad := s.padBytes()
 	frame, err := s.snd.Seal(s.seq, s.off, chunk, pad)
 	if err != nil {
+		if errors.Is(err, ErrSeqExhausted) {
+			s.dead = err
+		}
 		return err
 	}
 	if s.pacer != nil {
@@ -214,11 +229,6 @@ func (s *HardenedStream) writeFrame(chunk []byte) error {
 	}
 	if err := writeAll(s.rw, frame); err != nil {
 		return err
-	}
-	if s.seq == ^uint32(0) {
-		// Sequence space is exhausted: a reused (key, seq) pair would reuse a
-		// nonce, so the stream must end rather than risk that.
-		return errors.New("noiseconn: hardened sequence exhausted")
 	}
 	s.seq++
 	s.off += uint64(len(chunk))

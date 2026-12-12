@@ -102,6 +102,17 @@ type Core struct {
 	hsAct  atomic.Int64
 	hsPeak atomic.Int64
 
+	// preAuthSem bounds concurrent UNAUTHENTICATED cleartext-HTTP body
+	// buffering (S2): serveHTTPClear must read+buffer up to maxHTTPBody
+	// (64 MiB, needed by the one-shot bulk put whose whole sealed file is
+	// in the body) BEFORE Noise IK/HMAC proves the peer — the HMAC covers
+	// the full transcript, so a two-tier read cannot authenticate a
+	// prefix and stream the rest. The semaphore caps total in-flight
+	// pre-auth buffering at maxPreAuthHTTP * maxHTTPBody regardless of
+	// how many source IPs probe concurrently; a slot is held only from
+	// body read until the HMAC verifies (or the attempt fails).
+	preAuthSem chan struct{}
+
 	// shellCwd remembers the working directory of a dropped shell, keyed by
 	// Hello.ShellID, so its reconnect starts where the old PTY was. Bounded
 	// and in-memory by design — a daemon restart forgets it (the daemon owns
@@ -127,17 +138,18 @@ type Core struct {
 func NewCore(cfg *config.Server, verifier []byte, dataDir string) *Core {
 	cfg.ApplyDefaults()
 	return &Core{
-		cfg:      cfg,
-		verifier: verifier,
-		dataDir:  dataDir,
-		ops:      newOpCache(),
-		slots:    make(chan struct{}, cfg.MaxSessions),
-		throttle: auth.NewThrottle(5, time.Minute),
-		budget:   auth.NewBudget(30, time.Minute),
-		conns:    make(map[string]int),
-		hsSem:    make(chan struct{}, cfg.MaxHandshakes),
-		seen:     newSeenCache(1024, 2*time.Minute),
-		cwdMemo:  make(map[string]shellCwdEntry, 8),
+		cfg:        cfg,
+		verifier:   verifier,
+		dataDir:    dataDir,
+		ops:        newOpCache(),
+		slots:      make(chan struct{}, cfg.MaxSessions),
+		throttle:   auth.NewThrottle(5, time.Minute),
+		budget:     auth.NewBudget(30, time.Minute),
+		conns:      make(map[string]int),
+		hsSem:      make(chan struct{}, cfg.MaxHandshakes),
+		preAuthSem: make(chan struct{}, maxPreAuthHTTP),
+		seen:       newSeenCache(1024, 2*time.Minute),
+		cwdMemo:    make(map[string]shellCwdEntry, 8),
 	}
 }
 
@@ -160,6 +172,17 @@ func (c *Core) wsPath() string {
 // every legitimate client (review Critical #1). The global budget still
 // burns for everyone.
 func (c *Core) authFail(ip string) {
+	// While the global budget is already blocked, recording is a no-op
+	// (S3): blocked-state probes must neither burn the per-IP throttle
+	// nor re-arm/extend the backoff — the block expires on its own
+	// schedule or is cleared by a legitimate success. Budget.Fail and
+	// Throttle.Fail enforce the same rule at their own layer as a
+	// backstop for direct callers. This guard is what makes every
+	// listen_mux/http/core call site blocked-safe without each having
+	// to remember to check first.
+	if !c.budget.Allow() {
+		return
+	}
 	if !isLoopback(ip) {
 		c.throttle.Fail(ip)
 	}

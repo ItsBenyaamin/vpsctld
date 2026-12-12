@@ -135,6 +135,44 @@ func TestBudgetBackoffCapped(t *testing.T) {
 	}
 }
 
+// S3: failures recorded while already blocked must not extend the block
+// (Budget) or count toward the key (Throttle).
+func TestBudgetFailWhileBlockedDoesNotExtend(t *testing.T) {
+	b := NewBudget(2, time.Minute)
+	b.Fail()
+	b.Fail() // reaches max → blocked, backoff = window
+	if b.Allow() {
+		t.Fatal("budget should be blocked")
+	}
+	blockedTo, backoff := b.blockedTo, b.backoff
+	for i := 0; i < 10; i++ {
+		b.Fail()
+	}
+	if !b.blockedTo.Equal(blockedTo) {
+		t.Fatalf("blockedTo extended while blocked: %v → %v", blockedTo, b.blockedTo)
+	}
+	if b.backoff != backoff {
+		t.Fatalf("backoff grew while blocked: %v → %v", backoff, b.backoff)
+	}
+	if len(b.fails) != 0 {
+		t.Fatalf("blocked-state failures recorded: %d fails queued", len(b.fails))
+	}
+}
+
+func TestThrottleFailWhileBlockedIsNoOp(t *testing.T) {
+	th := NewThrottle(2, time.Minute)
+	th.Fail("1.2.3.4")
+	th.Fail("1.2.3.4")
+	if th.Allow("1.2.3.4") {
+		t.Fatal("key should be blocked after max fails")
+	}
+	th.Fail("1.2.3.4")
+	th.Fail("1.2.3.4")
+	if got := th.entries["1.2.3.4"].fails; got != 2 {
+		t.Fatalf("blocked-state failures recorded: fails=%d, want 2", got)
+	}
+}
+
 func TestGlobalBudget(t *testing.T) {
 	b := NewBudget(3, time.Minute)
 	b.Fail()

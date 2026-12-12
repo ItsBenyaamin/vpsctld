@@ -22,7 +22,8 @@ type Config struct {
 	// ServerName is the certificate identity. It is a DNS name when the
 	// browser profile applies; IP literals use the native path.
 	ServerName string
-	// RootCAs is the pinned pool (plus system roots on a proxied domain).
+	// RootCAs is the pinned pool (plus system roots only for Noise-carried
+	// wsn dials on a proxied domain; TLS-carried dials pin only).
 	RootCAs *x509.CertPool
 	// Certificate is the optional device certificate. uTLS uses its own
 	// certificate type, so it is converted on the way in.

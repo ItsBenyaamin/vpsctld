@@ -2,10 +2,12 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -244,6 +246,55 @@ func TestHTTPOversizedBodyRejected(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized body = %d, want 413", resp.StatusCode)
+	}
+}
+
+// S2: while every pre-auth slot is held by in-flight garbage bodies, a
+// further POST is rejected (503) BEFORE its body is read — aggregate
+// unauthenticated buffering stays bounded no matter how many peers
+// probe at once. The probe body here is never consumed (serveHTTPClear
+// returns before ReadAll); the slot is then released and a normal
+// rejection path (400 on garbage) works again.
+func TestHTTPPreAuthSemaphoreBoundsBuffering(t *testing.T) {
+	f := startMux(t)
+	core := f.core
+
+	// Hold all slots with garbage in flight.
+	var releases []func()
+	for i := 0; i < maxPreAuthHTTP; i++ {
+		rel, ok := core.acquirePreAuth()
+		if !ok {
+			t.Fatalf("slot %d refused while filling", i)
+		}
+		releases = append(releases, rel)
+	}
+	if _, ok := core.acquirePreAuth(); ok {
+		t.Fatal("slot granted beyond maxPreAuthHTTP")
+	}
+
+	// A probe now gets 503 without its body being read/authenticated.
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte("garbage")))
+	rec := httptest.NewRecorder()
+	core.serveHTTPClear(context.Background(), rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("saturated probe = %d, want 503", rec.Code)
+	}
+
+	// Freeing one slot restores the ordinary path: garbage reaches the
+	// handshake split and is rejected as a bad request (400), proving
+	// the semaphore (not some other gate) caused the 503.
+	releases[0]()
+	releases = releases[1:]
+	defer func() {
+		for _, rel := range releases {
+			rel()
+		}
+	}()
+	req2 := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte("garbage")))
+	rec2 := httptest.NewRecorder()
+	core.serveHTTPClear(context.Background(), rec2, req2)
+	if rec2.Code != http.StatusBadRequest {
+		t.Fatalf("after release = %d, want 400 (normal garbage rejection)", rec2.Code)
 	}
 }
 

@@ -2,6 +2,7 @@ package noiseconn
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"testing"
@@ -132,6 +133,70 @@ func TestHardenedStreamWrongBindingFails(t *testing.T) {
 	_ = b.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := srv.Read(make([]byte, 64)); err == nil {
 		t.Fatal("read across mismatched bindings succeeded")
+	}
+}
+
+// bufferRW is an in-memory ReadWriteCloser for exhaustion tests: writes
+// never block waiting for a reader.
+type bufferRW struct{ bytes.Buffer }
+
+func (b *bufferRW) Close() error { return nil }
+
+// S7: the max sequence is never sealed, and exhaustion latches the stream
+// dead so retries fail identically instead of sealing the sentinel/wrap.
+func TestHardenedSeqExhaustionRefusesBeforeSealing(t *testing.T) {
+	binding := []byte("test-binding-material-seq-exhaust")
+	opt := DefaultHardenedOptions()
+	opt.RateBytesPerSec = 0
+	opt.PadMax = 0
+
+	rw := &bufferRW{}
+	cli, err := NewHardenedStream(rw, binding, true, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.seq = ^uint32(0) // exhausted
+	if _, err := cli.Write([]byte("x")); !errors.Is(err, ErrSeqExhausted) {
+		t.Fatalf("write at max seq: err=%v, want ErrSeqExhausted", err)
+	}
+	if rw.Len() != 0 {
+		t.Fatalf("max-seq frame was sealed/written (%d bytes)", rw.Len())
+	}
+	if _, err := cli.Write([]byte("x")); !errors.Is(err, ErrSeqExhausted) {
+		t.Fatalf("retry after exhaustion: err=%v, want latched ErrSeqExhausted", err)
+	}
+	if rw.Len() != 0 {
+		t.Fatalf("retry sealed a frame (%d bytes)", rw.Len())
+	}
+
+	// The last usable sequence still seals; the NEXT write refuses.
+	rw2 := &bufferRW{}
+	cli2, err := NewHardenedStream(rw2, binding, true, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli2.seq = ^uint32(0) - 1
+	if _, err := cli2.Write([]byte("ok")); err != nil {
+		t.Fatalf("write at max-1 seq: %v", err)
+	}
+	if rw2.Len() == 0 {
+		t.Fatal("max-1 frame not written")
+	}
+	before := rw2.Len()
+	if _, err := cli2.Write([]byte("x")); !errors.Is(err, ErrSeqExhausted) {
+		t.Fatalf("write past max-1: err=%v, want ErrSeqExhausted", err)
+	}
+	if rw2.Len() != before {
+		t.Fatalf("exhausted write sealed %d new bytes", rw2.Len()-before)
+	}
+
+	// Packet level: Seal itself refuses the sentinel.
+	pkt, err := NewPacket(make([]byte, 32), CodecChaChaPoly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pkt.Seal(^uint32(0), 0, []byte("x"), nil); !errors.Is(err, ErrSeqExhausted) {
+		t.Fatalf("Packet.Seal(max): err=%v, want ErrSeqExhausted", err)
 	}
 }
 

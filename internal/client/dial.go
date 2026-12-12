@@ -52,12 +52,17 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 	return dialAddrs(ctx, p, connect, func(ctx context.Context, addr string) (io.ReadWriteCloser, error) {
 		lg := legFor(p, addr)
 		return dialTLS(ctx, tlsDialOptions{
-			address:     lg.Addr,
-			serverName:  lg.ServerName,
-			port:        lg.Port,
-			verifyCA:    p.ServerVerifyCA,
-			cert:        &cert,
-			trustSystem: lg.TrustSystem,
+			address:    lg.Addr,
+			serverName: lg.ServerName,
+			port:       lg.Port,
+			verifyCA:   p.ServerVerifyCA,
+			cert:       &cert,
+			// Pinned CA only (S1): this TLS carries the session itself,
+			// so a TLS-terminating front must fail identity here (the
+			// walk then falls back to wsn, whose Noise pin is unaffected
+			// by the front). Widening to system roots would let any
+			// public-cert holder for the domain impersonate the server.
+			trustSystem: false,
 		})
 	})
 }
@@ -159,11 +164,14 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 		port := lg.Port
 		debugf("enroll dial %s:%d identity=%s", lg.Addr, port, identity)
 		c, err := dialTLS(ctx, tlsDialOptions{
-			address:     lg.Addr,
-			serverName:  lg.ServerName,
-			port:        lg.Port,
-			verifyCA:    e.ServerVerifyCA,
-			trustSystem: lg.TrustSystem,
+			address:    lg.Addr,
+			serverName: lg.ServerName,
+			port:       lg.Port,
+			verifyCA:   e.ServerVerifyCA,
+			// Pinned CA only (S1), same reasoning as DialConnect: the
+			// enroll TLS path authenticates by this pin; Enroll falls
+			// back to wsn enroll on a domain identity failure.
+			trustSystem: false,
 		})
 		if err == nil {
 			debugf("enroll dial %s:%d ok", addr, port)
@@ -226,7 +234,9 @@ func wrapDialIdentity(p vault.Profile, err error) error {
 // against serverName (the identity host — the domain when present). Splitting
 // the two is what lets a client reach the server by IP while the cert keeps
 // its domain SAN (design review 2026-10-11). Hostnames dial IPv4 first
-// (v4Addr). trustSystem widens the pool to system roots + pin (domain leg).
+// (v4Addr). trustSystem widens the pool to system roots + pin and is set
+// ONLY by Noise-carried dials (wsn) on a reverse-proxied domain leg;
+// every TLS-carried dial passes false (pinned CA only).
 type tlsDialOptions struct {
 	address     string
 	serverName  string
@@ -264,9 +274,13 @@ func dialTLS(ctx context.Context, o tlsDialOptions) (io.ReadWriteCloser, error) 
 func clientTLSConfig(serverName string, verifyCA []byte, cert *tls.Certificate, trustSystem bool) (*tls.Config, error) {
 	var pool *x509.CertPool
 	if trustSystem {
-		// Domain leg: the front may be a TLS-terminating proxy (Cloudflare)
-		// whose publicly-trusted cert must pass, while the pinned CA keeps
-		// accepting a directly-served server cert.
+		// Noise-carried dials only (wsn on a reverse-proxied domain leg):
+		// the front may be a TLS-terminating proxy (Cloudflare) whose
+		// publicly-trusted cert must pass, while the pinned CA keeps
+		// accepting a directly-served server cert. End-to-end Noise IK
+		// authentication is independent of this pool, so widening here
+		// grants the front no identity power. TLS-carried transports
+		// never reach this branch.
 		pool, _ = x509.SystemCertPool()
 		if pool == nil {
 			pool = x509.NewCertPool()

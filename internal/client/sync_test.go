@@ -150,6 +150,132 @@ func TestDiffOfCommands(t *testing.T) {
 	}
 }
 
+// S5: DiffOf names changed fields and warns on security-critical ones
+// (never printing secret values), even when timestamps agree.
+func TestDiffOfSecurityFieldChanges(t *testing.T) {
+	now := time.Now()
+	local := &vault.Data{
+		Profiles: []vault.Profile{{
+			ID: "p1", Name: "web1", Host: "old.example.com", IP: "203.0.113.7",
+			ServerVerifyCA: []byte("ca-old"), DeviceCert: []byte("cert-old"),
+			NoiseServerPub: []byte("noise-old"), Passphrase: []byte("pw-old"),
+			Salt: []byte("salt-old"), UpdatedAt: now,
+		}},
+		Settings: vault.Settings{DoHURL: "https://8.8.8.8/dns-query", ECH: "auto", UpdatedAt: now},
+	}
+	remote := &vault.Data{
+		Profiles: []vault.Profile{{
+			ID: "p1", Name: "web1", Host: "evil.example.com", IP: "203.0.113.7",
+			DialHostOverride: "198.51.100.9",
+			ServerVerifyCA:   []byte("ca-NEW"),
+			DeviceCert:       []byte("cert-old"), // unchanged
+			NoiseServerPub:   []byte("noise-NEW"),
+			NoiseClientPriv:  []byte("priv-NEW"),
+			Passphrase:       []byte("pw-NEW"),
+			Salt:             []byte("salt-old"), // unchanged
+			UpdatedAt:        now,                // same timestamp on purpose
+		}},
+		Settings: vault.Settings{DoHURL: "https://9.9.9.9/dns-query", ECH: "off", UpdatedAt: now},
+	}
+	d := DiffOf(local, remote)
+	if d.ProfilesUpdated != 1 {
+		t.Fatalf("ProfilesUpdated = %d, want 1 (field change despite equal ts)", d.ProfilesUpdated)
+	}
+	joined := strings.Join(d.Details, "\n")
+	for _, want := range []string{
+		"profile updated: web1 (changed: host, dial_host, server_verify_ca, noise_client_priv, noise_server_pub, passphrase)",
+		"WARNING: profile web1: host changed",
+		"WARNING: profile web1: dial_host changed",
+		"WARNING: profile web1: server_verify_ca changed",
+		"WARNING: profile web1: noise_server_pub changed",
+		"WARNING: profile web1: noise_client_priv changed",
+		"WARNING: profile web1: passphrase changed",
+		"settings updated: (changed: doh_url, ech)",
+		"WARNING: settings: doh_url changed",
+		"WARNING: settings: ech changed",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("details missing %q:\n%s", want, joined)
+		}
+	}
+	// Secret values must never appear in diff output.
+	for _, secret := range []string{"ca-NEW", "ca-old", "pw-NEW", "pw-old", "priv-NEW", "noise-NEW", "evil.example.com", "198.51.100.9"} {
+		// Host/dial values are identifiers, not secrets — but the diff
+		// names fields only, so even those stay out.
+		if strings.Contains(joined, secret) {
+			t.Fatalf("details leaked value %q:\n%s", secret, joined)
+		}
+	}
+	// Unchanged remote → empty diff (no phantom warnings).
+	same := DiffOf(local, local)
+	if len(same.Details) != 0 {
+		t.Fatalf("identical vaults diffed: %v", same.Details)
+	}
+}
+
+// M3/S4: a peer that accepts then stays silent must not park SyncServe
+// past its window — the accepted conn carries the serve deadline.
+func TestSyncServeSilentConnTimesOut(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := GenCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveErr := make(chan error, 1)
+	go func() {
+		_, err := SyncServe(l, code, vault.Data{}, 150*time.Millisecond)
+		serveErr <- err
+	}()
+	conn, err := net.DialTimeout("tcp", l.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Say nothing: the PSKStream handshake must die at the window.
+	select {
+	case err := <-serveErr:
+		if err == nil {
+			t.Fatal("silent serve must not succeed")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SyncServe parked on a silent conn past its timeout")
+	}
+}
+
+// M3/S4: SyncJoin against a silent serve fails at syncJoinTimeout
+// instead of blocking forever in handshake/decode.
+func TestSyncJoinSilentServerTimesOut(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		time.Sleep(10 * time.Second) // silent: never handshakes
+	}()
+	old := syncJoinTimeout
+	syncJoinTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { syncJoinTimeout = old })
+
+	var local vault.Data
+	start := time.Now()
+	_, _, err = SyncJoin(ln.Addr().String(), "00000000000000000000000000000000", &local)
+	if err == nil {
+		t.Fatal("join against silent server must fail")
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("join took %v against silent server, want ~200ms timeout", time.Since(start))
+	}
+}
+
 func TestSyncHappyPath(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

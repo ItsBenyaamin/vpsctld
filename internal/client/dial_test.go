@@ -438,8 +438,15 @@ func signedTLSListener(t *testing.T) (port int, goodCA, wrongCA []byte) {
 	return ln.Addr().(*net.TCPAddr).Port, caPEM, wrongPEM
 }
 
-// A direct-domain profile must not trust public roots just because the dial
-// target is a DNS name; only ReverseProxy profiles opt into the system pool.
+// S1: trustSystemFor is now ONLY the wsn (Noise-carried) widening
+// predicate. A direct-domain profile must not trust public roots just
+// because the dial target is a DNS name; only ReverseProxy profiles
+// (the enrollment-time opt-in) may widen, and only on the domain leg.
+// TLS-carried transports (tcp/ws/grpc, enroll included) never consume
+// this — they pass trustSystem=false at their dial sites and stay
+// pinned to ServerVerifyCA, so a TLS-terminating front fails identity
+// there and the walk falls back to wsn, whose pinned Noise static — not
+// TLS — authenticates the origin.
 func TestTrustSystemOnlyForReverseProxy(t *testing.T) {
 	p := vault.Profile{Host: "vpn.example.com", IP: "203.0.113.10"}
 	if trustSystemFor(p, p.Host) {
@@ -447,17 +454,24 @@ func TestTrustSystemOnlyForReverseProxy(t *testing.T) {
 	}
 	p.ReverseProxy = true
 	if !trustSystemFor(p, p.Host) {
-		t.Fatal("reverse-proxy profile must accept the public front cert")
+		t.Fatal("reverse-proxy profile must accept the public front cert (wsn leg)")
 	}
 	if trustSystemFor(p, p.IP) {
 		t.Fatal("IP leg must always stay pinned-only")
+	}
+	// A dial pin never widens, even for wsn.
+	p.DialHostOverride = "198.51.100.9"
+	if trustSystemFor(p, p.Host) {
+		t.Fatal("dial-pinned profile must never widen to system roots")
 	}
 }
 
 // Trust matrix: the pin is authoritative in both modes (pinned CA accepted,
 // foreign CA rejected — the system pool must not weaken identity), and
 // trustSystem additionally merges the OS roots so a proxy's publicly-
-// trusted cert can pass on the domain leg.
+// trusted cert can pass on the domain leg. Only Noise-carried (wsn) dials
+// pass trustSystem=true (S1); TLS-carried dials always pass false and are
+// covered by the pin-only rows here.
 func TestClientTLSConfigTrustSystem(t *testing.T) {
 	port, goodCA, wrongCA := signedTLSListener(t)
 

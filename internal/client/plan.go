@@ -31,9 +31,16 @@ type leg struct {
 	// leg verifies the IP SAN and omits SNI; the domain leg verifies the
 	// domain.
 	ServerName string
-	// TrustSystem widens the TLS pool to public roots only on the
-	// proxied-domain leg, where a TLS-terminating front presents a
-	// publicly-trusted cert.
+	// TrustSystem records that this leg is the enrolled domain behind a
+	// reverse proxy (ReverseProxy profile, no dial pin) — the ONLY legs
+	// where a TLS-terminating front may present a publicly-trusted cert.
+	// It may be consumed ONLY by Noise-carried transports (wsn/wss):
+	// their server identity is the pinned Noise static end-to-end, so
+	// the front is a dumb pipe and TLS trust proves nothing. The
+	// TLS-carried transports (tcp/ws/grpc enroll+session) must NOT read
+	// it: for them the pinned ServerVerifyCA is the server identity, and
+	// widening to system roots would let anyone holding a public cert
+	// for the domain impersonate the server and read the session.
 	TrustSystem bool
 	// Proxied reports whether this leg is the enrolled DOMAIN behind a
 	// TLS-terminating front (nginx, Cloudflare) rather than the bare IP.
@@ -315,9 +322,13 @@ func isDomainDial(p vault.Profile, addr string) bool {
 	return p.Host != "" && p.Host != p.IP && addr == p.Host
 }
 
-// trustSystemFor widens the TLS pool to public roots only when the profile
-// actually says a reverse proxy fronts the domain. Direct-domain profiles
-// stay pinned to ServerVerifyCA even though they dial a DNS name.
+// trustSystemFor reports whether a Noise-carried (wsn) dial on this leg
+// may additionally accept public roots — only when the profile actually
+// says a reverse proxy fronts the domain (the enrollment-time opt-in;
+// there is no separate field and ReverseProxy is it). Direct-domain
+// profiles stay pinned to ServerVerifyCA even though they dial a DNS
+// name. TLS-carried transports ignore this entirely and always pin (see
+// leg.TrustSystem).
 func trustSystemFor(p vault.Profile, addr string) bool {
 	if p.DialPin() != "" {
 		// We are explicitly dialing an arbitrary address; never widen to

@@ -19,9 +19,11 @@ const chromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 // request carries the Noise marker (which is also the only branch allowed a
 // browser-style Origin header).
 type wsClientOptions struct {
-	Identity    string // certificate identity (leg.ServerName)
-	VerifyCA    []byte
-	Cert        *tls.Certificate
+	Identity string // certificate identity (leg.ServerName)
+	VerifyCA []byte
+	Cert     *tls.Certificate
+	// TrustSystem widens TLS to system roots + pin. Noise (wsn) dials on
+	// a reverse-proxied domain leg only (S1); plain ws must pass false.
 	TrustSystem bool
 	Noise       bool
 }

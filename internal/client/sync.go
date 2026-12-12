@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -23,6 +24,18 @@ import (
 // syncPSKInfo is the Argon2id salt label for pairing-code → PSK derivation
 // (spec §6.5).
 const syncPSKInfo = "vps-sync-v1"
+
+// maxSyncPayload bounds one joined vault body (64 MiB — the same bound
+// the one-shot transports use for a single sealed body; a vault is
+// profiles + sessions + commands, orders of magnitude smaller in
+// practice). The join side refuses anything larger instead of decoding
+// an unbounded stream a malicious or broken serve could grow forever.
+const maxSyncPayload = 64 << 20
+
+// syncJoinTimeout bounds the whole join exchange (dial is separately
+// bounded at 10s; this deadline covers the PSKStream handshake AND the
+// payload decode on the dialed conn). A variable so tests can shrink it.
+var syncJoinTimeout = time.Minute
 
 // errPairing is the stable pairing failure (spec §7) — wrong code, exhausted
 // attempts, expired window, or a single-use listener that already served its
@@ -93,7 +106,14 @@ type Diff struct {
 }
 
 // DiffOf compares local against remote for display. Updated means the same
-// profile ID exists on both sides with different content timestamps.
+// profile ID exists on both sides with different content timestamps or
+// different field values. For an existing profile the diff is field-level
+// (S5): every differing field is named, and changes to security-critical
+// fields — the pinned CA, dial/host identity, device cert/key, Noise
+// keys, passphrase/salt — are called out with a WARNING line, since a
+// silent pin/CA/key swap in a synced vault would redirect every later
+// connection. Only field NAMES are ever shown, never secret values.
+// Settings differences (incl. DoH/ECH) are named the same way.
 func DiffOf(local, remote *vault.Data) Diff {
 	var d Diff
 	locProf := map[string]vault.Profile{}
@@ -107,9 +127,25 @@ func DiffOf(local, remote *vault.Data) Diff {
 			d.Details = append(d.Details, "profile added: "+p.Name)
 			continue
 		}
-		if !p.UpdatedAt.Equal(lp.UpdatedAt) {
+		changed, critical := profileFieldChanges(lp, p)
+		if !p.UpdatedAt.Equal(lp.UpdatedAt) || len(changed) > 0 {
 			d.ProfilesUpdated++
-			d.Details = append(d.Details, "profile updated: "+p.Name)
+			line := "profile updated: " + p.Name
+			if len(changed) > 0 {
+				line += " (changed: " + strings.Join(changed, ", ") + ")"
+			}
+			d.Details = append(d.Details, line)
+			for _, f := range critical {
+				d.Details = append(d.Details, "WARNING: profile "+p.Name+": "+f+" changed — review before merging")
+			}
+		}
+	}
+	// Settings: name every differing field; DoH/ECH changes are warnings
+	// (they redirect name resolution / encrypted-client-hello policy).
+	if sc, sw := settingsFieldChanges(local.Settings, remote.Settings); len(sc) > 0 {
+		d.Details = append(d.Details, "settings updated: (changed: "+strings.Join(sc, ", ")+")")
+		for _, f := range sw {
+			d.Details = append(d.Details, "WARNING: settings: "+f+" changed — review before merging")
 		}
 	}
 	locSess := map[string]bool{}
@@ -150,6 +186,76 @@ func DiffOf(local, remote *vault.Data) Diff {
 		}
 	}
 	return d
+}
+
+// profileFieldChanges names the fields that differ between the local
+// profile lp and its remote namesake p, in declaration order, plus the
+// security-critical subset (pin/CA/key/identity material) whose change
+// on an existing profile demands an explicit warning. Byte fields are
+// compared, never printed.
+func profileFieldChanges(lp, p vault.Profile) (changed, critical []string) {
+	type field struct {
+		name     string
+		critical bool
+		diff     bool
+	}
+	fields := []field{
+		{"name", false, lp.Name != p.Name},
+		{"host", true, lp.Host != p.Host},
+		{"ip", true, lp.IP != p.IP},
+		{"reverse_proxy", false, lp.ReverseProxy != p.ReverseProxy},
+		{"ws_path", false, lp.WSPath != p.WSPath},
+		{"dial_host", true, lp.DialHostOverride != p.DialHostOverride},
+		{"port", false, lp.Port != p.Port},
+		{"server_verify_ca", true, !bytes.Equal(lp.ServerVerifyCA, p.ServerVerifyCA)},
+		{"device_key", true, !bytes.Equal(lp.DeviceKey, p.DeviceKey)},
+		{"device_cert", true, !bytes.Equal(lp.DeviceCert, p.DeviceCert)},
+		{"noise_client_priv", true, !bytes.Equal(lp.NoiseClientPriv, p.NoiseClientPriv)},
+		{"noise_server_pub", true, !bytes.Equal(lp.NoiseServerPub, p.NoiseServerPub)},
+		{"passphrase", true, !bytes.Equal(lp.Passphrase, p.Passphrase)},
+		{"salt", true, !bytes.Equal(lp.Salt, p.Salt)},
+		{"authorized_serial", true, lp.AuthorizedSerial != p.AuthorizedSerial},
+	}
+	for _, f := range fields {
+		if !f.diff {
+			continue
+		}
+		changed = append(changed, f.name)
+		if f.critical {
+			critical = append(critical, f.name)
+		}
+	}
+	return changed, critical
+}
+
+// settingsFieldChanges names differing Settings fields; the DoH/ECH
+// subset is security-critical (resolution endpoints and ECH policy).
+func settingsFieldChanges(ls, rs vault.Settings) (changed, critical []string) {
+	type field struct {
+		name     string
+		critical bool
+		diff     bool
+	}
+	fields := []field{
+		{"default_profile", false, ls.DefaultProfile != rs.DefaultProfile},
+		{"download_dir", false, ls.DownloadDir != rs.DownloadDir},
+		{"dns_mode", true, ls.DNSMode != rs.DNSMode},
+		{"doh_url", true, ls.DoHURL != rs.DoHURL},
+		{"doh_server_name", true, ls.DoHServerName != rs.DoHServerName},
+		{"doh_host", true, ls.DoHHost != rs.DoHHost},
+		{"doh_bootstrap", true, ls.DoHBootstrap != rs.DoHBootstrap},
+		{"ech", true, ls.ECH != rs.ECH},
+	}
+	for _, f := range fields {
+		if !f.diff {
+			continue
+		}
+		changed = append(changed, f.name)
+		if f.critical {
+			critical = append(critical, f.name)
+		}
+	}
+	return changed, critical
 }
 
 // clampTime guards against future-timestamp overwrite injection: stamps
@@ -265,6 +371,7 @@ func syncPSK(code string) []byte {
 // same one (already closed) so callers can print its address after return.
 func SyncServe(l net.Listener, code string, data vault.Data, timeout time.Duration) (net.Listener, error) {
 	psk := syncPSK(code)
+	deadline := time.Now().Add(timeout)
 	timer := time.AfterFunc(timeout, func() { l.Close() })
 	defer timer.Stop()
 	fails := 0
@@ -274,6 +381,11 @@ func SyncServe(l net.Listener, code string, data vault.Data, timeout time.Durati
 			// Timer or a prior close ended the window.
 			return l, fmt.Errorf("pairing expired: %w", err)
 		}
+		// Bound the WHOLE exchange (PSKStream handshake + payload write)
+		// by the serve window: the listener timer alone closed only the
+		// listener, so a silent accepted conn could park the handshake
+		// (and hold this goroutine) forever past expiry.
+		_ = conn.SetDeadline(deadline)
 		stream, err := noiseconn.PSKStream(conn, psk, false)
 		if err != nil {
 			conn.Close()
@@ -288,6 +400,8 @@ func SyncServe(l net.Listener, code string, data vault.Data, timeout time.Durati
 		l.Close()
 		payload := syncPayload{Data: data, SentAt: time.Now()}
 		err = json.NewEncoder(stream).Encode(&payload)
+		// The deadline also bounds the write above; clear nothing —
+		// the conn closes immediately either way.
 		stream.Close()
 		conn.Close()
 		return l, err
@@ -306,13 +420,22 @@ func SyncJoin(addr, code string, local *vault.Data) (vault.Data, Diff, error) {
 		return zero, Diff{}, codeAttemptsErr()
 	}
 	defer conn.Close()
+	// One deadline for handshake + decode: a serve that accepts then
+	// stalls (or trickles) cannot park the joiner forever.
+	_ = conn.SetDeadline(time.Now().Add(syncJoinTimeout))
 	stream, err := noiseconn.PSKStream(conn, syncPSK(code), true)
 	if err != nil {
 		return zero, Diff{}, codeAttemptsErr()
 	}
 	defer stream.Close()
+	// Bound the decoded body: read at most maxSyncPayload+1 plaintext
+	// bytes and refuse beyond, instead of decoding an unbounded stream.
+	raw, err := io.ReadAll(io.LimitReader(stream, maxSyncPayload+1))
+	if err != nil || len(raw) > maxSyncPayload {
+		return zero, Diff{}, codeAttemptsErr()
+	}
 	var payload syncPayload
-	if err := json.NewDecoder(stream).Decode(&payload); err != nil {
+	if err := json.Unmarshal(raw, &payload); err != nil {
 		return zero, Diff{}, codeAttemptsErr()
 	}
 	return payload.Data, DiffOf(local, &payload.Data), nil

@@ -34,6 +34,40 @@ func init() { setBranchHTTP((*Core).handleHTTPClear) }
 // cap so a budget-blocked peer cannot push unbounded memory through.
 const maxHTTPBody = 64 << 20
 
+// maxPreAuthHTTP caps concurrent unauthenticated one-shot body buffers.
+// The full body must be buffered before authentication can run: the bulk
+// put extension seals an entire staged upload (up to maxHTTPBody) into
+// the one request, and the transcript HMAC covers the whole sealed
+// payload — there is no authenticated prefix to stream from. So instead
+// of lowering the per-request cap (which would break bulk put), the
+// aggregate pre-auth memory is bounded: at most maxPreAuthHTTP bodies of
+// maxHTTPBody may be in flight at once (4 × 64 MiB = 256 MiB worst case
+// of pure garbage), held only until IK+HMAC verification completes.
+// Excess concurrent probes are rejected immediately (503, no body read,
+// no authFail burn — they never reached an authentication decision).
+// Legitimate one-shot clients are effectively serial (single session
+// slot), so 4 concurrent slots cover retries without headroom to abuse.
+const maxPreAuthHTTP = 4
+
+// acquirePreAuth takes one pre-auth body slot, or reports none free.
+// The returned release is idempotent. A nil semaphore (a Core built as a
+// struct literal in tests) means unbounded — mirroring how other Core
+// gates degrade for hand-built cores.
+func (c *Core) acquirePreAuth() (release func(), ok bool) {
+	if c.preAuthSem == nil {
+		return func() {}, true
+	}
+	select {
+	case c.preAuthSem <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-c.preAuthSem })
+		}, true
+	default:
+		return nil, false
+	}
+}
+
 // maxHTTPResponse bounds the buffered reply so a command cannot make the
 // daemon hold arbitrary output in memory before it is sealed. One-shot get
 // streams the whole offered file inside msg2, so this cap — not
@@ -110,6 +144,18 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		return
 	}
+	// S2: bound aggregate pre-auth buffering. Held from body read until
+	// the transcript HMAC verifies below (released explicitly there, and
+	// by this defer on every failure path). Rejected probes are NOT
+	// authFail'd: no authentication was attempted, and burning budget
+	// for a capacity drop would let garbage extend the block.
+	releasePreAuth, ok := c.acquirePreAuth()
+	if !ok {
+		log.Printf("pre-auth http slots full: request from %s dropped", hostOf(r.RemoteAddr))
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer releasePreAuth()
 	r.Body = http.MaxBytesReader(w, r.Body, maxHTTPBody)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -158,6 +204,11 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		c.authFail(hostOf(r.RemoteAddr)) // H1: transcript HMAC failure
 		return
 	}
+	// Authenticated (IK + transcript HMAC proven): the pre-auth slot is
+	// free the moment verification passes — the buffered body that
+	// remains is authenticated work under the session slot, not garbage
+	// buffering. The deferred release above covers all failure paths.
+	releasePreAuth()
 	// The one-shot transfer bulk extension: a put session reads its
 	// FileOffer/Chunk/Done frames from the client's leftover payload; a get
 	// session synthesizes its resume ack from the Hello (the write-only
