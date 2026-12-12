@@ -76,7 +76,7 @@ func Create(path, password string) (*Store, error) {
 	s := &Store{
 		path: path,
 		lock: lock,
-		data: Data{Profiles: []Profile{}, Sessions: []SessionRec{}},
+		data: Data{Profiles: []Profile{}},
 	}
 	ok := false
 	// Any failure after acquiring the lock must release it (and zero the key).

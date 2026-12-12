@@ -65,7 +65,7 @@ const detachSignalGrace = 300 * time.Millisecond
 // keystroke clock that gates reconnects, the TUI's reconnect notice, an
 // optional renderer for retry notices, an optional tee that
 // receives the same filtered stream written to stdout (the TUI's
-// transcript recorder), and an optional Ctrl+P command palette (set only
+// live output sink), and an optional Ctrl+P command palette (set only
 // by the TUI; a nil Palette leaves Ctrl+P for the remote, as ssh does).
 type ShellHooks struct {
 	Pinned      string
@@ -82,7 +82,7 @@ type ShellHooks struct {
 // ShellID, so the daemon reattaches the PTY it parked when the old transport
 // died; the remote shell and whatever it was running survive the blip.
 // verifier is the pre-derived 32B passphrase key (no Argon2 per connection);
-// hooks carries the pin, reconnect notice, and optional transcript tee (see
+// hooks carries the pin, reconnect notice, and optional output tee (see
 // ShellHooks).
 func Shell(ctx context.Context, p vault.Profile, verifier []byte, hooks ShellHooks) (int, error) {
 	if hooks.Notice == nil {
@@ -392,8 +392,8 @@ func runShellPumpsSrc(rw io.ReadWriteCloser, src *stdinSource, done <-chan struc
 // before a reconnect's new pump starts (no two consumers racing for the same
 // bytes). onLocal (nil-safe) fires on every local keystroke — shellLoop's
 // idle-detach clock. out is where remote output lands (nil =
-// os.Stdout); tee additionally receives the same bytes (the TUI's transcript
-// recorder) even while the palette owns the screen; palette nil leaves Ctrl+P
+// os.Stdout); tee additionally receives the same bytes (the TUI's live
+// output sink) even while the palette owns the screen; palette nil leaves Ctrl+P
 // alone for the remote.
 func runShellTimed(rw io.ReadWriteCloser, stdinCh <-chan []byte, done <-chan struct{}, onLocal func(), out io.Writer, tee io.Writer, palette *shellpalette.Config, timing shellTiming) (int, error) {
 	return runShellTimedSrc(rw, newStdinSource(stdinCh), done, onLocal, out, tee, palette, timing)
@@ -631,7 +631,7 @@ func runShellTimedSrc(rw io.ReadWriteCloser, src *stdinSource, done <-chan struc
 		case protocol.TypeStdout:
 			filtered := filter.filter(payload)
 			// The palette owns the screen while it is open; remote output
-			// still reaches the transcript tee.
+			// still reaches the output tee.
 			if !paletteActive.Load() {
 				if _, err := out.Write(filtered); err != nil {
 					return 0, err

@@ -1042,8 +1042,8 @@ func cmdPasswd(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	return 0, nil
 }
 
-// cmdPurge deletes the local vault — every profile, device private key, and
-// recorded session — after an explicit confirmation.
+// cmdPurge deletes the local vault — every profile and device private
+// key — after an explicit confirmation.
 func cmdPurge(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	fs := flag.NewFlagSet("purge", flag.ContinueOnError)
 	fs.SetOutput(stdout)
@@ -1062,7 +1062,7 @@ func cmdPurge(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 		return fail(err)
 	}
 	p := client.NewPrompter(stdin, stdout)
-	fmt.Fprintf(stdout, "this deletes %s — every profile, device private key, and session in it\n", path)
+	fmt.Fprintf(stdout, "this deletes %s — every profile and device private key in it\n", path)
 	ok, err := p.Confirm("purge the vault? [y/N] ")
 	if err != nil {
 		return fail(err)

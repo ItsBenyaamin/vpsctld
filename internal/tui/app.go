@@ -19,7 +19,6 @@ const (
 	pageBoot page = iota
 	pageHome
 	pageProfiles
-	pageSessions
 	pageSessionView
 	pageCommands
 	pageFiles
@@ -50,21 +49,6 @@ var pageDefs = map[page]pageDef{
 			}
 			return false
 		}},
-	pageSessions: {update: (*model).updateSessions,
-		view: func(m *model) string { return m.sessions.view(m) },
-		back: func(m *model) bool {
-			if m.sessions.deleteModal {
-				m.sessions.deleteModal = false
-				m.lastEsc = time.Time{} // closing a modal isn't a page step
-				return true
-			}
-			if m.sessions.filtering {
-				m.sessions.filtering = false
-				m.sessions.input.SetValue("")
-				return true
-			}
-			return false
-		}},
 	pageSessionView: {update: (*model).updateSessionView, view: func(m *model) string { return m.view.view(m) }, back: (*model).sessionBack},
 	pageCommands:    {update: (*model).updateCommands, view: func(m *model) string { return m.commands.view(m) }, back: (*model).commandsBack},
 	pageFiles:       {update: (*model).updateFiles, view: func(m *model) string { return m.files.view(m) }, back: (*model).filesBack},
@@ -85,11 +69,10 @@ var navItems = []navItem{
 	{label: "New Run", digit: '2'},
 	{label: "Commands", digit: '3'},
 	{label: "Files", digit: '4'},
-	{label: "Sessions", digit: '5'},
-	{label: "Sync", digit: '6'},
-	{label: "Settings", digit: '7'},
-	{label: "Profiles", digit: '8'},
-	{label: "Quit", digit: '9'},
+	{label: "Sync", digit: '5'},
+	{label: "Settings", digit: '6'},
+	{label: "Profiles", digit: '7'},
+	{label: "Quit", digit: '8'},
 }
 
 // model is the root TUI state (one page at a time).
@@ -100,7 +83,6 @@ type model struct {
 	page           page
 	boot           bootState
 	profiles       profilesState
-	sessions       sessionsState
 	view           sessionViewState
 	files          filesState
 	commands       commandsState
@@ -183,7 +165,7 @@ func verifierFor(p vault.Profile) []byte {
 }
 
 // openQuitConfirm raises the quit-confirmation modal (sidebar Quit, digit
-// 9, or ctrl+c outside a session).
+// 8, or ctrl+c outside a session).
 func (m *model) openQuitConfirm() {
 	m.quitConfirm = true
 	m.quitSel = newSelect("quit vpsctl?", "Cancel", "Quit")
@@ -193,8 +175,7 @@ func (m *model) openQuitConfirm() {
 // rendered in the content pane) instead of swallowing it (M8b): a silently
 // lost save looks exactly like a successful one until the next unlock.
 // Callers that must only report success after a good save (settings.go)
-// check the error themselves; recordSession uses the status notice because
-// goHome clears pageErr right after it runs.
+// check the error themselves.
 func (m *model) saveStore() {
 	if m.store == nil {
 		return
@@ -353,7 +334,7 @@ func (m *model) updateGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	}
 	// tab: path completion, nothing else. Focus does NOT toggle here — tab
 	// collided with too many pages to stay a global binding. The sidebar is
-	// reached with esc (one esc lands home with it focused) or a 1–9 digit.
+	// reached with esc (one esc lands home with it focused) or a digit.
 	// On Boot and the session REPL tab is left to the page, so the live
 	// shell keeps its own completion.
 	if (msg.Type == tea.KeyTab || msg.Type == tea.KeyShiftTab) && canNav {
@@ -387,7 +368,7 @@ func (m *model) updateGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			m.cycleProfile(1)
 			return m, nil, true
 		}
-		// Digit shortcuts 1–9 (sidebar-only; content inputs keep digits).
+		// Digit shortcuts 1–8 (sidebar-only; content inputs keep digits).
 		if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 {
 			if i := navIndexByDigit(msg.Runes[0]); i >= 0 {
 				m.sidebarCursor = i
@@ -527,12 +508,6 @@ func (m *model) activateNav(idx int) (tea.Model, tea.Cmd) {
 	case "Files":
 		m.beginFiles()
 		m.page = pageFiles
-		m.contentFocused = true
-	case "Sessions":
-		m.sessions.filter = ""
-		m.sessions.filtering = false
-		m.sessions.cursor = 0
-		m.page = pageSessions
 		m.contentFocused = true
 	case "Sync":
 		m.beginSync()

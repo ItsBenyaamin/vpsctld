@@ -174,6 +174,10 @@ vpsctl get --profile laptop /var/log/syslog ./syslog
   `--zip-mode merge` (keep existing extras) or `--zip-mode replace` (swap
   the whole folder) is passed; the default is `--zip-mode refuse`.
 
+Shell/run output is shown live only and is never stored — there is no
+session history. In the TUI, `Esc` leaves a session immediately, without
+prompting.
+
 ### Saved commands
 
 The TUI can store command templates (sidebar **Commands**, digit `3`), global

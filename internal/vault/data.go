@@ -104,20 +104,6 @@ func (p Profile) WSPathOrDefault() string {
 	return p.WSPath
 }
 
-// SessionRec is a recorded session. Transcript holds stdout only — stdin is
-// never recorded.
-type SessionRec struct {
-	ID          string    `json:"id"`
-	ProfileID   string    `json:"profile_id"`
-	Kind        string    `json:"kind"` // shell|run|put|get
-	Name        string    `json:"name"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	Transcript  []byte    `json:"transcript_b64"`
-	ExitCode    int       `json:"exit_code"`
-	TransferLog []string  `json:"transfer_log,omitempty"`
-}
-
 // Command is a saved command template. ProfileID empty means global; Deleted
 // is a tombstone so a LAN sync with a peer that still has the command cannot
 // resurrect it. Cmd uses {name} placeholders (internal/cmdtmpl).
@@ -150,19 +136,16 @@ type Settings struct {
 
 // Data is the vault body.
 type Data struct {
-	Profiles []Profile    `json:"profiles"`
-	Sessions []SessionRec `json:"sessions"`
-	Commands []Command    `json:"commands"`
-	Settings Settings     `json:"settings"`
+	Profiles []Profile `json:"profiles"`
+	Commands []Command `json:"commands"`
+	Settings Settings  `json:"settings"`
 }
 
-// Clone deep-copies the vault body, including every byte slice and session
-// log, so a snapshot can be read by a sync goroutine while the TUI edits the
-// live store.
+// Clone deep-copies the vault body, including every byte slice, so a
+// snapshot can be read by a sync goroutine while the TUI edits the live store.
 func (d Data) Clone() Data {
 	out := Data{
 		Profiles: make([]Profile, len(d.Profiles)),
-		Sessions: make([]SessionRec, len(d.Sessions)),
 		Commands: append([]Command(nil), d.Commands...),
 		Settings: d.Settings,
 	}
@@ -175,11 +158,6 @@ func (d Data) Clone() Data {
 		p.Passphrase = append([]byte(nil), p.Passphrase...)
 		p.Salt = append([]byte(nil), p.Salt...)
 		out.Profiles[i] = p
-	}
-	for i, r := range d.Sessions {
-		r.Transcript = append([]byte(nil), r.Transcript...)
-		r.TransferLog = append([]string(nil), r.TransferLog...)
-		out.Sessions[i] = r
 	}
 	return out
 }

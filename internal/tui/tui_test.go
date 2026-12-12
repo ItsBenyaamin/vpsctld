@@ -89,7 +89,7 @@ func TestNavSettingsThenEscBackHome(t *testing.T) {
 	path := newTestVault(t, nil)
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("7")
+	tm.Type("6")
 	waitFor(t, tm, "Download directory")
 	tm.Send(tea.KeyMsg{Type: tea.KeyEsc})
 	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
@@ -180,7 +180,7 @@ func TestSettingsDownloadDirSaves(t *testing.T) {
 	})
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("7")
+	tm.Type("6")
 	tm.Send(tea.KeyMsg{Type: tea.KeyDown})
 	tm.Send(tea.KeyMsg{Type: tea.KeyDown})
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
@@ -197,42 +197,11 @@ func TestSettingsDownloadDirSaves(t *testing.T) {
 
 	tm2, _ := newTestModel(t, path)
 	boot(t, tm2)
-	tm2.Type("7")
+	tm2.Type("6")
 	tm2.Send(tea.KeyMsg{Type: tea.KeyDown})
 	tm2.Send(tea.KeyMsg{Type: tea.KeyDown})
 	tm2.Send(tea.KeyMsg{Type: tea.KeyEnter})
 	waitFor(t, tm2, "/tmp/newdl")
-}
-
-func TestSessionsListAndFilter(t *testing.T) {
-	now := time.Now().UTC()
-	path := newTestVault(t, func(d *vault.Data) {
-		d.Sessions = []vault.SessionRec{
-			{ID: "1", Name: "alpha-backup", Kind: "run",
-				CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour)},
-			{ID: "2", Name: "beta-run", Kind: "shell",
-				CreatedAt: now, UpdatedAt: now},
-		}
-	})
-	tm, _ := newTestModel(t, path)
-	boot(t, tm)
-	tm.Type("5")
-	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
-		return bytes.Contains(b, []byte("alpha-backup")) && bytes.Contains(b, []byte("beta-run"))
-	}, teatest.WithDuration(3*time.Second))
-	tm.Type("/")
-	tm.Type("beta")
-	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
-	tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
-	fm := tm.FinalModel(t, teatest.WithFinalTimeout(2*time.Second))
-	m := fm.(*model)
-	if m.sessions.filter != "beta" {
-		t.Fatalf("filter = %q, want %q", m.sessions.filter, "beta")
-	}
-	visible := m.sessions.visible(m.store.Data().Sessions)
-	if len(visible) != 1 || visible[0].Name != "beta-run" {
-		t.Fatalf("visible = %v, want only beta-run", visible)
-	}
 }
 
 // TestProfilesPageSwitchAddEditDelete: the sidebar Profiles page lists all
@@ -254,8 +223,8 @@ func TestProfilesPageSwitchAddEditDelete(t *testing.T) {
 	m.store = st
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 
-	// Sidebar entry (index 7) lands on the page, cursor on the active one.
-	nm, _ := m.activateNav(7)
+	// Sidebar entry (index 6) lands on the page, cursor on the active one.
+	nm, _ := m.activateNav(6)
 	m = nm.(*model)
 	if m.page != pageProfiles {
 		t.Fatalf("page = %v, want pageProfiles", m.page)
@@ -281,7 +250,7 @@ func TestProfilesPageSwitchAddEditDelete(t *testing.T) {
 	}
 
 	// Back to Profiles: d/Enter(Cancel) keeps, d/Down/Enter deletes db.
-	nm, _ = m.activateNav(7)
+	nm, _ = m.activateNav(6)
 	m = nm.(*model)
 	if m.profiles.cursor != 1 {
 		t.Fatalf("cursor = %d, want 1 (active db)", m.profiles.cursor)
@@ -317,68 +286,11 @@ func TestProfilesPageSwitchAddEditDelete(t *testing.T) {
 	}
 }
 
-// TestSessionsDeleteConfirms: d opens a Cancel-first confirm (the old bare
-// y no longer deletes); only Delete removes the selected session, Esc cancels.
-func TestSessionsDeleteConfirms(t *testing.T) {
-	now := time.Now().UTC()
-	path := newTestVault(t, func(d *vault.Data) {
-		d.Sessions = []vault.SessionRec{
-			{ID: "1", Name: "alpha-backup", Kind: "run",
-				CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour)},
-			{ID: "2", Name: "beta-run", Kind: "shell",
-				CreatedAt: now, UpdatedAt: now},
-		}
-	})
-	m := newModel(path)
-	st, err := vault.Open(path, testPass)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.store = st
-	m.page = pageSessions
-	m.contentFocused = true
-
-	// y is inert now.
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	if m.sessions.deleteModal || len(m.store.Data().Sessions) != 2 {
-		t.Fatalf("y: modal=%v sessions=%d, want no modal and 2 sessions", m.sessions.deleteModal, len(m.store.Data().Sessions))
-	}
-
-	// d opens the confirm; Enter on Cancel keeps everything.
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
-	if !m.sessions.deleteModal {
-		t.Fatal("d should open the delete confirm")
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.sessions.deleteModal || len(m.store.Data().Sessions) != 2 {
-		t.Fatal("Cancel should close without deleting")
-	}
-
-	// d, move to Delete, Enter → newest (beta-run) removed.
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if got := len(m.store.Data().Sessions); got != 1 {
-		t.Fatalf("sessions = %d, want 1 after delete", got)
-	}
-	if got := m.store.Data().Sessions[0].Name; got != "alpha-backup" {
-		t.Fatalf("remaining = %q, want alpha-backup", got)
-	}
-
-	// Esc cancels the confirm without deleting.
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.sessions.deleteModal || m.page != pageSessions || len(m.store.Data().Sessions) != 1 {
-		t.Fatalf("esc: modal=%v page=%v sessions=%d, want closed/still here/1", m.sessions.deleteModal, m.page, len(m.store.Data().Sessions))
-	}
-}
-
 func TestSyncServeCodeFormat(t *testing.T) {
 	path := newTestVault(t, nil)
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("6")
+	tm.Type("5")
 	waitFor(t, tm, "Serve")
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // select Serve (default)
 	tm.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
@@ -420,10 +332,10 @@ func TestSyncServeStartsOnEnter(t *testing.T) {
 	m.sync.stopServe()
 }
 
-// TestTranscriptOSC52Filter is the sessionview filter unit test:
+// TestOutputSinkOSC52Filter is the sessionview filter unit test:
 // BEL-terminated and ST-terminated OSC 52 sequences are stripped; benign CSI
 // (SGR color) passes through untouched.
-func TestTranscriptOSC52Filter(t *testing.T) {
+func TestOutputSinkOSC52Filter(t *testing.T) {
 	cases := []struct {
 		name string
 		in   string
@@ -435,23 +347,22 @@ func TestTranscriptOSC52Filter(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rec := newTranscriptRecorder()
+			rec := newOutputSink()
 			if _, err := rec.Write([]byte(c.in)); err != nil {
 				t.Fatalf("write: %v", err)
 			}
 			if got := string(rec.Bytes()); got != c.want {
-				t.Fatalf("transcript = %q, want %q", got, c.want)
+				t.Fatalf("output = %q, want %q", got, c.want)
 			}
 		})
 	}
 }
 
-// TestTranscriptStdinNeverRecorded is the direction test: keystrokes
-// typed into the REPL input (the local→remote
-// direction) must never appear in the entry transcript recorders, which
-// only ever receive bytes copied conn→local stdout — and the vault record
-// must not contain them either.
-func TestTranscriptStdinNeverRecorded(t *testing.T) {
+// TestRunInputNotInOutputSink is the direction test: keystrokes
+// typed into the REPL input (the local→remote direction) must never
+// appear in the entry output sinks, which only ever receive bytes
+// copied conn→local stdout for live display.
+func TestRunInputNotInOutputSink(t *testing.T) {
 	path := newTestVault(t, func(d *vault.Data) {
 		d.Profiles = []vault.Profile{{ID: "p", Name: "p", Host: "h.example.com"}}
 		d.Settings.DefaultProfile = "p"
@@ -472,16 +383,16 @@ func TestTranscriptStdinNeverRecorded(t *testing.T) {
 	for _, r := range "supersecret" {
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // submit → entry with recorder
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // submit → entry with sink
 	if len(m.view.entries) != 1 {
 		t.Fatalf("entries = %d, want 1", len(m.view.entries))
 	}
 	m.Update(runOutputMsg{epoch: m.view.epoch, idx: 0, data: []byte("prompt: ")})
-	if bytes.Contains(m.view.entries[0].rec.Bytes(), []byte("supersecret")) {
-		t.Fatal("stdin bytes reached the entry recorder")
+	if bytes.Contains(m.view.entries[0].sink.Bytes(), []byte("supersecret")) {
+		t.Fatal("stdin bytes reached the entry sink")
 	}
-	if !bytes.Contains(m.view.entries[0].rec.Bytes(), []byte("prompt: ")) {
-		t.Fatal("stdout bytes missing from the entry recorder")
+	if !bytes.Contains(m.view.entries[0].sink.Bytes(), []byte("prompt: ")) {
+		t.Fatal("stdout bytes missing from the entry sink")
 	}
 	// The REPL renders command blocks: top Esc hint, $ cmd, output below.
 	v := m.view.view(m)
@@ -494,15 +405,6 @@ func TestTranscriptStdinNeverRecorded(t *testing.T) {
 	m.Update(entryDoneMsg{epoch: m.view.epoch, idx: 0, code: 2})
 	if !strings.Contains(m.view.view(m), "[exit 2]") {
 		t.Fatal("failed command should show [exit 2]")
-	}
-	// The vault record is stdout-only too.
-	m.recordSession()
-	sessions := m.store.Data().Sessions
-	if len(sessions) != 1 {
-		t.Fatalf("sessions = %d, want 1", len(sessions))
-	}
-	if bytes.Contains(sessions[0].Transcript, []byte("supersecret")) {
-		t.Fatalf("recorded transcript = %q, want stdout only", sessions[0].Transcript)
 	}
 }
 
@@ -669,9 +571,9 @@ func TestSelectStateMove(t *testing.T) {
 func TestQuitConfirmTransition(t *testing.T) {
 	m := newModel("unused.vps")
 	m.page = pageHome
-	m.sidebarCursor = 8 // Quit (no Home entry — digits stay 1–9)
+	m.sidebarCursor = 7 // Quit (no Home entry — digits stay 1–8)
 	m.contentFocused = false
-	nm, _ := m.activateNav(8)
+	nm, _ := m.activateNav(7)
 	m = nm.(*model)
 	if !m.quitConfirm {
 		t.Fatal("activateNav(Quit) should set quitConfirm")
@@ -690,8 +592,8 @@ func TestQuitConfirmTransition(t *testing.T) {
 func TestQuitConfirmModal(t *testing.T) {
 	m := newModel("unused.vps")
 	m.page = pageHome
-	m.sidebarCursor = 8 // Quit
-	nm, cmd := m.activateNav(8)
+	m.sidebarCursor = 7 // Quit
+	nm, cmd := m.activateNav(7)
 	m = nm.(*model)
 	if !m.quitConfirm {
 		t.Fatal("activateNav(Quit) should open the quit modal")
@@ -900,10 +802,10 @@ func TestRedrawCmd(t *testing.T) {
 	}
 }
 
-// TestSessionCloseAsksToSave: Esc with recorded content opens the save
-// prompt — Save records the session, Don't save leaves none, Esc dismisses
-// the prompt; an empty session leaves silently.
-func TestSessionCloseAsksToSave(t *testing.T) {
+// TestSessionEscLeavesDirectly: Esc in a session (with or without
+// entries) leaves immediately for Home — output is display-only, so
+// there is no save prompt and nothing is stored.
+func TestSessionEscLeavesDirectly(t *testing.T) {
 	path := newTestVault(t, func(d *vault.Data) {
 		d.Profiles = []vault.Profile{{ID: "p", Name: "p", Host: "h.example.com"}}
 		d.Settings.DefaultProfile = "p"
@@ -913,54 +815,23 @@ func TestSessionCloseAsksToSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer st.Close()
 	m.store = st
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 
-	// Recorded content → the prompt appears.
+	// Entries present: Esc still leaves straight away.
 	m.beginSessionView(svRun)
 	m.appendEntry("uptime")
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if !m.view.saveModal {
-		t.Fatal("esc with entries should open the save prompt")
-	}
-	// Esc dismisses the prompt and stays in the session.
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.view.saveModal || m.page != pageSessionView {
-		t.Fatalf("esc on prompt: modal=%v page=%v, want dismissed and still in session", m.view.saveModal, m.page)
-	}
-	// Reopen and save with s.
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if !m.view.saveModal {
-		t.Fatal("prompt should reopen")
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
 	if m.page != pageHome {
-		t.Fatalf("page = %v, want home after save", m.page)
-	}
-	if got := len(st.Data().Sessions); got != 1 {
-		t.Fatalf("sessions = %d, want 1 recorded", got)
+		t.Fatalf("esc with entries: page=%v, want home (no prompt)", m.page)
 	}
 
-	// Don't save with n records nothing.
+	// Empty session: same silent exit.
 	m.beginSessionView(svRun)
-	m.appendEntry("id")
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if !m.view.saveModal {
-		t.Fatal("second session should prompt")
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
 	if m.page != pageHome {
-		t.Fatalf("page = %v, want home", m.page)
-	}
-	if got := len(st.Data().Sessions); got != 1 {
-		t.Fatalf("sessions = %d, want still 1 (don't save)", got)
-	}
-
-	// Nothing recorded → no prompt at all.
-	m.beginSessionView(svRun)
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.view.saveModal || m.page != pageHome {
-		t.Fatalf("empty session: modal=%v page=%v, want silent exit", m.view.saveModal, m.page)
+		t.Fatalf("empty session esc: page=%v, want home", m.page)
 	}
 }
 
@@ -1024,14 +895,14 @@ func TestCtrlBTogglesSidebar(t *testing.T) {
 	m.width, m.height = 100, 30
 	m.page = pageHome
 
-	if !m.sidebarVisible || !strings.Contains(m.layout("CONTENT"), "Sessions") {
+	if !m.sidebarVisible || !strings.Contains(m.layout("CONTENT"), "Profiles") {
 		t.Fatal("sidebar should start visible")
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
 	if m.sidebarVisible {
 		t.Fatal("ctrl+b should hide the sidebar")
 	}
-	if strings.Contains(m.layout("CONTENT"), "Sessions") {
+	if strings.Contains(m.layout("CONTENT"), "Profiles") {
 		t.Fatal("hidden layout still renders the menu")
 	}
 	// The invisible cursor must not swallow nav keys (Enter would fire the
@@ -1044,7 +915,7 @@ func TestCtrlBTogglesSidebar(t *testing.T) {
 		t.Fatalf("pane width = %d, want %d with the sidebar hidden", got, m.width-4)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
-	if !m.sidebarVisible || !strings.Contains(m.layout("CONTENT"), "Sessions") {
+	if !m.sidebarVisible || !strings.Contains(m.layout("CONTENT"), "Profiles") {
 		t.Fatal("second ctrl+b should restore the sidebar")
 	}
 
@@ -1091,104 +962,8 @@ func TestEscStepsBackInWizard(t *testing.T) {
 	}
 }
 
-// TestSessionsEscClosesFilter: esc while filtering clears the filter input
-// and returns to the list — does not exit the page.
-func TestSessionsEscClosesFilter(t *testing.T) {
-	path := newTestVault(t, nil)
-	m := newModel(path)
-	st, err := vault.Open(path, testPass)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.store = st
-	m.page = pageSessions
-	m.sessions.filtering = true
-	m.sessions.input = newInput("filter", false)
-	m.sessions.input.SetValue("beta")
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.sessions.filtering {
-		t.Fatal("esc should close the filter input")
-	}
-	if m.page != pageSessions {
-		t.Fatalf("esc closing filter should stay on pageSessions, got %d", m.page)
-	}
-}
-
-// TestSessionContinueEscBackToList: Enter on a session opens the continued
-// REPL (transcript + input); esc steps back to the sessions list, not Home.
-func TestSessionContinueEscBackToList(t *testing.T) {
-	path := newTestVault(t, func(d *vault.Data) {
-		d.Sessions = append(d.Sessions, vault.SessionRec{
-			ID: "s1", Kind: "run", Name: "echo hi",
-			CreatedAt: nowUTC(), UpdatedAt: nowUTC(), Transcript: []byte("hi\n"),
-		})
-	})
-	m := newModel(path)
-	st, err := vault.Open(path, testPass)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.store = st
-	m.page = pageSessions
-	m.contentFocused = true
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.page != pageSessionView {
-		t.Fatalf("enter: page=%d, want pageSessionView", m.page)
-	}
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	if !strings.Contains(m.View(), "hi") {
-		t.Fatal("continued session should render the prior transcript")
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.page != pageSessions {
-		t.Fatalf("esc from continue: page=%d, want pageSessions", m.page)
-	}
-}
-
-// TestContinueDialsOnFirstCommand: a continued shell session opens with
-// no dialog; the first Enter raises the protocol dialog (shell has no
-// REPL — every Enter opens a shell handover once a target is chosen).
-func TestContinueDialsOnFirstCommand(t *testing.T) {
-	path := newTestVault(t, func(d *vault.Data) {
-		d.Profiles = append(d.Profiles,
-			vault.Profile{ID: "p0", Name: "p0", Host: "other.example", Port: 1},
-			vault.Profile{ID: "p1", Name: "p1", Host: "h.example", Port: 19996},
-		)
-		d.Settings.DefaultProfile = "p0"
-		d.Sessions = append(d.Sessions, vault.SessionRec{
-			ID: "s1", ProfileID: "p1", Kind: "shell", Name: "uptime",
-			CreatedAt: nowUTC(), UpdatedAt: nowUTC(), Transcript: []byte("up 3 days\n"),
-		})
-	})
-	m := newModel(path)
-	st, err := vault.Open(path, testPass)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.store = st
-	m.page = pageSessions
-	m.contentFocused = true
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.page != pageSessionView {
-		t.Fatalf("enter: page=%d, want pageSessionView", m.page)
-	}
-	if m.view.mode != svShell {
-		t.Fatalf("mode=%d, want svShell (kind=shell)", m.view.mode)
-	}
-	if m.view.dialPhase != dialNone {
-		t.Fatal("continue should open with no dialog")
-	}
-	if got := st.Data().Settings.DefaultProfile; got != "p1" {
-		t.Fatalf("DefaultProfile=%q, want session's profile p1", got)
-	}
-	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.view.dialPhase != dialProto {
-		t.Fatalf("first Enter: dialPhase=%d, want dialProto", m.view.dialPhase)
-	}
-}
-
 // Shell mode has no REPL: typed runes never reach a textinput, and the
-// handover result files the transcript into its entry and resets state
+// handover result files the captured output into its entry sink and resets state
 // (prog == nil in tests — Restore is skipped, never panics).
 func TestShellHandoverState(t *testing.T) {
 	m := newModel("unused.vps")
@@ -1201,13 +976,13 @@ func TestShellHandoverState(t *testing.T) {
 		t.Fatalf("shell input = %q, want empty (no REPL)", got)
 	}
 	idx := m.appendEntry("(shell)")
-	m.Update(handoverDoneMsg{epoch: 7, idx: idx, code: 3, transcript: []byte("up 3 days\n")})
+	m.Update(handoverDoneMsg{epoch: 7, idx: idx, code: 3, output: []byte("up 3 days\n")})
 	e := m.view.entries[idx]
 	if !e.done || e.code != 3 {
 		t.Fatalf("entry = done:%v code:%d, want done/3", e.done, e.code)
 	}
-	if got := string(e.rec.Bytes()); got != "up 3 days\n" {
-		t.Fatalf("transcript = %q", got)
+	if got := string(e.sink.Bytes()); got != "up 3 days\n" {
+		t.Fatalf("output = %q", got)
 	}
 	if m.view.busy {
 		t.Fatal("busy should clear after handover")
@@ -1292,7 +1067,7 @@ func TestSettingsProfileEditSaves(t *testing.T) {
 	})
 	tm, _ := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("7")                            // Settings
+	tm.Type("6")                            // Settings
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // Profile
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter}) // IP (first field)
 	for i := 0; i < len("1.2.3.4"); i++ {
@@ -1330,7 +1105,7 @@ func TestSettingsProfileDialHostAndToggle(t *testing.T) {
 	})
 	tm, m := newTestModel(t, path)
 	boot(t, tm)
-	tm.Type("7")
+	tm.Type("6")
 	// Settings → Profile.
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
 	waitFor(t, tm, "Dial host")

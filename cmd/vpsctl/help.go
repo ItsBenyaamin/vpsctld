@@ -121,8 +121,8 @@ COMMANDS
   sync        Sync two vaults over the LAN (serve on one side, join on
               the other). No server involved.
 
-  purge       Delete the local vault — every profile, device private
-              key, and session. Asks for confirmation and prints the
+  purge       Delete the local vault — every profile and device
+              private key. Asks for confirmation and prints the
               exact path first.
 
   version     Print the version.

@@ -9,7 +9,7 @@ package client
 //     hyperlink injection. The C1 forms (0x90/0x98/0x9b/0x9d/0x9e/0x9f) are
 //     handled too, so an 8-bit control cannot bypass the filter.
 //   - DEC private-mode CSI toggles (ESC [ ? … h|l): dropped whole for non-PTY
-//     output (`run` results, recorded transcripts) — bracketed paste, focus
+//     output (`run` results, TUI live output) — bracketed paste, focus
 //     reporting, alt-screen and flow-control modes belong to the local
 //     operator, never to remote stdout. A live PTY shell (newPTYFilter) passes
 //     them through instead: full-screen programs cannot function without

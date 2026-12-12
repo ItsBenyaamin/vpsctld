@@ -14,17 +14,11 @@ func sampleData() Data {
 			AuthorizedSerial: "77",
 			UpdatedAt:        time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		}},
-		Sessions: []SessionRec{{
-			ID: "s1", ProfileID: "p1", Kind: "put", Name: "/etc/hosts",
-			CreatedAt:  time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC),
-			Transcript: []byte("1024 bytes\n"), ExitCode: 0,
-			TransferLog: []string{"put /etc/hosts 1024B sha256=ab…"},
-		}},
 		Settings: Settings{DefaultProfile: "p1", DownloadDir: "/home/u/dl"},
 	}
 }
 
-// Round-trip with nested profiles+sessions preserves every field.
+// Round-trip with nested profiles preserves every field.
 func TestExportRejectsEmptyPassphrase(t *testing.T) {
 	if _, err := Export(sampleData(), ""); err == nil {
 		t.Fatal("empty export passphrase accepted")

@@ -26,8 +26,8 @@ const syncPSKInfo = "vps-sync-v1"
 
 // maxSyncPayload bounds one joined vault body (64 MiB — the same bound
 // the one-shot transports use for a single sealed body; a vault is
-// profiles + sessions + commands, orders of magnitude smaller in
-// practice). The join side refuses anything larger instead of decoding
+// profiles + commands, orders of magnitude smaller in practice). The
+// join side refuses anything larger instead of decoding
 // an unbounded stream a malicious or broken serve could grow forever.
 const maxSyncPayload = 64 << 20
 
@@ -115,7 +115,6 @@ func FormatCode(code string) string {
 type Diff struct {
 	ProfilesAdded   int
 	ProfilesUpdated int
-	SessionsAdded   int
 	CommandsAdded   int
 	CommandsUpdated int
 	Details         []string
@@ -162,16 +161,6 @@ func DiffOf(local, remote *vault.Data) Diff {
 		d.Details = append(d.Details, "settings updated: (changed: "+strings.Join(sc, ", ")+")")
 		for _, f := range sw {
 			d.Details = append(d.Details, "WARNING: settings: "+f+" changed — review before merging")
-		}
-	}
-	locSess := map[string]bool{}
-	for _, s := range local.Sessions {
-		locSess[s.ID] = true
-	}
-	for _, s := range remote.Sessions {
-		if !locSess[s.ID] {
-			d.SessionsAdded++
-			d.Details = append(d.Details, "session added: "+s.Name)
 		}
 	}
 	locCmd := map[string]vault.Command{}
@@ -283,31 +272,9 @@ func clampTime(t, now time.Time) time.Time {
 	return t
 }
 
-// mergeTranscripts keeps the longer side when one transcript extends the
-// other (re-sync of an unchanged session), else concatenates so no recorded
-// bytes are lost.
-func mergeTranscripts(a, b []byte) []byte {
-	if len(a) == 0 {
-		return b
-	}
-	if len(b) == 0 {
-		return a
-	}
-	if bytes.Equal(a, b) {
-		return a
-	}
-	if bytes.HasPrefix(b, a) {
-		return b
-	}
-	if bytes.HasPrefix(a, b) {
-		return a
-	}
-	return append(append([]byte(nil), a...), b...)
-}
-
 // Merge combines a (local) and b (incoming) under the rules:
-// profiles by ID with later clamped UpdatedAt winning, sessions unioned by
-// ID with transcripts never lost, settings from the later side. Timestamps
+// profiles by ID with later clamped UpdatedAt winning, commands by ID
+// likewise, settings from the later side. Timestamps
 // further than 5 minutes in the future are clamped before comparison so an
 // injected future stamp cannot overwrite a real one.
 func Merge(a, b vault.Data, now time.Time) vault.Data {
@@ -325,26 +292,6 @@ func Merge(a, b vault.Data, now time.Time) vault.Data {
 		}
 		if clampTime(p.UpdatedAt, now).After(clampTime(out.Profiles[i].UpdatedAt, now)) {
 			out.Profiles[i] = p
-		}
-	}
-	sidx := map[string]int{}
-	out.Sessions = append([]vault.SessionRec{}, a.Sessions...)
-	for i, s := range out.Sessions {
-		sidx[s.ID] = i
-	}
-	for _, s := range b.Sessions {
-		i, ok := sidx[s.ID]
-		if !ok {
-			out.Sessions = append(out.Sessions, s)
-			continue
-		}
-		cur := out.Sessions[i]
-		s.Transcript = mergeTranscripts(cur.Transcript, s.Transcript)
-		if clampTime(s.UpdatedAt, now).After(clampTime(cur.UpdatedAt, now)) {
-			out.Sessions[i] = s
-		} else {
-			cur.Transcript = s.Transcript
-			out.Sessions[i] = cur
 		}
 	}
 	cidx := map[string]int{}

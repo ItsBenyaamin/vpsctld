@@ -50,11 +50,6 @@ func TestVaultRoundTrip(t *testing.T) {
 	}
 	s.Data().Profiles = append(s.Data().Profiles, testProfile())
 	s.Data().Settings.DefaultProfile = "p1"
-	s.Data().Sessions = append(s.Data().Sessions, SessionRec{
-		ID: "s1", ProfileID: "p1", Kind: "run", Name: "uptime",
-		CreatedAt:  time.Date(2026, 10, 9, 12, 30, 0, 0, time.UTC),
-		Transcript: []byte("load average: 0.1\n"), ExitCode: 0,
-	})
 	want := marshalData(t, s.Data())
 	if err := s.Save(); err != nil {
 		t.Fatalf("Save: %v", err)

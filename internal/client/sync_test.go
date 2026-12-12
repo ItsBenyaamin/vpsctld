@@ -1,7 +1,6 @@
 package client
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"net"
@@ -52,10 +51,6 @@ func TestMergeTable(t *testing.T) {
 	prof := func(id string, upd time.Time) vault.Profile {
 		return vault.Profile{ID: id, Name: id, UpdatedAt: upd}
 	}
-	sess := func(id string, upd time.Time, tr []byte) vault.SessionRec {
-		return vault.SessionRec{ID: id, UpdatedAt: upd, Transcript: tr}
-	}
-
 	t.Run("conflict newer wins", func(t *testing.T) {
 		a := vault.Data{Profiles: []vault.Profile{prof("p1", now.Add(-time.Hour))}}
 		b := vault.Data{Profiles: []vault.Profile{prof("p1", now)}}
@@ -71,28 +66,6 @@ func TestMergeTable(t *testing.T) {
 		m := Merge(a, b, now)
 		if !m.Profiles[0].UpdatedAt.Equal(now) {
 			t.Fatalf("clamped future stamp must not win: %+v", m.Profiles[0])
-		}
-	})
-
-	t.Run("session union", func(t *testing.T) {
-		a := vault.Data{Sessions: []vault.SessionRec{sess("s1", now, []byte("a"))}}
-		b := vault.Data{Sessions: []vault.SessionRec{sess("s2", now, []byte("b"))}}
-		m := Merge(a, b, now)
-		if len(m.Sessions) != 2 {
-			t.Fatalf("want union of 2, got %d", len(m.Sessions))
-		}
-	})
-
-	t.Run("no lost transcripts", func(t *testing.T) {
-		a := vault.Data{Sessions: []vault.SessionRec{sess("s1", now, []byte("hello "))}}
-		b := vault.Data{Sessions: []vault.SessionRec{sess("s1", now.Add(time.Minute), []byte("hello world"))}}
-		m := Merge(a, b, now)
-		if len(m.Sessions) != 1 {
-			t.Fatalf("want 1 session, got %d", len(m.Sessions))
-		}
-		tr := m.Sessions[0].Transcript
-		if !bytes.Contains(tr, []byte("hello ")) || !bytes.Contains(tr, []byte("world")) {
-			t.Fatalf("transcript lost bytes: %q", tr)
 		}
 	})
 
@@ -290,7 +263,6 @@ func TestSyncHappyPath(t *testing.T) {
 	now := time.Now()
 	served := vault.Data{
 		Profiles: []vault.Profile{{ID: "p1", Name: "web1", Host: "10.0.0.5", UpdatedAt: now}},
-		Sessions: []vault.SessionRec{{ID: "s1", Name: "boot", UpdatedAt: now, Transcript: []byte("ok\n")}},
 	}
 	serveErr := make(chan error, 1)
 	go func() {
@@ -309,11 +281,11 @@ func TestSyncHappyPath(t *testing.T) {
 	if len(remote.Profiles) != 1 || remote.Profiles[0].ID != "p1" {
 		t.Fatalf("remote = %+v", remote.Profiles)
 	}
-	if diff.ProfilesAdded != 1 || diff.SessionsAdded != 1 {
+	if diff.ProfilesAdded != 1 {
 		t.Fatalf("diff = %+v", diff)
 	}
 	m := Merge(local, remote, time.Now())
-	if len(m.Profiles) != 2 || len(m.Sessions) != 1 {
+	if len(m.Profiles) != 2 {
 		t.Fatalf("merged = %+v", m)
 	}
 	// SyncJoin must not mutate local (confirm/merge is the caller's job).

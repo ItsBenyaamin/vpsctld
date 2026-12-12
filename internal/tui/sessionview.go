@@ -8,7 +8,6 @@ import (
 	"io"
 	"math/rand"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -28,9 +27,9 @@ const (
 	svRun
 )
 
-// Dial-dialog phases (shared by shell and run; replay skips them).
+// Dial-dialog phases (shared by shell and run).
 const (
-	dialNone  = iota // not in dial (replay, or after dial completes)
+	dialNone  = iota // not in dial (after dial completes)
 	dialAddr         // address: auto / ip / domain
 	dialProto        // protocol: auto first, then transports
 )
@@ -48,7 +47,7 @@ const (
 // error below that, `[exit N]` only when the command failed.
 type cmdEntry struct {
 	cmd  string
-	rec  *transcriptRecorder
+	sink *outputSink
 	err  string
 	code int
 	done bool
@@ -59,15 +58,11 @@ type cmdEntry struct {
 // stderr into stdout frames, so command errors appear in the output).
 // Connection state is probe-based: after dial we run a cheap `true` probe
 // (real connection logs), and a disconnected shell reconnects on the next
-// command. The input line is stdin and never reaches a transcript
-// recorder.
+// command. The input line is stdin and never reaches an output sink.
+// Output is shown live only and never stored.
 type sessionViewState struct {
 	mode svMode
-	seed []byte // prior transcript (continue from the sessions list)
 	name string
-
-	// openedFromSessions: esc returns to the sessions list, not Home.
-	openedFromSessions bool
 
 	// Per-invocation dial (address + protocol), filled by the dialog.
 	dialPhase int
@@ -95,10 +90,6 @@ type sessionViewState struct {
 	// Disconnect confirm (ctrl+c inside a session).
 	disconnectModal bool
 	disconnectSel   selectState
-
-	// Save prompt on close (Esc): ask before dropping the session.
-	saveModal bool
-	saveSel   selectState
 }
 
 // sendWaitTerminal posts a TERMINAL message (connect/entry/handover done)
@@ -131,7 +122,7 @@ type connectDoneMsg struct {
 	err   error
 }
 
-// runOutputMsg carries remote stdout bytes into an entry recorder.
+// runOutputMsg carries remote stdout bytes into an entry sink.
 type runOutputMsg struct {
 	epoch int
 	idx   int
@@ -146,14 +137,14 @@ type entryDoneMsg struct {
 }
 
 // handoverDoneMsg: client.Shell returned after a terminal handover. The
-// transcript arrives as a plain byte slice — buf was local to the shell
-// goroutine, so the tea loop can append it to the recorder race-free.
+// captured output arrives as a plain byte slice — buf was local to the shell
+// goroutine, so the tea loop can append it to the sink race-free.
 type handoverDoneMsg struct {
-	epoch      int
-	idx        int
-	code       int
-	err        error
-	transcript []byte
+	epoch  int
+	idx    int
+	code   int
+	err    error
+	output []byte
 }
 
 func (s *sessionViewState) modeLabel() string {
@@ -217,9 +208,6 @@ func (s *sessionViewState) view(m *model) string {
 	if s.disconnectModal {
 		return m.dialog(s.disconnectSel.inner())
 	}
-	if s.saveModal {
-		return m.dialog(s.saveSel.inner())
-	}
 	if s.palette != nil {
 		return s.palette.view(m)
 	}
@@ -233,14 +221,8 @@ func (s *sessionViewState) view(m *model) string {
 	}
 	cols, rows := m.paneSize()
 	// Body only — the header (title + hints) sits outside the tail-fit so
-	// it is never scrolled away. Prior transcript (continue) renders first.
+	// it is never scrolled away.
 	var b strings.Builder
-	if len(s.seed) > 0 {
-		b.Write(s.seed)
-		if s.seed[len(s.seed)-1] != '\n' {
-			b.WriteByte('\n')
-		}
-	}
 	switch s.connState {
 	case connIdle:
 		if s.mode == svShell {
@@ -275,7 +257,7 @@ func (s *sessionViewState) view(m *model) string {
 	for i := range s.entries {
 		e := &s.entries[i]
 		b.WriteString("$ " + e.cmd + "\n")
-		if out := e.rec.Bytes(); len(out) > 0 {
+		if out := e.sink.Bytes(); len(out) > 0 {
 			b.Write(out)
 			if out[len(out)-1] != '\n' {
 				b.WriteByte('\n')
@@ -343,7 +325,7 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.awaitMsg()
 		}
 		if msg.idx >= 0 && msg.idx < len(m.view.entries) {
-			_, _ = m.view.entries[msg.idx].rec.Write(msg.data)
+			_, _ = m.view.entries[msg.idx].sink.Write(msg.data)
 		}
 		return m, m.awaitMsg()
 	case entryDoneMsg:
@@ -388,8 +370,8 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.idx >= 0 && msg.idx < len(m.view.entries) {
 			e := &m.view.entries[msg.idx]
-			if len(msg.transcript) > 0 {
-				_, _ = e.rec.Write(msg.transcript)
+			if len(msg.output) > 0 {
+				_, _ = e.sink.Write(msg.output)
 			}
 			e.done = true
 			e.code = msg.code
@@ -407,9 +389,6 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if m.view.disconnectModal {
 			return m.updateDisconnect(msg)
-		}
-		if m.view.saveModal {
-			return m.updateSavePrompt(msg)
 		}
 		if m.view.palette != nil {
 			return m.updateRunPalette(msg)
@@ -483,8 +462,8 @@ func (m *model) launchCommand(cmd string, clearInput bool) (tea.Model, tea.Cmd) 
 		m.view.pendingCmd = cmd
 		return m, nil
 	}
-	// Continue (opened from the sessions list) primes no dial dialogs —
-	// the first command opens them, then connects and runs.
+	// A fresh run session primes no dial dialogs — the first command
+	// opens them, then connects and runs.
 	if m.view.connect == "" && m.view.connState == connIdle {
 		m.view.pendingCmd = cmd
 		m.primeDial()
@@ -494,10 +473,10 @@ func (m *model) launchCommand(cmd string, clearInput bool) (tea.Model, tea.Cmd) 
 	return m, tea.Batch(m.runEntry(idx), m.awaitMsg())
 }
 
-// appendEntry adds a `$ cmd` block with a fresh recorder and marks the
-// REPL busy until entryDoneMsg lands.
+// appendEntry adds a `$ cmd` block with a fresh output sink and marks
+// the REPL busy until entryDoneMsg lands.
 func (m *model) appendEntry(cmd string) int {
-	m.view.entries = append(m.view.entries, cmdEntry{cmd: cmd, rec: newTranscriptRecorder()})
+	m.view.entries = append(m.view.entries, cmdEntry{cmd: cmd, sink: newOutputSink()})
 	m.view.busy = true
 	return len(m.view.entries) - 1
 }
@@ -560,8 +539,8 @@ func dialTarget(p vault.Profile, connect string) string {
 }
 
 // runEntry executes the entry's command through client.Run; stdout lands
-// in the entry recorder via runOutputMsg (never directly — the tea loop
-// owns the recorder).
+// in the entry sink via runOutputMsg (never directly — the tea loop
+// owns the sink).
 func (m *model) runEntry(idx int) tea.Cmd {
 	p, ok := m.selectedProfile()
 	if !ok {
@@ -622,8 +601,9 @@ func (m *model) redrawCmd() tea.Cmd {
 // (2026-10-18 shell handover): ReleaseTerminal restores the real
 // terminal (cooked, no alt-screen), client.Shell runs raw-mode on the
 // actual stdin/stdout with reconnect-inside, and handoverDoneMsg restores
-// the TUI and files the transcript into the "(shell)" entry. The shell
-// goroutine only touches its local buf — the tea loop owns the recorder.
+// the TUI and files the captured output into the "(shell)" entry's sink
+// for live display. The shell goroutine only touches its local buf —
+// the tea loop owns the sink.
 // Notice/OnReconnect stay silent: ssh prints nothing either, and notices
 // would land on the user's real terminal mid-session.
 func (m *model) beginHandover() (tea.Model, tea.Cmd) {
@@ -682,7 +662,7 @@ func (m *model) beginHandover() (tea.Model, tea.Cmd) {
 			}),
 			Palette: palette,
 		})
-		sendWaitTerminal(ch, handoverDoneMsg{epoch: epoch, idx: idx, code: code, err: err, transcript: buf.Bytes()})
+		sendWaitTerminal(ch, handoverDoneMsg{epoch: epoch, idx: idx, code: code, err: err, output: buf.Bytes()})
 		return nil
 	}, m.awaitMsg())
 }
@@ -743,34 +723,6 @@ func (m *model) updateDisconnect(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// updateSavePrompt handles the save-session confirm raised on Esc. Both
-// choices exit the session; Esc dismisses the prompt and stays.
-func (m *model) updateSavePrompt(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if msg.Type == tea.KeyEsc {
-		m.view.saveModal = false
-		m.lastEsc = time.Time{} // closing a modal isn't a page step
-		return m, nil
-	}
-	if msg.Type == tea.KeyRunes {
-		switch strings.ToLower(string(msg.Runes)) {
-		case "s":
-			m.closeSession(true)
-			return m, nil
-		case "n":
-			m.closeSession(false)
-			return m, nil
-		}
-	}
-	if m.view.saveSel.move(msg) {
-		return m, nil
-	}
-	if msg.Type == tea.KeyEnter {
-		m.closeSession(m.view.saveSel.chosen() != "Don't save")
-		return m, nil
-	}
-	return m, nil
-}
-
 // disconnectSession aborts the in-flight probe/run and marks the REPL
 // disconnected; entries stay on screen and the next command reconnects.
 // No-op before dial completes (nothing to abort).
@@ -801,8 +753,8 @@ func (m *model) needsAddrChoice() bool {
 }
 
 // primeDial opens the address (if the profile has both) or protocol
-// dialog for a fresh connection. Continue defers this until the first
-// command; New Shell/Run raise it immediately.
+// dialog for a fresh connection. New Run defers this until the first
+// command; New Shell raises it immediately.
 func (m *model) primeDial() {
 	if m.needsAddrChoice() {
 		m.view.dialPhase = dialAddr
@@ -843,37 +795,18 @@ func (m *model) beginSessionView(mode svMode) tea.Cmd {
 	return m.redrawCmd()
 }
 
-// endSessionView records the session (if commands ran) and returns to
-// the Home dashboard.
-func (m *model) endSessionView() {
+// closeSession leaves the session view. Output was display-only, so
+// there is nothing to save: Esc leaves directly, without prompting.
+func (m *model) closeSession() {
 	if m.view.cancel != nil {
 		m.view.cancel()
 		m.view.cancel = nil
 	}
-	m.recordSession()
 	m.goHome()
-}
-
-// closeSession leaves the session view, recording the transcript only when
-// the user asked to save; a continued session returns to the sessions list.
-func (m *model) closeSession(save bool) {
-	if m.view.cancel != nil {
-		m.view.cancel()
-		m.view.cancel = nil
-	}
-	m.view.saveModal = false
-	if save {
-		m.recordSession()
-	}
-	m.goHome()
-	if m.view.openedFromSessions {
-		m.page = pageSessions
-		m.contentFocused = true
-	}
 }
 
 // sessionBack steps the session view back one phase; always handled —
-// dialogs step back, the REPL/replay exits the page.
+// dialogs step back, the REPL exits the page.
 func (m *model) sessionBack() bool {
 	if m.view.palette != nil {
 		m.view.palette = nil
@@ -885,79 +818,19 @@ func (m *model) sessionBack() bool {
 		m.lastEsc = time.Time{} // closing a modal isn't a page step
 		return true
 	}
-	if m.view.saveModal {
-		m.view.saveModal = false
-		m.lastEsc = time.Time{}
-		return true
-	}
 	switch m.view.dialPhase {
 	case dialProto:
 		if m.needsAddrChoice() {
 			m.view.dialPhase = dialAddr
 			return true
 		}
-		m.endSessionView()
+		m.closeSession()
 		return true
 	case dialAddr:
-		m.endSessionView()
+		m.closeSession()
 		return true
 	}
-	// REPL: esc asks whether to save before closing. Nothing recorded yet
-	// (no commands ran) → leave silently.
-	if len(m.view.entries) > 0 {
-		m.view.saveModal = true
-		m.view.saveSel = newSelect("save session?", "Save", "Don't save")
-		m.lastEsc = time.Time{} // opening a modal isn't a page step
-		return true
-	}
-	m.closeSession(false)
+	// REPL: Esc leaves directly — output is display-only, never stored.
+	m.closeSession()
 	return true
-}
-
-// recordSession persists the run/shell transcript as a vault SessionRec.
-// : stdout only — command lines are stdin and never recorded.
-func (m *model) recordSession() {
-	if m.store == nil || len(m.view.entries) == 0 {
-		return
-	}
-	p, ok := m.selectedProfile()
-	if !ok {
-		return
-	}
-	kind := "run"
-	if m.view.mode == svShell {
-		kind = "shell"
-	}
-	var buf bytes.Buffer
-	var code int
-	for i := range m.view.entries {
-		e := &m.view.entries[i]
-		if out := e.rec.Bytes(); len(out) > 0 {
-			buf.Write(out)
-			if out[len(out)-1] != '\n' {
-				buf.WriteByte('\n')
-			}
-		}
-		if e.done {
-			code = e.code
-		}
-	}
-	name := strings.TrimSpace(m.view.entries[0].cmd)
-	if name == "" {
-		name = kind
-	}
-	rec := vault.SessionRec{
-		ID: strconv.FormatInt(time.Now().UnixNano(), 10), ProfileID: p.ID,
-		Kind: kind, Name: name,
-		CreatedAt: nowUTC(), UpdatedAt: nowUTC(),
-		Transcript: buf.Bytes(),
-		ExitCode:   code,
-	}
-	d := m.store.Data()
-	d.Sessions = append(d.Sessions, rec)
-	if err := m.store.Save(); err != nil {
-		// Status notice, not pageErr: every caller goes home/leaves the
-		// page right after recording, and goHome clears pageErr (M8b).
-		m.notice = "could not save session: " + err.Error()
-	}
 }
