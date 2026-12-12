@@ -65,7 +65,7 @@ func putHTTP(ctx context.Context, p vault.Profile, verifier []byte, src io.ReadS
 	// plaintext and identical for every dial address; only the Response
 	// frame (keyed to the handshake transcript) and the sealing differ
 	// per attempt. Build the suffix once and let the per-address builder
-	// re-seal it under a fresh ephemeral (M1) instead of replaying the
+	// re-seal it under a fresh ephemeral instead of replaying the
 	// first attempt's sealed body — a replay would hit the server's
 	// seen-cache as a 409 auth failure on the failover leg.
 	var suffix bytes.Buffer
@@ -162,7 +162,7 @@ func postOneShot(ctx context.Context, p vault.Profile, body []byte) ([]byte, err
 
 // postOneShotBuild is postOneShot with a per-address body builder: build is
 // invoked once per dial target so every attempt carries a fresh Noise
-// ephemeral (M1) instead of replaying byte-identical msg1 bytes — a replay
+// ephemeral instead of replaying byte-identical msg1 bytes — a replay
 // would be answered by the server's seen-cache (409) even when the first
 // address never reached it. build also returns the attempt's Finish, bound
 // to that attempt's handshake, and Finish runs HERE, inside the walk: a
@@ -319,7 +319,7 @@ func getHTTP(ctx context.Context, p vault.Profile, verifier []byte, remotePath, 
 	if err != nil {
 		return err
 	}
-	// M1: a fresh handshake (and Response over its transcript) per dial
+	// a fresh handshake (and Response over its transcript) per dial
 	// address; postOneShotBuild invokes build once per target.
 	build := func() ([]byte, func([]byte) ([]byte, error), error) {
 		co, err := newClientOneShot(p, verifier)
@@ -351,7 +351,7 @@ func getHTTP(ctx context.Context, p vault.Profile, verifier []byte, remotePath, 
 // predictedDownloadDest resolves a directory download destination before
 // the offer is known: localPath must be an existing directory, and the
 // destination is the sanitized filepath.Base(remotePath) joined under it
-// — the name the server offers for a regular-file get (see getHTTP).
+// the name the server offers for a regular-file get (see getHTTP).
 // ok=false when localPath is not a directory or the base is not a safe
 // plain name, in which case callers keep the legacy offset-0 behavior.
 func predictedDownloadDest(remotePath, localPath string) (string, bool) {

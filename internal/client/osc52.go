@@ -1,7 +1,7 @@
 package client
 
 // oscFilter strips clipboard/title/hyperlink rewrite sequences from a byte
-// stream on every output path (spec §4.14), and — for output that does not
+// stream on every output path, and — for output that does not
 // drive a live PTY — terminal mode reconfiguration as well (M-2):
 //
 //   - OSC, DCS, APC, PM and SOS strings are dropped on every path,
@@ -25,7 +25,7 @@ package client
 // stream ends are dropped rather than emitted.
 
 // newPTYFilter returns the live-shell filter: OSC sequences are still
-// stripped (spec §4.14), but DEC private-mode CSI toggles pass through so
+// stripped, but DEC private-mode CSI toggles pass through so
 // interactive full-screen programs keep working (M-2 residual risk, see the
 // oscFilter comment). Used when the shell owns the raw terminal (standalone
 // `vpsctl shell`).
@@ -34,7 +34,7 @@ func newPTYFilter() *oscFilter {
 }
 
 // NewTUIFilter returns the filter for output rendered inside the TUI REPL
-// (spec §4.14): OSC is stripped, every CSI except SGR color (ESC [ … m) is
+// : OSC is stripped, every CSI except SGR color (ESC [ … m) is
 // swallowed, and carriage returns are dropped — the REPL pane is a
 // line-based view inside bubbletea's alt-screen, so cursor moves,
 // alt-screen toggles, and DEC private modes from the remote would corrupt
@@ -71,7 +71,7 @@ const (
 	oscC1Lead    // saw 0xC2 inside a control string — possible UTF-8 ST
 )
 
-// c1 handles one C1 control byte (raw or the low byte of a UTF-8 C2 pair).
+// c1 handles one C1 control byte (raw or the low byte of a UTF-8 pair).
 // CSI is reconstructed for live PTY/TUI modes; strings are swallowed.
 func (f *oscFilter) c1(b byte, out *[]byte) {
 	switch b {
@@ -109,7 +109,7 @@ func (f *oscFilter) filter(p []byte) []byte {
 			switch {
 			case b == 0x1b:
 				f.state = oscEsc
-			case b == 0xc2: // UTF-8 lead for U+0080..U+009F
+			case b == 0xc2: // UTF-8 lead for U+0080.U+009F
 				f.state = utf8C1Lead
 			case b >= 0x80 && b <= 0x9f: // raw C1 control
 				f.c1(b, &out)

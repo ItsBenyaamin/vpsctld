@@ -303,7 +303,7 @@ func TestEmptyVaultPasswordRejected(t *testing.T) {
 	}
 }
 
-// Long passphrases are SHA-512-prehashed before bcrypt (spec §4.9) — never
+// Long passphrases are SHA-512-prehashed before bcrypt — never
 // silently truncated at 72 bytes.
 func TestLongPassphrase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "vault.vpv")

@@ -69,7 +69,7 @@ func zipDestination(dest, mode string) error {
 
 // extractZip unpacks archive into dest under mode ("" refuse, "merge",
 // "replace") and returns the number of files written. Entries are
-// validated before touching the filesystem — absolute paths and ".."
+// validated before touching the filesystem — absolute paths and "."
 // escapes are refused (zip-slip), symlinks and special files are refused —
 // and the total uncompressed size is capped (zip-bomb). Extraction lands in
 // a hidden sibling directory first, so dest is never half-written.
@@ -93,7 +93,7 @@ func extractZip(ctx context.Context, archive, dest, mode string, maxBytes int64)
 		return 0, errors.New("cannot check destination")
 	}
 
-	// N9: the replace backup is a DETERMINISTIC sibling of dest (below),
+	// the replace backup is a DETERMINISTIC sibling of dest (below),
 	// so a crash between the two renames leaves a known path the next
 	// replace can clear. Clearing it here — at entry, in replace mode
 	// only — is safe under the daemon's single-session invariant:
@@ -131,7 +131,7 @@ func extractZip(ctx context.Context, archive, dest, mode string, maxBytes int64)
 			return 0, errors.New("cannot create destination folder")
 		}
 	case mode == "replace":
-		// oldDest was pre-cleaned at entry (N9): the previous tmp+".old"
+		// oldDest was pre-cleaned at entry: the previous tmp+".old"
 		// here was dead code — tmp is a fresh MkdirTemp, so tmp+".old"
 		// could never pre-exist — and a crash still orphaned the renamed
 		// tree under a random name nobody could find again.
@@ -307,7 +307,7 @@ func ensureDir(root, rel string) error {
 
 // zipEntryPath validates one archive entry name and returns it as a local
 // relative path. Anything that is absolute or escapes the extraction root is
-// refused (zip-slip), including Windows-authored "..\" spellings.
+// refused (zip-slip), including Windows-authored ".\" spellings.
 func zipEntryPath(name string) (string, error) {
 	name = strings.TrimSuffix(name, "/")
 	if name == "" || strings.ContainsRune(name, 0) {

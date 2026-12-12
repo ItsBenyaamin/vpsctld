@@ -18,7 +18,7 @@ import (
 // cert with the new SAN. This is the supported way to change the advertised
 // domain/IP without a full re-init: the CA and every device stay valid, and
 // a following `vpsctld enroll-file` re-emits the public bootstrap with the
-// new address (design review 2026-10-11).
+// new address.
 func Renew(dataDir, host, ip string) error {
 	cfg, err := config.Load(dataDir)
 	if err != nil {

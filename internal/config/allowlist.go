@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// AddDevice appends or updates an allowlist entry (spec §5.3):
+// AddDevice appends or updates an allowlist entry:
 // same key → replace (idempotent re-enroll); same name + different key →
-// reject so a name collision can never silently evict an existing device (M4).
+// reject so a name collision can never silently evict an existing device.
 func (s *Server) AddDevice(d Device) error {
 	for i := range s.Authorized {
 		e := &s.Authorized[i]
@@ -35,7 +35,7 @@ func (s *Server) AddDevice(d Device) error {
 	return nil
 }
 
-// Revoke removes a device by name (spec §5.1 — immediate effect).
+// Revoke removes a device by name (immediate effect).
 func (s *Server) Revoke(name string) error {
 	before := len(s.Authorized)
 	s.Authorized = slices.DeleteFunc(s.Authorized, func(d Device) bool {

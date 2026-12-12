@@ -10,7 +10,7 @@ import (
 	"vpscontroller/internal/config"
 )
 
-// The interactive wizard (design review 2026-10-11) must accept a default
+// The interactive wizard must accept a default
 // for every prompt on a bare newline, and the values must reach the same
 // config the flag path produces. Feeding only newlines exercises exactly
 // that: whatever the flag defaults are must be what gets written.

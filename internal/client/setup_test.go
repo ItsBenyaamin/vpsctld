@@ -23,11 +23,11 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// fixturePass satisfies the ≥16-char passphrase policy (spec §4.13).
+// fixturePass satisfies the ≥16-char passphrase policy.
 const fixturePass = "correct horse battery staple"
 
 // setupFixture is a live enrollment server + its public enroll file, with
-// the file's ports rewritten to the ephemeral listener (plan T18 tests).
+// the file's ports rewritten to the ephemeral listener (tests).
 type setupFixture struct {
 	dir      string
 	enroll   string
@@ -99,7 +99,7 @@ func setupOnce(t *testing.T, fx *setupFixture, name, vaultPW string) {
 	}
 }
 
-// TestSetupHappyPath (plan T18 test 1): vault 0600, reopens with the chosen
+// TestSetupHappyPath (test 1): vault 0600, reopens with the chosen
 // password, profile carries the enroll file's host/port + a signed cert.
 func TestSetupHappyPath(t *testing.T) {
 	fx := startSetupFixture(t)
@@ -134,7 +134,7 @@ func TestSetupHappyPath(t *testing.T) {
 	}
 }
 
-// TestSetupWrongPassphrase (plan T18 test 2): the enrollment file cannot be
+// TestSetupWrongPassphrase (test 2): the enrollment file cannot be
 // decrypted with a wrong passphrase, so setup fails locally and no vault is
 // written.
 func TestSetupWrongPassphrase(t *testing.T) {
@@ -150,7 +150,7 @@ func TestSetupWrongPassphrase(t *testing.T) {
 	}
 }
 
-// TestSetupMissingEnrollFile (plan T18 test 3): error carries the exact path.
+// TestSetupMissingEnrollFile (test 3): error carries the exact path.
 func TestSetupMissingEnrollFile(t *testing.T) {
 	useTempConfigDir(t)
 	missing := filepath.Join(t.TempDir(), "nope.enroll")
@@ -161,7 +161,7 @@ func TestSetupMissingEnrollFile(t *testing.T) {
 	}
 }
 
-// TestSetupAddWrongVaultPassword (plan T18 test 4): --add against an
+// TestSetupAddWrongVaultPassword (test 4): --add against an
 // existing vault with the wrong unlock password → "wrong password", data
 // untouched.
 func TestSetupAddWrongVaultPassword(t *testing.T) {
@@ -183,7 +183,7 @@ func TestSetupAddWrongVaultPassword(t *testing.T) {
 	}
 }
 
-// TestSetupAddSecondProfile (plan T18 test 5): --add appends; the first
+// TestSetupAddSecondProfile (test 5): --add appends; the first
 // profile is preserved.
 func TestSetupAddSecondProfile(t *testing.T) {
 	fx := startSetupFixture(t)
@@ -204,8 +204,8 @@ func TestSetupAddSecondProfile(t *testing.T) {
 	}
 }
 
-// TestSetupGroupReadableVault (plan T18 test 6): Open refuses the vault
-// before any KDF work (spec §6.1 exact wording).
+// TestSetupGroupReadableVault (test 6): Open refuses the vault
+// before any KDF work (exact wording).
 func TestSetupGroupReadableVault(t *testing.T) {
 	fx := startSetupFixture(t)
 	useTempConfigDir(t)
@@ -221,7 +221,7 @@ func TestSetupGroupReadableVault(t *testing.T) {
 	}
 }
 
-// TestRenewCertRoundTrip (spec §5.1.1/H5 — plan T18 renew subcommand check):
+// TestRenewCertRoundTrip (/ — renew subcommand check):
 // the client re-signs its own cert over an authenticated session; the serial
 // (and therefore the allowlist entry) is unchanged and sessions still work.
 func TestRenewCertRoundTrip(t *testing.T) {
@@ -242,7 +242,7 @@ func TestRenewCertRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("renew: %v", err)
 	}
-	// Renewal keeps serial + key and only refreshes validity (H5) — a
+	// Renewal keeps serial + key and only refreshes validity — a
 	// same-second renew legitimately returns identical bytes.
 	oldCert, err := x509.ParseCertificate(mustPEM(t, old, "CERTIFICATE"))
 	if err != nil {
@@ -483,7 +483,7 @@ func mustPEM(t *testing.T, pemBytes []byte, blockType string) []byte {
 }
 
 // TestRenewCSRUsesExistingKey: the renewal CSR must carry the SAME device
-// key (no key regeneration — H5 keeps serial + pubkey).
+// key (no key regeneration — keeps serial + pubkey).
 func TestRenewCSRUsesExistingKey(t *testing.T) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

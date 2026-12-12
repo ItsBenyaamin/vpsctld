@@ -13,7 +13,7 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// sessionsState: list + substring filter (plan T20 test asserts filter and
+// sessionsState: list + substring filter (test asserts filter and
 // visible()).
 type sessionsState struct {
 	cursor    int

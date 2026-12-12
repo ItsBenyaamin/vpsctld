@@ -19,7 +19,7 @@ import (
 	"vpscontroller/internal/config"
 )
 
-// InitOptions configures Init (plan Task 4).
+// InitOptions configures Init.
 type InitOptions struct {
 	DataDir             string
 	Host                string
@@ -46,7 +46,7 @@ type InitOptions struct {
 // alphabet is the generator's base32 alphabet (≈120 bits over 24 chars).
 const alphabet = "abcdefghijklmnopqrstuvwxyz234567"
 
-// GenPassphrase returns 24 random base32 chars (~120 bits, spec §4.13).
+// GenPassphrase returns 24 random base32 chars (~120 bits).
 func GenPassphrase() (string, error) {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
@@ -67,7 +67,7 @@ func VerifyPassphrasePolicy(p string) error {
 	return nil
 }
 
-// FingerprintHex returns the SHA-256 of b as lowercase hex (spec §5.2.6).
+// FingerprintHex returns the SHA-256 of b as lowercase hex.
 func FingerprintHex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

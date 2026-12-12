@@ -20,7 +20,7 @@ import (
 // presence for every normal session — certless peers never reach a handler.
 // Callers that never accept enrollment pass true (RequireAndVerifyClientCert).
 //
-// Session resumption is disabled (spec §7) so a resumed session can never
+// Session resumption is disabled so a resumed session can never
 // skip client-certificate re-verification.
 func tlsServerConfig(dataDir string, requireClientCert bool) (*tls.Config, error) {
 	keys := filepath.Join(dataDir, "keys")

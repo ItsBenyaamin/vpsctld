@@ -255,7 +255,7 @@ func TestRetryRunCancelled(t *testing.T) {
 	}
 }
 
-// TestExitCode pins the CLI exit-class map (spec §7) used by vpsctl.
+// TestExitCode pins the CLI exit-class map used by vpsctl.
 func TestExitCode(t *testing.T) {
 	for _, tc := range []struct {
 		err  error

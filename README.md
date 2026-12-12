@@ -407,7 +407,7 @@ domain continues the walk; an identity failure on the IP stops it.
   `--bind 127.0.0.1`). Shell and file transfer work through `wsn`.
   Grey-cloud (DNS only) keeps SNI passthrough and the TLS transports.
 - **nginx terminating:** forward the upgrade explicitly with the `location
-  /ws` block above, and use the upgrade-gated recipe in §10.1 so a plain
+  /ws` block above, and use the upgrade-gated recipe so a plain
   probe never reaches the daemon.
 
 With `--bind 127.0.0.1`, the one-shot `http` transport and the direct-IP

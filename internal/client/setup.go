@@ -21,8 +21,8 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// buildCSR creates a self-signed PKCS#10 for an existing device key (spec
-// §5.3) — used by both first-run setup and H5 certificate renewal.
+// buildCSR creates a self-signed PKCS#10 for an existing device key,
+// used by both first-run setup and certificate renewal.
 func buildCSR(priv ed25519.PrivateKey, name string) ([]byte, error) {
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: name},
@@ -70,7 +70,7 @@ func certSerialHex(certPEM []byte) (string, error) {
 	return fmt.Sprintf("%032x", c.SerialNumber), nil
 }
 
-// SetupOpts configures Setup (spec §6.2, H3 fingerprint verification).
+// SetupOpts configures Setup (fingerprint verification).
 type SetupOpts struct {
 	EnrollPath       string // empty → prompt
 	Fingerprint      string // expected CA fingerprint; requires NoiseFingerprint
@@ -86,7 +86,6 @@ type SetupOpts struct {
 // Setup runs first-run (or --add) enrollment: enroll file (decrypted with
 // the connection passphrase) → H3 fingerprint check → device name → vault
 // password → CSR enrollment over any protocol → profile stored 0600
-// (spec §5.3, §6.2).
 func Setup(o SetupOpts) error {
 	out := o.Stdout
 	if out == nil {
@@ -207,7 +206,7 @@ func setupTarget(o SetupOpts, p *Prompter, out io.Writer) (setupPlan, error) {
 	fmt.Fprintf(out, "Noise fingerprint:  %s\n", noiseFP)
 	// Show the address we are about to dial BEFORE asking for secrets: a
 	// wrong or unreachable target is the single most common setup failure,
-	// and it is silent without this line (design review 2026-10-11).
+	// and it is silent without this line.
 	// Both addresses present and no --connect pin: assume nothing, ask the
 	// operator which one to dial. The enroll file's own ordering is a guess
 	// (reverse-proxy → domain first), and a domain that resolves elsewhere
@@ -303,8 +302,8 @@ func askDialAddress(p *Prompter, out io.Writer, host, ip string) (string, error)
 
 // EnrollProfile runs the CSR enrollment core (keys → CSR → server enroll →
 // serial) and returns the ready-to-store profile. Shared by `vpsctl setup`
-// and the TUI enrollment wizard (plan T20) — the private key never leaves
-// this machine (spec §5.3).
+// and the TUI enrollment wizard — the private key never leaves
+// this machine.
 func EnrollProfile(e *pki.EnrollFile, connPass, deviceName, connect string) (vault.Profile, error) {
 	_, devPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

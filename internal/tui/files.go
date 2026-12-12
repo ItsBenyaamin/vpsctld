@@ -62,9 +62,9 @@ type filesState struct {
 	started   time.Time
 	err       string // failure reason shown on the result screen
 
-	// ctx/cancel scope the running zip/transfer (M5): abandoning the page
+	// ctx/cancel scope the running zip/transfer: abandoning the page
 	// or closing the app cancels the context instead of leaving an
-	// uncancellable context.Background() transfer running behind the UI.
+	// uncancellable context.Background transfer running behind the UI.
 	ctx    context.Context
 	cancel context.CancelFunc
 }
@@ -205,7 +205,7 @@ func (s *filesState) discardArchive() {
 
 // beginFiles resets the wizard to the direction select.
 func (m *model) beginFiles() {
-	m.files.cancelTransfer() // abandoning the wizard aborts its transfer (M5)
+	m.files.cancelTransfer() // abandoning the wizard aborts its transfer
 	m.files.discardArchive()
 	m.files = filesState{
 		step:   filesDir,
@@ -693,7 +693,7 @@ func (m *model) progressWidth() int {
 }
 
 // progressLine renders a bar plus percentage, byte counts and the average
-// rate: "██████████░░░░░░░░░░  50%  10.0/20.0 MiB  8.1 MiB/s".
+// rate: "██████████░░░░░░░░░░ 50% 10.0/20.0 MiB 8.1 MiB/s".
 func progressLine(done, total int64, started time.Time, width int) string {
 	if total <= 0 {
 		return valueStyle.Render(humanBytes(done)) + dimStyle.Render(" transferred")

@@ -128,7 +128,7 @@ func (w *partialErrWriter) Write(p []byte) (int, error) {
 	return 0, errors.New("boom")
 }
 
-// N3: a flush interrupted mid-frame must NOT requeue that frame whole —
+// a flush interrupted mid-frame must NOT requeue that frame whole —
 // its prefix already reached the (dead) transport, so a whole-frame replay
 // on the next attachment would duplicate the prefix. The frame is dropped
 // (counted in drops), later frames stay queued, and the sink detaches.

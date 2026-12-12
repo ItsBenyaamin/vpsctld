@@ -23,7 +23,7 @@ import (
 
 // detachByte (Ctrl+]) closes the connection and stops the loop: the
 // server SIGHUPs the remote shell (kill-on-disconnect), exactly like
-// closing an ssh connection — the caller returns to its prompt (spec §4.9).
+// closing an ssh connection — the caller returns to its prompt.
 const detachByte = 0x1d
 
 // paletteByte is Ctrl+P: intercepted only when a palette config is set, so
@@ -63,7 +63,7 @@ const detachSignalGrace = 300 * time.Millisecond
 
 // ShellHooks are shellLoop's extension points: pinned transport, the
 // keystroke clock that gates reconnects, the TUI's reconnect notice, an
-// optional renderer for retry notices (spec §6.3), an optional tee that
+// optional renderer for retry notices, an optional tee that
 // receives the same filtered stream written to stdout (the TUI's
 // transcript recorder), and an optional Ctrl+P command palette (set only
 // by the TUI; a nil Palette leaves Ctrl+P for the remote, as ssh does).
@@ -76,7 +76,7 @@ type ShellHooks struct {
 	Palette     *shellpalette.Config
 }
 
-// Shell runs the interactive PTY session (spec §5.7, §6.3): auto-failover
+// Shell runs the interactive PTY session: auto-failover
 // across protocols, reconnect with backoff (max 10 attempts, only while a
 // keystroke landed in the last 10 minutes). A reconnect presents the same
 // ShellID, so the daemon reattaches the PTY it parked when the old transport
@@ -279,7 +279,7 @@ func (s *stdinSource) recvTimeout(gen uint64, done <-chan struct{}, d time.Durat
 // It never reads ahead, so leftover bytes can be forwarded after the
 // palette. done (may be nil) aborts a blocked Next when the connection
 // ends: without it a palette open at disconnect time would park the stdin
-// goroutine in Next forever (M4) and the pump goroutines could never be
+// goroutine in Next forever and the pump goroutines could never be
 // joined. If this generation is superseded mid-palette, unconsumed pending
 // bytes are stashed back into the source for the live consumer.
 type stdinKeys struct {
@@ -350,7 +350,7 @@ var paletteWriter io.Writer = os.Stdout
 // serializes against the stdin consumer's writes. Stops on done.
 func watchResize(sig chan os.Signal, fw *protocol.FrameWriter, fd int, done <-chan struct{}) {
 	// Registered via signal.Notify in winchC: stop delivery on exit or
-	// every reconnect leaks a SIGWINCH registration (M4). A no-op for
+	// every reconnect leaks a SIGWINCH registration. A no-op for
 	// caller-supplied fake channels.
 	defer signal.Stop(sig)
 	for {
@@ -391,7 +391,7 @@ func runShellPumpsSrc(rw io.ReadWriteCloser, src *stdinSource, done <-chan struc
 // done is closed by the caller when this connection ends so the consumers stop
 // before a reconnect's new pump starts (no two consumers racing for the same
 // bytes). onLocal (nil-safe) fires on every local keystroke — shellLoop's
-// idle-detach clock (spec §6.3). out is where remote output lands (nil =
+// idle-detach clock. out is where remote output lands (nil =
 // os.Stdout); tee additionally receives the same bytes (the TUI's transcript
 // recorder) even while the palette owns the screen; palette nil leaves Ctrl+P
 // alone for the remote.
@@ -608,7 +608,7 @@ func runShellTimedSrc(rw io.ReadWriteCloser, src *stdinSource, done <-chan struc
 
 	// main loop: remote output → filtered stdout; Exit/Error → done. This
 	// is a live PTY: OSC (clipboard/title/hyperlink) is still stripped on
-	// every path (spec §4.14), but DEC private-mode CSI toggles pass
+	// every path, but DEC private-mode CSI toggles pass
 	// through — full-screen programs (vim, less, tmux) cannot work without
 	// them. The residual risk (a hostile server reconfiguring terminal
 	// modes during an interactive session) is documented in osc52.go and

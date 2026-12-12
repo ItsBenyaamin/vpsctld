@@ -14,7 +14,7 @@ const maxEntry = 256 << 10 // 256 KiB
 
 // transcriptRecorder is one REPL entry's output sink: stdout bytes only
 // (fed exclusively from conn→local output), filtered through
-// client.NewTUIFilter — OSC stripped for replay safety (spec §4.14),
+// client.NewTUIFilter — OSC stripped for replay safety,
 // non-SGR CSI and \r dropped so the pane renders line-based text.
 type transcriptRecorder struct {
 	buf bytes.Buffer

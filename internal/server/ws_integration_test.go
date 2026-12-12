@@ -21,7 +21,7 @@ import (
 )
 
 // wsSession dials the mux's ws branch with an enrolled device, completes the
-// challenge, and returns the connection ready for Hello (plan T11).
+// challenge, and returns the connection ready for Hello.
 func wsSession(t *testing.T, f *muxFixture, p vault.Profile) net.Conn {
 	t.Helper()
 	conn, err := client.DialWS(testCtx(t), p)
@@ -93,7 +93,7 @@ func TestWSRevokedDeviceRejected(t *testing.T) {
 }
 
 // Plan T11 test 3: wrong verifier fails at the challenge with the stable
-// string (spec §7) — before any Hello.
+// string — before any Hello.
 func TestWSWrongVerifierRejected(t *testing.T) {
 	f := startMux(t)
 	conn, err := client.DialWS(testCtx(t), f.enroll("laptop"))

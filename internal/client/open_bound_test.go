@@ -198,7 +198,7 @@ func TestGRPCConnDeadlineInterruptsWrite(t *testing.T) {
 // After a write-deadline expiry the abandoned SendMsg goroutine may still
 // be outstanding: the conn is poisoned, so neither a zero clear nor a
 // future deadline resurrects writes, later Writes fail fast, and no second
-// SendMsg is ever started (N2).
+// SendMsg is ever started.
 func TestGRPCConnWritePoisonedAfterTimeout(t *testing.T) {
 	g, fs := newFakeGRPCConn(t)
 	fs.blockSend = true

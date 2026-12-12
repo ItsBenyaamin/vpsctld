@@ -13,7 +13,7 @@ import (
 // directory and files it under Hello.ShellID — that id is stable across the
 // client's reconnect attempts, so the replacement bash starts where the old
 // one was. It is per-connection-attempt state, never persisted, and bounded in
-// both age and count (spec §5.10: in-memory only, lost on restart).
+// both age and count (in-memory only, lost on restart).
 const (
 	// shellCwdTTL is how long a remembered directory may be reused: the same
 	// order as the client's 10-minute reconnect window.

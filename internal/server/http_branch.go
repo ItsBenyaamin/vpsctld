@@ -21,7 +21,7 @@ import (
 	"vpscontroller/internal/protocol"
 )
 
-// The cleartext HTTP branch behind the mux (spec §5.5/§5.6, plan T13): one
+// The cleartext HTTP branch behind the mux: one
 // POST = one fresh IK handshake + one sealed payload, fully stateless —
 // sniffed from the mux's first byte before any TLS is attempted.
 
@@ -74,7 +74,7 @@ func (c *Core) acquirePreAuth() (release func(), ok bool) {
 // MaxTransferBytes — bounds what a one-shot download can carry.
 const maxHTTPResponse = 64 << 20
 
-// Phase deadlines for one one-shot request (H4): the body read and each
+// Phase deadlines for one one-shot request: the body read and each
 // response write are bounded so a stalled peer cannot park the handler,
 // but there is deliberately NO overall Read/WriteTimeout on the server —
 // those run from connection start and aborted legitimate long operations
@@ -140,7 +140,7 @@ func (c *Core) handleHTTPClear(ctx context.Context, conn net.Conn, br *bufio.Rea
 }
 
 // serveHTTPClear handles one one-shot request: seen-cache → IK → HMAC + ts →
-// dispatch (spec §5.9 order). Responses are always framed protocol bytes
+// dispatch (order). Responses are always framed protocol bytes
 // inside msg2, except authentication failures where no shared key exists
 // (wrong verifier) — those are plain HTTP statuses.
 func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *http.Request) {
@@ -154,7 +154,7 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 	_ = rc.SetWriteDeadline(time.Now().Add(oneShotWriteTimeout))
 	if r.Method != http.MethodPost || (r.URL.Path != "/" && r.URL.Path != "/exec") {
 		http.NotFound(w, r) // neutral 404 — a garbage probe sees a boring server.
-		// Deliberately NOT authFail (H1): Internet-wide path scanners hit
+		// Deliberately NOT authFail: Internet-wide path scanners hit
 		// every address with GETs; recording those would let the whole
 		// Internet drain the global budget and lock the operator out.
 		// Failure accounting starts where a request could have
@@ -172,7 +172,7 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		return
 	}
-	// S2: bound aggregate pre-auth buffering. Held from body read until
+	// bound aggregate pre-auth buffering. Held from body read until
 	// the transcript HMAC verifies below (released explicitly there, and
 	// by this defer on every failure path). Rejected probes are NOT
 	// authFail'd: no authentication was attempted, and burning budget
@@ -192,7 +192,7 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
-		c.authFail(hostOf(r.RemoteAddr)) // H1: oversize/aborted body = garbage probe
+		c.authFail(hostOf(r.RemoteAddr)) // oversize/aborted body = garbage probe
 		return
 	}
 	// Body is in: refresh the write deadline for any auth-failure reply
@@ -201,14 +201,14 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 	msg1, sealed, err := noiseconn.SplitHandshakeBody(body)
 	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
-		c.authFail(hostOf(r.RemoteAddr)) // H1: malformed body counts against the budget
+		c.authFail(hostOf(r.RemoteAddr)) // malformed body counts against the budget
 		return
 	}
 
 	// Seen-cache first — zero Noise work, zero execution on replay
-	// (spec §5.9 layer 1).
+	//
 	if c.seen.hit(seenKey(msg1)) {
-		// H1: a byte-identical msg1 can only be a replay — clients mint a
+		// a byte-identical msg1 can only be a replay — clients mint a
 		// fresh ephemeral per attempt and never resend identical bytes —
 		// so it burns an attempt like any other reject.
 		http.Error(w, "authentication failed", http.StatusConflict)
@@ -220,20 +220,20 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 	if err != nil {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		log.Printf("authentication failed from %s: bad ik msg1: %v", hostOf(r.RemoteAddr), err)
-		c.authFail(hostOf(r.RemoteAddr)) // H1: bad IK msg1 = one burned attempt
+		c.authFail(hostOf(r.RemoteAddr)) // bad IK msg1 = one burned attempt
 		return
 	}
 	plaintext, err := so.OpenRequest(sealed)
 	if err != nil {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
-		c.authFail(hostOf(r.RemoteAddr)) // H1: sealed payload fails to open
+		c.authFail(hostOf(r.RemoteAddr)) // sealed payload fails to open
 		return
 	}
 	h, rest, err := parseHTTPPayload(so.Transcript(), plaintext, c.verifier)
 	if err != nil {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		log.Printf("authentication failed from %s: %v", hostOf(r.RemoteAddr), err)
-		c.authFail(hostOf(r.RemoteAddr)) // H1: transcript HMAC failure
+		c.authFail(hostOf(r.RemoteAddr)) // transcript HMAC failure
 		return
 	}
 	// Authenticated (IK + transcript HMAC proven): the pre-auth slot is
@@ -260,13 +260,13 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 		NoisePeer:    peer,
 		ClientIP:     hostOf(r.RemoteAddr),
 	}
-	// H4: clear the phase deadlines for the operation's lifetime, then
+	// clear the phase deadlines for the operation's lifetime, then
 	// arm a fresh write deadline for the reply (below) so a peer that
 	// stops reading still cannot park the flush forever.
 	_ = rc.SetReadDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(time.Time{})
 	// The operation must die with EITHER the mux shutdown (ctx) or the
-	// client going away (r.Context(), cancelled by net/http when the
+	// client going away (r.Context, cancelled by net/http when the
 	// peer disconnects). With only the mux ctx a disconnected client
 	// left a one-shot command running to completion (e.g. a sleep)
 	// whose reply nobody reads. The watcher goroutine exits when

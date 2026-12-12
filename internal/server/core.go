@@ -1,6 +1,6 @@
 // Package server implements the vpsctld session core: transport-agnostic
 // challenge authentication, allowlist checks, single-session admission, at-
-// most-once operation dedup, and the session handlers (spec §5.5–§5.10).
+// most-once operation dedup, and the session handlers.
 package server
 
 import (
@@ -38,7 +38,7 @@ type ConnMeta struct {
 	NoisePeer      [32]byte
 	HasNoisePeer   bool
 	HTTPCaller     bool   // http one-shot: session-kind matrix forbids shell
-	ClientIP       string // source IP for auth-event logging (spec §8.7)
+	ClientIP       string // source IP for auth-event logging
 }
 
 // hostOf extracts the host part of an "ip:port" string for auth logs.
@@ -51,7 +51,7 @@ func hostOf(addr string) string {
 }
 
 // challengeWhy explains a failed challenge response for the auth log
-// (spec §8.7 — the reason never reaches the peer): a read error, a wrong
+// (the reason never reaches the peer): a read error, a wrong
 // frame type, or the HMAC mismatch itself with nonce + received value
 // hexed. The EXPECTED response is deliberately never logged (audit L-1):
 // auth logs must not become an oracle for the verifier-derived value, and
@@ -77,12 +77,11 @@ var (
 	errShellHTTP     = errors.New("shell not allowed")
 )
 
-// freshnessWindow is the allowed |now − ts| skew (spec §5.6, §7).
+// freshnessWindow is the allowed |now − ts| skew.
 const freshnessWindow = 60
 
 // Core serves connections. All ephemeral state (throttle counters, op cache,
 // the single session slot) is bounded, in-memory, and lost on restart
-// (spec §5.10).
 type Core struct {
 	cfg      *config.Server // settings snapshot; allowlist reads always re-load
 	verifier []byte         // pre-derived 32B Argon2id key — no KDF per conn
@@ -93,7 +92,7 @@ type Core struct {
 	budget   *auth.Budget
 	cfgMu    sync.Mutex // guards cfg.Authorized write-through
 
-	// Mux gates (Task 10, spec §5.5): concurrent-connection caps, the
+	// Mux gates: concurrent-connection caps, the
 	// handshake-window semaphore, and its observed peak (test-visible).
 	connMu sync.Mutex
 	conns  map[string]int
@@ -103,7 +102,7 @@ type Core struct {
 	hsPeak atomic.Int64
 
 	// preAuthSem bounds concurrent UNAUTHENTICATED cleartext-HTTP body
-	// buffering (S2): serveHTTPClear must read+buffer up to maxHTTPBody
+	// buffering: serveHTTPClear must read+buffer up to maxHTTPBody
 	// (64 MiB, needed by the one-shot bulk put whose whole sealed file is
 	// in the body) BEFORE Noise IK/HMAC proves the peer — the HMAC covers
 	// the full transcript, so a two-tier read cannot authenticate a
@@ -125,7 +124,7 @@ type Core struct {
 	// losing it with the link.
 	shells shellRegistry
 
-	// http (Task 13): handshake seen-cache (spec §5.9) and the
+	// http: handshake seen-cache and the
 	// lazily loaded server Noise static (keys/noise.key).
 	seen      *seenCache
 	noiseOnce sync.Once
@@ -163,17 +162,17 @@ func (c *Core) wsPath() string {
 }
 
 // authFail records one failed authentication attempt against the per-IP
-// throttle and the global auth budget (spec §5.10). Every reject path in
+// throttle and the global auth budget. Every reject path in
 // transports that reach the challenge must call this — grep 'authFail' to
 // audit coverage. Without it an unauthenticated peer burns unbounded CPU
-// (challenge verify) and handshake-window slots with zero accounting (H1).
+// (challenge verify) and handshake-window slots with zero accounting.
 // Loopback keys skip the per-IP half: behind a same-host proxy every client
 // shares that address, so throttling it would let one attacker lock out
-// every legitimate client (review Critical #1). The global budget still
+// every legitimate client. The global budget still
 // burns for everyone.
 func (c *Core) authFail(ip string) {
 	// While the global budget is already blocked, recording is a no-op
-	// (S3): blocked-state probes must neither burn the per-IP throttle
+	// : blocked-state probes must neither burn the per-IP throttle
 	// nor re-arm/extend the backoff — the block expires on its own
 	// schedule or is cleared by a legitimate success. Budget.Fail and
 	// Throttle.Fail enforce the same rule at their own layer as a
@@ -190,7 +189,7 @@ func (c *Core) authFail(ip string) {
 }
 
 // authSucceed clears the IP's failure state and the global budget block
-// after authentication AND authorization (spec §4 invariant 8:
+// after authentication AND authorization (invariant 8:
 // availability-first — a legitimate success proves the block is harming the
 // real operator; a revoked or unlisted device must not clear it).
 func (c *Core) authSucceed(ip string) {
@@ -200,7 +199,7 @@ func (c *Core) authSucceed(ip string) {
 	c.budget.Succeed()
 }
 
-// ServeConn runs the full frame protocol on rw (plan Task 9 order):
+// ServeConn runs the full frame protocol on rw (order):
 // deadline → challenge → Hello(+ts) → enroll | identity gate → session
 // matrix → slot → Ack+dedup → dispatch. rw is always closed on return.
 func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMeta) error {
@@ -219,7 +218,7 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 	// blocked, the only peers that proceed are ones that already prove an
 	// allowlisted identity — unauthenticated probes are starved of
 	// challenge/session work while a legitimate cert holder gets through
-	// and clears the block via authSucceed below (spec §4 invariant 6,
+	// and clears the block via authSucceed below (invariant 6,
 	// availability-first). Silent close, like every other pre-challenge
 	// drop, and NOT recorded again — a blocked-state drop must never
 	// extend the block. Bootstrap enrollment rides the same gate: with
@@ -249,7 +248,7 @@ func (c *Core) ServeConn(ctx context.Context, rw io.ReadWriteCloser, meta ConnMe
 		if err != nil || typ != protocol.TypeResponse || !auth.Verify(c.verifier, nonce, resp) {
 			_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "authentication failed"})
 			log.Printf("authentication failed from %s: %s", meta.ClientIP, challengeWhy(c.verifier, nonce, typ, resp, err))
-			c.authFail(meta.ClientIP) // H1: a failed challenge burns throttle + budget
+			c.authFail(meta.ClientIP) // a failed challenge burns throttle + budget
 			return errAuthFailed
 		}
 	} else if !meta.PassphraseOK {
@@ -295,18 +294,17 @@ type connCtx struct {
 // dedup, dispatch — reached by every transport. TLS passes msg1 = nil (the
 // challenge nonce binds the presentation); http passes the presenting
 // request bytes so a byte-identical replay is rejected even with a fresh ts
-// (spec §5.9 layer 2).
 func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 	h := cc.h
 	if deltaSec(time.Now().Unix(), h.Ts) > freshnessWindow {
 		_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "stale request"})
-		c.authFail(meta.ClientIP) // post-challenge rejects also burn (review #4)
+		c.authFail(meta.ClientIP) // post-challenge rejects also burn
 		return errStale
 	}
 
 	// 4. enroll path: passphrase-proven only; bypasses both the identity
 	// gate (bootstrap: no cert exists yet) and the session slot (bounded:
-	// one CSR, one response — spec §5.3, §5.10)
+	// one CSR, one response —)
 	if h.Session == "enroll" {
 		// HTTP enrollment carries no challenge nonce; refuse it rather than
 		// accept an unbound proof.
@@ -321,11 +319,11 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 	}
 
 	// 5. identity gate — allowlist re-read from disk on every connection
-	// (C1 SPKI pin for TLS, M3 handshake-static for noise — spec §5.10)
+	// (SPKI pin for TLS, handshake-static for noise)
 	if !c.authorized(meta) {
 		_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "device not authorized"})
 		log.Printf("device not authorized from %s serial=%q", meta.ClientIP, meta.PeerSerial)
-		c.authFail(meta.ClientIP) // revoked-device retries must burn too (review #4)
+		c.authFail(meta.ClientIP) // revoked-device retries must burn too
 		return errNotAuthorized
 	}
 	// Only an authorized identity clears the failure counters. Clearing at
@@ -341,7 +339,7 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 		}
 	case "renew":
 		// Certificate renewal is TLS-only: the handshake-extracted SPKI is
-		// the identity being refreshed (H5). The noise-only http transport
+		// the identity being refreshed. The noise-only http transport
 		// has no client cert to renew.
 		if meta.HTTPCaller || len(meta.PeerPub) == 0 {
 			_ = cc.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "unknown session"})
@@ -354,7 +352,7 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 	}
 
 	// 7. single session slot (enroll already bypassed above): taken →
-	// exact busy string, close, no failover (spec §5.10, §7). A shell
+	// exact busy string, close, no failover. A shell
 	// reconnect may arrive before the daemon has noticed the old transport
 	// died (the client detects a blackhole in seconds, the liveness watchdog
 	// takes longer): that stale attachment is evicted — it parks its PTY and
@@ -377,11 +375,11 @@ func (c *Core) serveAfterHello(cc connCtx, meta ConnMeta, msg1 []byte) error {
 	cc.release = releaseSlot
 	log.Printf("session %s ok from %s serial=%q", h.Session, meta.ClientIP, meta.PeerSerial)
 
-	// 8. Ack + at-most-once dedup (spec §5.9): first sight owns execution;
+	// 8. Ack + at-most-once dedup: first sight owns execution;
 	// duplicates wait for completion and replay the recorded frames
 	entry, isNew := c.ops.lookupOrReserve(h.OpID)
 	if isNew {
-		// H1: the owner must finish even when the Ack write or the
+		// the owner must finish even when the Ack write or the
 		// hardened Enable below fails — registering the finish here,
 		// before either can return, keeps a waiter from parking on
 		// entry.done forever. A duplicate (isNew == false) must NOT
@@ -526,7 +524,7 @@ func closeOnIdle(c io.Closer) {
 	_ = c.Close()
 }
 
-// setDeadline is a no-op when the stream has no deadline support (spec §7
+// setDeadline is a no-op when the stream has no deadline support (it
 // defines the handshake/idle windows in terms of them).
 func setDeadline(d deadlineSetter, t time.Time) {
 	if d != nil {
@@ -580,7 +578,7 @@ func (f *frameWriter) write(t protocol.Type, payload []byte) error {
 	if err != nil {
 		return err
 	}
-	// N8: hold f.mu across BOTH the wire write and the op-cache record.
+	// hold f.mu across BOTH the wire write and the op-cache record.
 	// Recording after raw() released f.mu let a concurrent writer slip its
 	// frame between this write and this record, so wire order and replay
 	// order diverged (a duplicate would replay frames in the wrong order).
@@ -616,7 +614,7 @@ func (f *frameWriter) raw(b []byte) error {
 
 // rawN is raw plus the byte count actually written. A writer may consume
 // part of a frame and then error (a TCP conn dying mid-write); callers that
-// requeue unwritten work (the parked-shell flush, N3) need the count to tell
+// requeue unwritten work (the parked-shell flush) need the count to tell
 // "nothing went out — safe to retry whole" from "a prefix is on the wire —
 // replaying the whole frame would duplicate that prefix and desync the
 // stream". In-memory writers (respConn's buffer) never partial-write, but
@@ -657,7 +655,7 @@ func (f *frameWriter) writeAllLocked(b []byte) (int, error) {
 	return written, nil
 }
 
-// armIdle closes the connection after idle of no activity (spec §5.10:
+// armIdle closes the connection after idle of no activity (:
 // 10-min idle timeout).
 func (f *frameWriter) armIdle(closer io.Closer, idle time.Duration) {
 	f.tmu.Lock()
@@ -689,6 +687,18 @@ func (f *frameWriter) boundWrite(d time.Duration) {
 	if c, ok := f.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
 		_ = c.SetWriteDeadline(time.Now().Add(d))
 	}
+}
+
+// boundWriteNow is boundWrite(0) reporting whether the transport honored
+// it, so detach can log when a wedged flush may only be released by the
+// transport's own timeouts instead of silently assuming prompt exit.
+func (f *frameWriter) boundWriteNow() bool {
+	c, ok := f.w.(interface{ SetWriteDeadline(time.Time) error })
+	if !ok {
+		return false
+	}
+	_ = c.SetWriteDeadline(time.Now())
+	return true
 }
 
 func (f *frameWriter) stopIdle() {

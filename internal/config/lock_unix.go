@@ -12,7 +12,7 @@ import (
 // withLock runs fn while holding an exclusive flock on dir/config.lock.
 // Every mutating operation (revoke, renew, enroll, init) must go through this
 // so a running daemon's read-modify-write can never resurrect a revoked
-// device (C3, spec §5.10 config-reload rule).
+// device (config-reload rule).
 func withLock(dir string, fn func() error) error {
 	f, err := os.OpenFile(filepath.Join(dir, "config.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

@@ -10,7 +10,7 @@ import (
 
 // WriteVerifier derives Argon2id(passphrase, salt) and stores the 32-byte
 // non-reversible verifier at keys/verifier (0600). The passphrase itself is
-// never written; no master.key exists (spec §4 invariant 4, C1-old).
+// never written; no master.key exists.
 func WriteVerifier(dir, passphrase string) error {
 	s, err := loadNoPerms(dir)
 	if err != nil {

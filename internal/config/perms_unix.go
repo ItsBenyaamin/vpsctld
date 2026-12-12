@@ -9,7 +9,7 @@ import (
 )
 
 // CheckDataDirOwner refuses a non-root-owned data dir when running as root
-// (spec §5.2). No-op when not root: a non-root install owns its own dir.
+// No-op when not root: a non-root install owns its own dir.
 func CheckDataDirOwner(dir string) error {
 	if os.Geteuid() != 0 {
 		return nil

@@ -19,7 +19,7 @@ import (
 	"vpscontroller/internal/server/tunnel"
 )
 
-// The gRPC branch behind the mux's TLS endpoint (spec §5.5, plan T12): the
+// The gRPC branch behind the mux's TLS endpoint: the
 // mux sniffed the HTTP/2 preface into br, so a raw http2.Server runs the
 // connection and grpc.Server.ServeHTTP serves the single Tunnel.Session bidi
 // stream, which wraps the frame protocol exactly like the other branches.
@@ -42,7 +42,7 @@ func (c *Core) handleGRPC(ctx context.Context, conn net.Conn, br *bufio.Reader) 
 	defer gs.Stop()
 
 	var sessionDone atomic.Bool
-	// M7: http2 delivers the final frames (Exit, trailers) from its
+	// http2 delivers the final frames (Exit, trailers) from its
 	// writeLoop goroutine after the handler returns; closing the conn here
 	// raced that flush and the client saw a bare EOF instead of the frames
 	// (the old fixed 100ms AfterFunc truncated them under load/-race).
@@ -98,7 +98,7 @@ func (c *Core) handleGRPC(ctx context.Context, conn net.Conn, br *bufio.Reader) 
 			},
 		},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// One session per mux connection (spec §5.5).
+			// One session per mux connection.
 			if !sessionDone.CompareAndSwap(false, true) {
 				http.Error(w, "one session per connection", http.StatusTooManyRequests)
 				return
@@ -120,7 +120,7 @@ type tunnelService struct {
 
 func (s *tunnelService) Session(stream tunnel.Tunnel_SessionServer) error {
 	// Auth is mTLS + challenge frames only — no client-set gRPC metadata,
-	// ever (plan T12; the test asserts the client sends none). The
+	// ever (the test asserts the client sends none). The
 	// whitelist is grpc's own transport headers.
 	md, _ := metadata.FromIncomingContext(stream.Context())
 	for k := range md {
@@ -137,7 +137,7 @@ func (s *tunnelService) Session(stream tunnel.Tunnel_SessionServer) error {
 }
 
 // gsStream is the subset of grpc's client and server streams both wrappers
-// need (plan T12: bidi Session, no metadata, frames carried in Chunk.Data).
+// need (bidi Session, no metadata, frames carried in Chunk.Data).
 type gsStream interface {
 	Context() context.Context
 	SendMsg(m any) error
@@ -209,7 +209,7 @@ func (g *grpcStreamConn) CloseOnIdle() error {
 	return nil
 }
 
-// Deadlines (M10): the gRPC stream itself has no per-direction deadlines,
+// Deadlines: the gRPC stream itself has no per-direction deadlines,
 // and the wrapped mux TLS conn has only a single both-directions deadline,
 // so true per-direction enforcement on one conn is impossible. What we can
 // (and must) do is track the read and write deadlines SEPARATELY so a

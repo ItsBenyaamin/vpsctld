@@ -14,8 +14,8 @@ import (
 )
 
 // branchHandler is the hook shape for the non-raw TCP protocols behind the
-// same TLS endpoint (spec §5.5): WebSocket (Task 11), gRPC (Task 12), HTTP
-// one-shot (Task 13). Each task registers its branch with setBranch* in
+// same TLS endpoint: WebSocket, gRPC, HTTP
+// one-shot. Each task registers its branch with setBranch* in
 // init(); a nil branch means the mux closes matching connections
 // immediately. Handlers receive the connection plus a bufio.Reader that
 // already holds peeked classification bytes, and must manage their own
@@ -24,14 +24,14 @@ type branchHandler func(c *Core, ctx context.Context, conn net.Conn, br *bufio.R
 
 const (
 	// branchMagic is the raw-branch classifier written by the client
-	// immediately after the handshake (M5): the mux never guesses from the
+	// immediately after the handshake: the mux never guesses from the
 	// first byte whether to run TLS — a pre-classification probe sees only
 	// 0x16 or this magic, nothing else is answered.
 	branchMagic = "VPSCT\x01"
 )
 
 // bufConn continues reading from a bufio.Reader that already holds peeked
-// bytes (spec §5.5 mux classification).
+// bytes (mux classification).
 type bufConn struct {
 	net.Conn
 	r *bufio.Reader
@@ -49,7 +49,7 @@ func (b *bufConn) TLSConn() *tls.Conn {
 // proxiedConn reports the PROXY-derived client address as its RemoteAddr so
 // every downstream consumer (per-IP caps, throttle keys, ConnMeta.ClientIP
 // in the TLS/ws/grpc/http branches) keys on the real client instead of the
-// local proxy (review Critical #1).
+// local proxy.
 type proxiedConn struct {
 	net.Conn
 	ip string
@@ -119,7 +119,7 @@ func getBranchWSN() branchHandler {
 }
 
 // ListenMux runs the single TCP listener that carries all four TCP
-// protocols (spec §5.5) and returns it. port 0 is supported (tests).
+// protocols and returns it. port 0 is supported (tests).
 func (c *Core) ListenMux(ctx context.Context, dataDir, bind string, port int) (net.Listener, error) {
 	tlsCfg, err := tlsServerConfig(dataDir, false)
 	if err != nil {
@@ -168,7 +168,7 @@ func enableTCPKeepAlive(conn net.Conn) {
 func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config) {
 	defer conn.Close()
 
-	// 1: concurrent caps (H1/H4) — cheapest check first. Keyed on the
+	// 1: concurrent caps — cheapest check first. Keyed on the
 	// SOCKET host: a PROXY-derived client is by definition loopback, and
 	// loopback keys only enforce the global cap (a per-IP cap there would
 	// starve every legitimate client behind the proxy — review Critical #1).
@@ -208,15 +208,15 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 	if remote != host {
 		// PROXY-derived client: every downstream accounting key (throttle,
 		// ConnMeta.ClientIP) must see the real client, not the local proxy
-		// — otherwise one attacker's failures throttle every client sharing
-		// the proxy address (review Critical #1).
+		// otherwise one attacker's failures throttle every client sharing
+		// the proxy address.
 		conn = &proxiedConn{Conn: conn, ip: remote}
 	}
 
 	// 4: per-IP throttle (handshake failures burn attempts). Loopback keys
 	// skip it: without the exception, 5 garbage probes through nginx lock
 	// out every legitimate client. The global auth budget deliberately does
-	// NOT drop here (H1): while it is blocked, only peers that prove an
+	// NOT drop here: while it is blocked, only peers that prove an
 	// allowlisted identity get past ServeConn.
 	if !isLoopback(remote) && !c.throttle.Allow(remote) {
 		return
@@ -229,10 +229,10 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 	bc := &bufConn{Conn: conn, r: br}
 
 	switch {
-	case first[0] == 0x16: // TLS handshake record (spec §5.5)
+	case first[0] == 0x16: // TLS handshake record
 		tlsConn := tls.Server(bc, tlsCfg)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			c.authFail(remote) // H1: unified helper — adds the global budget burn
+			c.authFail(remote) // unified helper — adds the global budget burn
 			log.Printf("authentication failed from %s: %v", remote, err)
 			return
 		}
@@ -240,7 +240,7 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 		c.classifyTLS(ctx, tlsConn)
 	case isHTTPMethod(first[0]):
 		release()
-		// Cleartext WebSocket upgrade (wsn design §1): GET <ws-path> on the
+		// Cleartext WebSocket upgrade: GET <ws-path> on the
 		// cleartext path is the Noise-WebSocket branch; everything else
 		// stays the http one-shot. The trailing space keeps a longer path
 		// with the same prefix out.
@@ -257,12 +257,12 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 		}
 		_ = h(c, ctx, bc, br)
 	default:
-		// Unknown byte: closed, never attempted as TLS (M5). Distinguishing
+		// Unknown byte: closed, never attempted as TLS. Distinguishing
 		// "garbage" from "valid ClientHello" is observable at the TLS layer
 		// anyway — the non-guessing rule buys enumeration resistance only.
-		// The attempt still burns throttle + budget (H1): the peer stays
+		// The attempt still burns throttle + budget: the peer stays
 		// silent-close with zero bytes written, so enumeration is unchanged
-		// — only the accounting gap the audit flagged is closed.
+		// only the accounting gap the audit flagged is closed.
 		c.authFail(remote)
 		return
 	}
@@ -305,7 +305,7 @@ func (c *Core) classifyTLS(ctx context.Context, tlsConn *tls.Conn) {
 		return
 	}
 	switch {
-	case first[0] == 'G': // GET → WebSocket upgrade branch (spec §4.7)
+	case first[0] == 'G': // GET → WebSocket upgrade branch
 		h := getBranchWS()
 		if h == nil {
 			return
@@ -397,7 +397,7 @@ func (c *Core) acquireHandshake() (func(), bool) {
 
 // probePROXY consumes a PROXY protocol v2 header when allowed, it arrives
 // from loopback, and the server is configured for a reverse proxy (nginx on
-// the same host, spec §5.5). The socket address is authoritative everywhere
+// the same host). The socket address is authoritative everywhere
 // else; forwarded headers on the public socket are never trusted.
 func probePROXY(br *bufio.Reader, conn net.Conn, allow bool) string {
 	socketHost := func() string {

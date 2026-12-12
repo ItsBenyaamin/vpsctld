@@ -37,7 +37,7 @@ import (
 
 // wsnDial upgrades a cleartext connection to the wsn branch and completes the
 // Noise IK handshake. No Origin header — the branch requires an empty Origin
-// (browsers blocked, wsn design §2).
+// (browsers blocked).
 func wsnDial(
 	t *testing.T, ctx context.Context, addr string,
 	clientStatic *noise.DHKey, serverPub [32]byte,
@@ -124,7 +124,7 @@ func (f *muxFixture) serverNoisePub(t *testing.T) [32]byte {
 }
 
 // authorizeNoise sets the device's Noise static on its existing allowlist
-// entry (M3 handshake-static — spec §5.10).
+// entry (handshake-static).
 func (f *muxFixture) authorizeNoise(t *testing.T, name string, noisePub []byte) {
 	t.Helper()
 	if err := config.Modify(f.dir, func(s *config.Server) error {
@@ -252,7 +252,7 @@ func TestWSNEnrollWorks(t *testing.T) {
 }
 
 // TestDialWSNRoundTrip exercises the real client transport against the real
-// server branch: DialWSN → challenge → run → stdout (wsn design §6).
+// server branch: DialWSN → challenge → run → stdout.
 func TestDialWSNRoundTrip(t *testing.T) {
 	f := startMux(t)
 	p := f.enroll("laptop")
@@ -295,7 +295,7 @@ func selfSignedLeaf(t *testing.T) tls.Certificate {
 }
 
 // startSnifferFront models a TLS-terminating proxy (Cloudflare / nginx
-// proxy_pass, wsn design §5): one port; first byte 0x16 → terminate TLS with
+// proxy_pass): one port; first byte 0x16 → terminate TLS with
 // a self-signed cert then pipe cleartext to the app; anything else → pipe
 // cleartext as-is. The front never parses HTTP — it is a byte hose.
 func startSnifferFront(t *testing.T, appAddr string) (string, func()) {

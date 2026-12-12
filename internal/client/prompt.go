@@ -21,7 +21,7 @@ type Prompter struct {
 }
 
 // NewPrompter wraps stdin/stdout. When stdin is a terminal, Secret reads
-// without echo (spec §5.2-style prompts); otherwise both read lines (tests,
+// without echo (style prompts); otherwise both read lines (tests,
 // pipes).
 func NewPrompter(stdin io.Reader, stdout io.Writer) *Prompter {
 	p := &Prompter{w: stdout}

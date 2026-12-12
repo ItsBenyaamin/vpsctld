@@ -29,12 +29,12 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// fixturePass satisfies the ≥16-char passphrase policy (spec §4.13).
+// fixturePass satisfies the ≥16-char passphrase policy.
 const fixturePass = "correct horse battery staple"
 
 // muxFixture is the daemon-under-test for Tasks 10–16: real pki + config +
 // Core behind one mux listener on 127.0.0.1:0, with a device enrolled over
-// the real client path (plan T10: enrolledProfile).
+// the real client path (enrolledProfile).
 type muxFixture struct {
 	t        *testing.T
 	dir      string
@@ -98,7 +98,7 @@ func startMux(t *testing.T) *muxFixture {
 }
 
 // enroll registers a device through the real no-cert bootstrap path and
-// returns a profile usable with client.Dial/RunOnce (plan T10).
+// returns a profile usable with client.Dial/RunOnce.
 func (f *muxFixture) enroll(name string) vault.Profile {
 	f.t.Helper()
 	_, devPriv, err := ed25519.GenerateKey(rand.Reader)
@@ -167,7 +167,7 @@ func testCtx(t *testing.T) context.Context {
 	return ctx
 }
 
-// Assertion 1: run over the raw TLS branch, end to end (plan T10).
+// Assertion 1: run over the raw TLS branch, end to end.
 func TestMuxRunOnceOverRawBranch(t *testing.T) {
 	f := startMux(t)
 	p := f.enroll("laptop")
@@ -185,7 +185,7 @@ func TestMuxRunOnceOverRawBranch(t *testing.T) {
 }
 
 // Assertion 2: a foreign CA is an identity failure — stable message, never
-// retried (spec §7).
+// retried.
 func TestMuxWrongServerCAIsIdentityFailure(t *testing.T) {
 	f := startMux(t)
 	p := f.enroll("laptop")
@@ -276,7 +276,7 @@ func TestMuxCertlessPeerRejectedBeforeHandler(t *testing.T) {
 	}
 }
 
-// Assertion 4: wrong verifier is a stable auth rejection (spec §7).
+// Assertion 4: wrong verifier is a stable auth rejection.
 func TestMuxWrongVerifierRejected(t *testing.T) {
 	f := startMux(t)
 	p := f.enroll("laptop")
@@ -287,8 +287,8 @@ func TestMuxWrongVerifierRejected(t *testing.T) {
 	}
 }
 
-// Assertion 5: SPKI pin (C1) — the serial is allowlisted but the presented
-// key differs → rejected (spec §5.10).
+// Assertion 5: SPKI pin — the serial is allowlisted but the presented
+// key differs → rejected.
 func TestMuxSPKIPinMismatchRejected(t *testing.T) {
 	f := startMux(t)
 	p := f.enroll("laptop")
@@ -321,7 +321,7 @@ func TestMuxSPKIPinMismatchRejected(t *testing.T) {
 }
 
 // Assertion 6: a revoked device re-reads from disk and is rejected with the
-// long-form stable message; stdout never flows (spec §7).
+// long-form stable message; stdout never flows.
 func TestMuxRevokedDeviceRejected(t *testing.T) {
 	f := startMux(t)
 	p := f.enroll("laptop")
@@ -337,7 +337,7 @@ func TestMuxRevokedDeviceRejected(t *testing.T) {
 }
 
 // Assertion 7: bootstrap enrollment without a client cert returns a device
-// certificate that chains to the fixture CA (plan T10).
+// certificate that chains to the fixture CA.
 func TestMuxEnrollmentBootstrapSignsDeviceCert(t *testing.T) {
 	f := startMux(t)
 	p := f.enroll("bootstrap")
@@ -360,7 +360,7 @@ func TestMuxEnrollmentBootstrapSignsDeviceCert(t *testing.T) {
 	}
 }
 
-// Assertion 7b: a closed enrollment window rejects the bootstrap (spec §4 H2).
+// Assertion 7b: a closed enrollment window rejects the bootstrap.
 func TestMuxClosedEnrollmentRejected(t *testing.T) {
 	f := startMux(t)
 	if err := config.Modify(f.dir, func(s *config.Server) error {
@@ -397,7 +397,7 @@ func TestMuxClosedEnrollmentRejected(t *testing.T) {
 }
 
 // Assertion 8: the handshake window admits 16 concurrent occupants; the 17th
-// is dropped (closed, not wedged) — H4 (spec §5.10).
+// is dropped (closed, not wedged) — H4.
 func TestMuxHandshakeWindowCapsAt16(t *testing.T) {
 	f := startMux(t)
 	var held []net.Conn
@@ -437,7 +437,7 @@ func TestMuxHandshakeWindowCapsAt16(t *testing.T) {
 }
 
 // Assertion 9: unknown first bytes are closed, and the listener keeps
-// serving afterwards (plan T10, M5).
+// serving afterwards.
 func TestMuxUnknownByteClosesConnectionAndListenerSurvives(t *testing.T) {
 	f := startMux(t)
 	for _, b := range []byte{0x00, 'X'} {
@@ -498,7 +498,7 @@ func TestMuxIdleFloodDoesNotWedgeListener(t *testing.T) {
 }
 
 // Post-handshake classification: unregistered branches close the connection;
-// once registered, GET/PRI/POST route to their hooks (plan T10 mux hooks,
+// once registered, GET/PRI/POST route to their hooks (mux hooks,
 // Tasks 11–13 register for real).
 func TestMuxBranchClassification(t *testing.T) {
 	f := startMux(t)
@@ -510,7 +510,7 @@ func TestMuxBranchClassification(t *testing.T) {
 	})
 
 	// Unregistered: matching classification is closed with zero response
-	// bytes — never a 101 upgrade, never a Challenge (plan T10 assertion 9).
+	// bytes — never a 101 upgrade, never a Challenge (assertion 9).
 	// Tasks 11+ register real branches via init(), so nil them explicitly.
 	setBranchWS(nil)
 	setBranchGRPC(nil)

@@ -24,7 +24,7 @@ type wsClientOptions struct {
 	VerifyCA []byte
 	Cert     *tls.Certificate
 	// TrustSystem widens TLS to system roots + pin. Noise (wsn) dials on
-	// a reverse-proxied domain leg only (S1); plain ws must pass false.
+	// a reverse-proxied domain leg only; plain ws must pass false.
 	TrustSystem bool
 	Noise       bool
 }
@@ -44,7 +44,7 @@ func newWSHTTPClient(o wsClientOptions) (*http.Client, error) {
 	tr := &http.Transport{
 		ForceAttemptHTTP2: false,
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			mode := pol.ECH // alias of browsertls.ECHMode (netresolve enum)
+			mode := pol.ECH // netresolve.ECHMode
 			netresolve.Debugf("ws tls dial %s identity=%s ech=%v", addr, o.Identity, mode)
 			start := time.Now()
 			echCfg, err := browsertls.ECHConfigFor(ctx, o.Identity, mode)
@@ -53,11 +53,10 @@ func newWSHTTPClient(o wsClientOptions) (*http.Client, error) {
 				return nil, err
 			}
 			c, err := browsertls.Dial(ctx, network, addr, browsertls.Config{
-				ServerName:  o.Identity,
-				RootCAs:     tlsCfg.RootCAs,
-				Certificate: o.Cert,
-				ECHConfig:   echCfg,
-				ECHMode:     mode,
+				TLSConfig:  tlsCfg,
+				ServerName: o.Identity,
+				ECHConfig:  echCfg,
+				ECHMode:    mode,
 			})
 			netresolve.Debugf("ws tls dial %s done in %s: %v", addr, time.Since(start).Round(time.Millisecond), err)
 			return c, err

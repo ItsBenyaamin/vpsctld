@@ -24,7 +24,7 @@ func stdoutFrame(t *testing.T, s string) []byte {
 }
 
 // First sight reserves (owner executes); duplicates never re-execute and
-// replay the recorded frames after finish (spec §5.9 layer 2).
+// replay the recorded frames after finish.
 func TestOpCacheFirstSightAndDuplicate(t *testing.T) {
 	c := newOpCache()
 	e1, isNew := c.lookupOrReserve("op-1")
@@ -152,7 +152,7 @@ func TestOpCacheGlobalByteBudget(t *testing.T) {
 }
 
 // Byte-identical request bytes presented again for the same op are rejected
-// even with a fresh ts (spec §5.9 layer 2); different bytes pass through to
+// even with a fresh ts; different bytes pass through to
 // the normal duplicate handling.
 func TestOpCacheMsg1ReplayRejected(t *testing.T) {
 	c := newOpCache()
@@ -235,7 +235,7 @@ func TestFrameWriterRecordsResultFramesOnce(t *testing.T) {
 	}
 }
 
-// N8: fw.write holds f.mu across wire-write + record, so under
+// fw.write holds f.mu across wire-write + record, so under
 // concurrency the op-cache replay order must match the wire order
 // exactly. (Recording after raw released f.mu let a second writer's
 // frame land between the first frame's write and its record.)
@@ -297,7 +297,7 @@ func (failConn) Read([]byte) (int, error)  { return 0, io.EOF }
 func (failConn) Write([]byte) (int, error) { return 0, errors.New("boom") }
 func (failConn) Close() error              { return nil }
 
-// H1: when the Ack write fails, the reserved entry must still finish —
+// when the Ack write fails, the reserved entry must still finish —
 // a duplicate waiting on it would otherwise hang forever (the finish
 // used to be registered only after the Ack/hardened-Enable returns).
 func TestServeAfterHelloAckFailureFinishesEntry(t *testing.T) {

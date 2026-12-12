@@ -181,7 +181,7 @@ func TestExtractZipConflictModes(t *testing.T) {
 	})
 }
 
-// N9: a stale deterministic backup (dest.vpsctl-old) left by a crashed
+// a stale deterministic backup (dest.vpsctl-old) left by a crashed
 // earlier replace must be cleared at entry so this replace succeeds —
 // and must be gone afterwards (the fresh tree replaced dest, the backup
 // was removed after the swap).

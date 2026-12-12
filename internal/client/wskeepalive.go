@@ -15,7 +15,7 @@ import (
 // Cloudflare closes an idle WebSocket after roughly 100 s. The application
 // protocol already pings every 15 s during a shell session, but a quiet
 // put/get or a suspended TUI can be idle; a control-frame ping keeps the
-// carriage alive without touching the application stream (design §6).
+// carriage alive without touching the application stream.
 var (
 	wsKeepaliveEvery   = 30 * time.Second
 	wsKeepaliveTimeout = 10 * time.Second

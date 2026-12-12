@@ -119,7 +119,7 @@ func (c *Conn) LocalAddr() net.Addr {
 	if n, ok := c.rw.(net.Conn); ok {
 		return n.LocalAddr()
 	}
-	return dummyAddr("local")
+	return DummyAddr{Net: "vpsctl", Addr: "local"}
 }
 
 // RemoteAddr reports the peer address when the transport has one.
@@ -127,7 +127,7 @@ func (c *Conn) RemoteAddr() net.Addr {
 	if n, ok := c.rw.(net.Conn); ok {
 		return n.RemoteAddr()
 	}
-	return dummyAddr("remote")
+	return DummyAddr{Net: "vpsctl", Addr: "remote"}
 }
 
 // SetDeadline forwards both deadlines. A transport that is not a net.Conn
@@ -149,9 +149,9 @@ func (c *Conn) SetDeadline(t time.Time) error {
 var ErrNoBinding = errors.New("hardening: transport provides no channel binding")
 
 // BindingOf extracts a channel binding both peers can compute:
-//   - a hardened Conn exposes its underlying binding,
-//   - a Noise stream exposes its handshake hash,
-//   - a TLS connection exposes a TLS 1.3 exporter value.
+// - a hardened Conn exposes its underlying binding,
+// - a Noise stream exposes its handshake hash,
+// - a TLS connection exposes a TLS 1.3 exporter value.
 func BindingOf(rw io.ReadWriteCloser) ([]byte, error) {
 	if c, ok := rw.(*Conn); ok {
 		return c.Binding()
@@ -188,8 +188,13 @@ func tlsConn(rw io.ReadWriteCloser) (*tls.Conn, bool) {
 	return nil, false
 }
 
-// dummyAddr is a placeholder net.Addr for transports without addresses.
-type dummyAddr string
+// DummyAddr is a placeholder net.Addr for transports without real
+// addresses. Net is reported by Network; Addr by String. (The field
+// cannot be named Network: that name belongs to the method.)
+type DummyAddr struct {
+	Net  string
+	Addr string
+}
 
-func (d dummyAddr) Network() string { return "vpsctl" }
-func (d dummyAddr) String() string  { return string(d) }
+func (d DummyAddr) Network() string { return d.Net }
+func (d DummyAddr) String() string  { return d.Addr }

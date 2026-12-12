@@ -242,7 +242,7 @@ func TestServeConnRunAcksThenStreamsAndExits(t *testing.T) {
 }
 
 // Three separate connections presenting the same op_id execute the command
-// exactly once — the rest are served from the cache (spec §5.9).
+// exactly once — the rest are served from the cache.
 func TestDuplicateOpIDNeverReexecutes(t *testing.T) {
 	c, dev := testCore(t)
 	marker := filepath.Join(t.TempDir(), "runs")
@@ -267,7 +267,7 @@ func TestDuplicateOpIDNeverReexecutes(t *testing.T) {
 }
 
 // Passphrase-proven enroll: real CSR in, signed cert PEM out, allowlist
-// persisted under the config lock (C3) and mirrored into the snapshot.
+// persisted under the config lock and mirrored into the snapshot.
 func TestEnrollSignsCSRAndAddsDevice(t *testing.T) {
 	c, _ := enrollCore(t)
 	cli, _ := startConn(c, ConnMeta{NeedsChallenge: true})
@@ -331,7 +331,7 @@ func TestEnrollSignsCSRAndAddsDevice(t *testing.T) {
 }
 
 // A serial that is not in the allowlist (or an SPKI mismatch) is rejected
-// with the wire-form message before any session work (C1).
+// with the wire-form message before any session work.
 func TestUnenrolledSerialRejected(t *testing.T) {
 	c, _ := testCore(t)
 	cli, _ := startConn(c, ConnMeta{NeedsChallenge: true, PeerSerial: "deadbeef", PeerPub: []byte("attacker-spki")})
@@ -345,7 +345,7 @@ func TestUnenrolledSerialRejected(t *testing.T) {
 
 // The single session slot is shared by every transport and device: while a
 // shell holds it, a second session gets the exact busy string as its very
-// first frame (spec §5.10, §7 — no failover, exit 2 client-side).
+// first frame (no failover, exit 2 client-side).
 func TestSecondSessionGetsBusyError(t *testing.T) {
 	c, dev := testCore(t)
 	cli1, done1 := startConn(c, ConnMeta{NeedsChallenge: true, PeerSerial: dev.Serial, PeerPub: dev.TlsPub})
@@ -368,7 +368,7 @@ func TestSecondSessionGetsBusyError(t *testing.T) {
 }
 
 // enroll bypasses the session cap entirely — provisioning always works,
-// even while a session is active (spec §5.10).
+// even while a session is active.
 func TestEnrollBypassesSessionCap(t *testing.T) {
 	c, dev := enrollCore(t)
 
@@ -448,7 +448,7 @@ func TestStaleTSHelloRejected(t *testing.T) {
 }
 
 // session-kind matrix: the http one-shot caller may not open a shell
-// (spec §7: `shell not allowed`).
+// (`shell not allowed`).
 func TestShellNotAllowedForHTTPCaller(t *testing.T) {
 	c, dev := testCore(t)
 	var np [32]byte
@@ -464,7 +464,7 @@ func TestShellNotAllowedForHTTPCaller(t *testing.T) {
 }
 
 // Interactive shell over a PTY: winsize comes from Hello, stdin streams in,
-// stdout streams back, and `exit` yields Exit{0} (spec §5.7).
+// stdout streams back, and `exit` yields Exit{0}.
 func TestServeConnShellPTY(t *testing.T) {
 	c, dev := testCore(t)
 	cli, done := startConn(c, ConnMeta{NeedsChallenge: true, PeerSerial: dev.Serial, PeerPub: dev.TlsPub})

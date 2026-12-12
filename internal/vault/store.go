@@ -59,7 +59,7 @@ type Store struct {
 }
 
 // Create makes a new vault at path (fails ErrExists if present) and returns
-// it locked. bcrypt cost 12; file written 0600 (spec §6.1).
+// it locked. bcrypt cost 12; file written 0600.
 func Create(path, password string) (*Store, error) {
 	if err := ValidatePassword(password); err != nil {
 		return nil, err
@@ -104,7 +104,7 @@ func Create(path, password string) (*Store, error) {
 	return s, nil
 }
 
-// Open unlocks an existing vault. Check order (plan Task 6): perms → version
+// Open unlocks an existing vault. Check order: perms → version
 // → lock → bcrypt → GCM, so a wrong password is reported before any
 // decryption and a locked vault before any KDF work.
 func Open(path, password string) (*Store, error) {
@@ -176,7 +176,7 @@ func Open(path, password string) (*Store, error) {
 //     with a Save (Save snapshots under s.mu, but the snapshot Clone reads
 //     the same unsynchronized fields a racing mutation would write);
 //   - a goroutine that needs the body while the UI edits must take its own
-//     Data().Clone() snapshot on the UI thread and work from the copy
+//     Data.Clone snapshot on the UI thread and work from the copy
 //     (syncpage.go does exactly this).
 //
 // A full copy-on-read accessor would break the mutate-in-place pattern at
@@ -265,7 +265,7 @@ func (s *Store) writeLocked() error {
 // live material (M8a). The body is marshaled from a Clone taken under
 // s.mu (M8c): Save callers on the UI thread therefore never marshal the
 // live struct the encoder might still be walking while a later edit lands,
-// though the residual unsynchronized-mutation contract on Data() still
+// though the residual unsynchronized-mutation contract on Data still
 // applies (see Data).
 func (s *Store) writeWith(salt, bcHash []byte, gcm cipher.AEAD) error {
 	snapshot := s.data.Clone()
@@ -319,7 +319,7 @@ func parseHeader(b []byte) (salt, bcHash, nonce, ct []byte, err error) {
 }
 
 // bcryptInput prehashes passphrases longer than bcrypt's 72-byte limit with
-// SHA-512 (spec §4.9) so long passphrases are never silently truncated.
+// SHA-512 so long passphrases are never silently truncated.
 func bcryptInput(pw string) []byte {
 	b := []byte(pw)
 	if len(b) <= 72 {

@@ -34,7 +34,7 @@ import (
 var transferFrameTimeout = 20 * time.Second
 
 // transferFail is the transfer refusal exit: the session's single Error
-// frame plus TypeExit(1) — a completed op (spec §5.7).
+// frame plus TypeExit(1) — a completed op.
 func (s session) transferFail(msg string) error {
 	return s.fail(msg, 1)
 }
@@ -87,7 +87,7 @@ func safeBase(offered string) string {
 }
 
 // handlePut receives the local file onto h.Name with stateless resume
-// (spec §5.7, H6/M7): size cap + regular-file target guards, staging at
+// : size cap + regular-file target guards, staging at
 // `<target>.part` (O_EXCL fresh / verified resume, 0600, never through a
 // symlink), whole-file SHA-256 checked against FileDone, atomic rename.
 // With Hello.Unzip the payload is a folder archive: the destination resolves
@@ -140,7 +140,7 @@ func (c *Core) handlePut(cc connCtx) error {
 		staging = target + ".vpsctl-archive"
 	} else {
 		// Target guard: an existing target must be a regular file — never a
-		// symlink, device, or FIFO; a missing target is a new path (spec §5.7).
+		// symlink, device, or FIFO; a missing target is a new path.
 		if fi, err := os.Lstat(target); err == nil {
 			if !fi.Mode().IsRegular() {
 				return s.transferFail("not a regular file — refused")
@@ -183,7 +183,7 @@ func (c *Core) handlePut(cc connCtx) error {
 	next := effective
 	for {
 		if err := s.ctx.Err(); err != nil {
-			return err // .part survives — the next attempt resumes from it
+			return err // part survives — the next attempt resumes from it
 		}
 		s.boundRead(transferFrameTimeout)
 		typ, payload, err := s.readFrame()
@@ -227,7 +227,7 @@ func (c *Core) handlePut(cc connCtx) error {
 }
 
 // commitStaged fsyncs, re-reads the staged file for its whole-file SHA-256,
-// and either renames over the target or discards the .part (spec §5.7: a
+// and either renames over the target or discards the .part (: a
 // corrupt prefix never poisons retries). The returned error text is already
 // user-facing.
 func commitStaged(f *os.File, target, claimed string) error {
@@ -254,7 +254,7 @@ func commitStaged(f *os.File, target, claimed string) error {
 	}
 	// Dir fsync (M-8): make the rename durable — this is the emergency path
 	// used during disasters; "put ok" must survive a crash seconds later.
-	// N10: surfacing a dir-sync failure here is INTENTIONALLY asymmetric
+	// surfacing a dir-sync failure here is INTENTIONALLY asymmetric
 	// with atomicfile.Write, which treats SyncDir as best-effort: there the
 	// rename has landed for config/vault saves and reporting an error
 	// would falsely claim the write failed. Here no success has been sent
@@ -269,7 +269,7 @@ func commitStaged(f *os.File, target, claimed string) error {
 // handleGet streams the source at h.Name (~ expanded): regular-file +
 // size-cap guards, a FileOffer carrying the sanitized basename and size so
 // the client can pick its destination and progress total, the client's
-// FileAck resume offset, then chunks + a whole-file FileDone (spec §5.7).
+// FileAck resume offset, then chunks + a whole-file FileDone.
 func (c *Core) handleGet(cc connCtx) error {
 	s := newSession(cc)
 	h := s.h

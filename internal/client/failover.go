@@ -14,23 +14,23 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// Terminal error classes (spec §6.3): identical on every transport, so
+// Terminal error classes: identical on every transport, so
 // failing over would only multiply throttling.
 var (
-	// ErrAuthRejected is the stable passphrase-rejection message (spec §7).
+	// ErrAuthRejected is the stable passphrase-rejection message.
 	ErrAuthRejected = errors.New("authentication rejected by server")
-	// ErrNotAuthorized is the stable revoked/unknown-device message (spec §7).
+	// ErrNotAuthorized is the stable revoked/unknown-device message.
 	ErrNotAuthorized = errors.New("device not authorized — re-enroll with vpsctl setup")
-	// ErrEnrollmentClosed is the stable closed-window message (spec §7).
+	// ErrEnrollmentClosed is the stable closed-window message.
 	ErrEnrollmentClosed = errors.New("enrollment closed")
-	// ErrShellHTTP: the one-shot http transport has no PTY (spec §5.7).
+	// ErrShellHTTP: the one-shot http transport has no PTY.
 	ErrShellHTTP = errors.New("shell not allowed")
 	// ErrUnsupportedProtocol pins or preference names a transport we have.
 	ErrUnsupportedProtocol = errors.New("unsupported protocol")
 	// ErrUnreachable wraps the last transport cause when the whole failover
-	// order failed (spec §6.3) — CLI exit 2.
+	// order failed — CLI exit 2.
 	ErrUnreachable = errors.New("all protocols unreachable")
-	// ErrFileTooLarge is the stable transfer-size refusal (spec §7) — CLI
+	// ErrFileTooLarge is the stable transfer-size refusal — CLI
 	// exit 4.
 	ErrFileTooLarge = errors.New("file too large")
 	// ErrDestExists: a folder upload's destination already exists and the
@@ -39,12 +39,12 @@ var (
 	ErrDestExists = errors.New("destination already exists")
 )
 
-// canonicalProtos is the failover ladder (spec §6.3): tcp → ws → grpc →
+// canonicalProtos is the failover ladder: tcp → ws → grpc →
 // wsn → http.
 var canonicalProtos = []string{"tcp", "ws", "grpc", "wsn", "http"}
 
 // failoverOrder returns the protocols to attempt: pinned → [X] only
-// (disables failover, spec §6.3); else the canonical ladder.
+// (disables failover); else the canonical ladder.
 func failoverOrder(pinned string) []string {
 	if pinned != "" {
 		return []string{pinned}
@@ -54,7 +54,7 @@ func failoverOrder(pinned string) []string {
 
 // isDefinitive reports whether err belongs to the no-failover class:
 // identity, auth, busy, protocol refusals, and ack-gated run failures
-// (spec §6.3 — identical on every transport).
+// (identical on every transport).
 func isDefinitive(err error) bool {
 	switch {
 	case err == nil:
@@ -139,7 +139,7 @@ func promoteLastGood(p vault.Profile, pairs []dialPair) []dialPair {
 // withFailover walks pairs through fn until one (address, protocol) pair
 // succeeds. Transport-class failures trigger onNotice and the walk
 // continues; definitive errors return immediately; an exhausted walk
-// returns the last transport cause (spec §6.3). fn receives a copy of the
+// returns the last transport cause. fn receives a copy of the
 // profile with Connect pinned to the pair's address. Dial attempts bound
 // themselves with attemptTimeout (dial helpers) — a run fn may stream
 // for hours, so the walk itself adds no deadline. A remembered success
@@ -229,7 +229,7 @@ func nextAttempt(pairs []dialPair, i int, cause error) (string, bool) {
 	return "", false
 }
 
-// NoticeMessage renders one failover notice (spec §6.3/§7): callers print
+// NoticeMessage renders one failover notice: callers print
 // it verbatim.
 func NoticeMessage(proto string, cause error, next string) string {
 	var b strings.Builder
@@ -247,7 +247,7 @@ func NoticeMessage(proto string, cause error, next string) string {
 	return b.String()
 }
 
-// ExitCode maps terminal errors onto the CLI exit classes (spec §7):
+// ExitCode maps terminal errors onto the CLI exit classes:
 // generic 1; unreachable/busy/protocol refusals 2; auth/identity 3;
 // file-too-large 4; ack-gated run failure 5; interrupt 130.
 func ExitCode(err error) int {

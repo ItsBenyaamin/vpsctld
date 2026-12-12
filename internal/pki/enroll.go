@@ -19,7 +19,7 @@ import (
 	"vpscontroller/internal/config"
 )
 
-// EnrollFile is the bootstrap payload (spec §5.3). It is never written in
+// EnrollFile is the bootstrap payload. It is never written in
 // the clear: on disk it is wrapped in enrollEnvelope, an XChaCha20-Poly1305
 // AEAD keyed by the connection passphrase, so the server's addresses, CA,
 // Noise public key and verifier salt stay confidential. It still must be
@@ -149,7 +149,7 @@ func ReadEnrollFile(path, passphrase string) (*EnrollFile, error) {
 }
 
 // SignCSR signs a 1-year ClientAuth certificate from a client's CSR.
-// The private key never leaves the client (spec §5.3).
+// The private key never leaves the client.
 func SignCSR(csrPEM []byte, deviceName, dataDir string) (certPEM []byte, serialHex string, err error) {
 	serial, err := newSerial()
 	if err != nil {
@@ -163,7 +163,7 @@ func SignCSR(csrPEM []byte, deviceName, dataDir string) (certPEM []byte, serialH
 }
 
 // RenewClientCert re-signs an EXISTING device's CSR with the SAME serial
-// (H5): the allowlist entry (serial + SPKI pin) never changes; only the
+// : the allowlist entry (serial + SPKI pin) never changes; only the
 // certificate's validity window refreshes. Callers must already have
 // verified the CSR's pubkey against the allowlisted SPKI.
 func RenewClientCert(csrPEM []byte, deviceName, serialHex, dataDir string) ([]byte, error) {

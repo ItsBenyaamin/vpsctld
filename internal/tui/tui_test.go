@@ -55,7 +55,7 @@ func boot(t *testing.T, tm *teatest.TestModel) {
 	tm.Type(testPass)
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
 	// Wait for the LAST home item — one frame delivers the whole menu, and
-	// Output() is a consuming reader (plan T20 note). bcrypt cost 12 under
+	// Output is a consuming reader (note). bcrypt cost 12 under
 	// -race can exceed 3s, hence 5s.
 	teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
 		return bytes.Contains(b, []byte("Quit"))
@@ -420,7 +420,7 @@ func TestSyncServeStartsOnEnter(t *testing.T) {
 	m.sync.stopServe()
 }
 
-// TestTranscriptOSC52Filter is the sessionview filter unit test (plan T20):
+// TestTranscriptOSC52Filter is the sessionview filter unit test:
 // BEL-terminated and ST-terminated OSC 52 sequences are stripped; benign CSI
 // (SGR color) passes through untouched.
 func TestTranscriptOSC52Filter(t *testing.T) {
@@ -446,8 +446,8 @@ func TestTranscriptOSC52Filter(t *testing.T) {
 	}
 }
 
-// TestTranscriptStdinNeverRecorded is the direction test (plan T20, spec
-// §4.14): keystrokes typed into the REPL input (the local→remote
+// TestTranscriptStdinNeverRecorded is the direction test: keystrokes
+// typed into the REPL input (the local→remote
 // direction) must never appear in the entry transcript recorders, which
 // only ever receive bytes copied conn→local stdout — and the vault record
 // must not contain them either.
@@ -576,7 +576,7 @@ func TestWizardRejectsWrongPassphrase(t *testing.T) {
 
 // TestWizardEnrollRunsAsCommand: the device-name step must hand the tea loop a
 // COMMAND that enrolls and posts the outcome to the funnel. The old shape
-// pushed a func() tea.Msg VALUE into the funnel instead — no handler executes
+// pushed a func tea.Msg VALUE into the funnel instead — no handler executes
 // that, so the wizard closed and the enrollment silently never ran.
 func TestWizardEnrollRunsAsCommand(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "client.enroll")

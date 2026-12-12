@@ -20,20 +20,20 @@ import (
 )
 
 // branchMagic classifies the raw TCP branch immediately after the TLS
-// handshake (spec §5.5, M5): the client writes it before anything else.
+// handshake: the client writes it before anything else.
 var branchMagic = []byte("VPSCT\x01")
 
-// ErrServerIdentity is the never-retry class (spec §7): wrong host or not
+// ErrServerIdentity is the never-retry class: wrong host or not
 // our CA. It is never retried and never fails over.
 //
-//nolint:staticcheck // ST1005: spec §7 fixes this stable message verbatim, period included.
+//nolint:staticcheck // ST1005: this stable message verbatim, period included.
 var ErrServerIdentity = errors.New("server identity check FAILED — wrong host or not our CA. Not retrying.")
 
 // ErrServerIdentityDomain is ErrServerIdentity when the failure happened on
 // the enrolled DOMAIN and no other target remains: the name may sit behind
 // a TLS-terminating proxy (Cloudflare, nginx proxy_pass), so the failover
 // walk continues to the remaining transports — including cleartext wsn/http
-// (wsn design §3). Identity failure at the IP stays plain ErrServerIdentity
+// Identity failure at the IP stays plain ErrServerIdentity
 // (terminal).
 var ErrServerIdentityDomain = fmt.Errorf("identity check failed on the domain (a TLS-terminating proxy may be in front): %w", ErrServerIdentity)
 
@@ -59,7 +59,7 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 			port:       lg.Port,
 			verifyCA:   p.ServerVerifyCA,
 			cert:       &cert,
-			// Pinned CA only (S1): this TLS carries the session itself,
+			// Pinned CA only: this TLS carries the session itself,
 			// so a TLS-terminating front must fail identity here (the
 			// walk then falls back to wsn, whose Noise pin is unaffected
 			// by the front). Widening to system roots would let any
@@ -72,13 +72,13 @@ func DialConnect(ctx context.Context, p vault.Profile, connect string) (io.ReadW
 // dialAddrs walks the profile's dial targets through try once each and
 // returns the first successful connection. An identity error at the IP (or
 // the single shared address) stops the walk (wrong host / foreign CA —
-// never retried, never failed over, spec §7) — UNLESS the domain already
+// never retried, never failed over) — UNLESS the domain already
 // failed identity earlier in the same walk: then the whole front is foreign
-// (a TLS-terminating proxy fronting every address, wsn design §3), so the
+// (a TLS-terminating proxy fronting every address), so the
 // walk surfaces ErrServerIdentityDomain and failover continues to the
 // independently-authenticated cleartext transports. At the DOMAIN it keeps
 // walking: the name may sit behind a TLS-terminating proxy while the direct
-// IP is still genuine (wsn design §3); exhaustion there surfaces
+// IP is still genuine; exhaustion there surfaces
 // ErrServerIdentityDomain so failover continues to cleartext transports.
 // Any other error falls through to the next address. With no second address
 // it surfaces the cause directly.
@@ -108,7 +108,7 @@ func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 		// %v — so errors.Is is the reliable check).
 		if errors.Is(err, ErrServerIdentity) || browsertls.IsIdentityError(err) {
 			// At the domain, keep walking: the direct IP may still be
-			// genuine (wsn design §3).
+			// genuine.
 			if addr == p.Host && addr != p.IP {
 				domainIdentityFailed = true
 				identityOnDomain = true
@@ -140,7 +140,7 @@ func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 }
 
 // DialEnroll opens the bootstrap path: same TLS, but WITHOUT a client
-// certificate (the device has none yet — spec §5.3). Authorization happens
+// certificate (the device has none yet). Authorization happens
 // later at the application layer (passphrase challenge + enroll Hello).
 // serverName is the cert identity (domain if the enroll file has one, else
 // the IP); it dials the preferred address and falls back to the other.
@@ -170,7 +170,7 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 			serverName: lg.ServerName,
 			port:       lg.Port,
 			verifyCA:   e.ServerVerifyCA,
-			// Pinned CA only (S1), same reasoning as DialConnect: the
+			// Pinned CA only, same reasoning as DialConnect: the
 			// enroll TLS path authenticates by this pin; Enroll falls
 			// back to wsn enroll on a domain identity failure.
 			trustSystem: false,
@@ -182,7 +182,7 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 		netresolve.Debugf("enroll dial %s:%d failed: %v", addr, port, err)
 		last, lastAddr = err, addr
 		if errors.Is(err, ErrServerIdentity) || browsertls.IsIdentityError(err) {
-			// Same rule as dialAddrs (wsn design §3): terminal at the IP
+			// Same rule as dialAddrs: terminal at the IP
 			// (or the shared single address) — unless the domain already
 			// failed identity in this walk, meaning the whole front is
 			// foreign (terminating proxy): surface Domain so Enroll falls
@@ -224,7 +224,7 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 // wrapDialIdentity wraps a TLS identity failure from a single-address dial
 // (ws/grpc — both dial DialHost only): at the enrolled DOMAIN the failover
 // walk continues to the remaining transports, including cleartext wsn (wsn
-// design §3); at the IP it stays terminal.
+// at the IP it stays terminal.
 func wrapDialIdentity(p vault.Profile, err error) error {
 	if h := p.DialHost(); isDomainDial(p, h) {
 		return fmt.Errorf("%w: %w", ErrServerIdentityDomain, err)
@@ -235,7 +235,7 @@ func wrapDialIdentity(p vault.Profile, err error) error {
 // dialTLS connects to address (the dialed host) while verifying the cert
 // against serverName (the identity host — the domain when present). Splitting
 // the two is what lets a client reach the server by IP while the cert keeps
-// its domain SAN (design review 2026-10-11). Hostnames dial IPv4 first
+// its domain SAN. Hostnames dial IPv4 first
 // (v4Addr). trustSystem widens the pool to system roots + pin and is set
 // ONLY by Noise-carried dials (wsn) on a reverse-proxied domain leg;
 // every TLS-carried dial passes false (pinned CA only).
@@ -297,7 +297,7 @@ func clientTLSConfig(serverName string, verifyCA []byte, cert *tls.Certificate, 
 		RootCAs: pool,
 		// The domain is the cert identity even when we dial the server by IP:
 		// the cert's SAN carries both, and ServerName pins the name we verify
-		// against (design review 2026-10-11).
+		// against.
 		ServerName: serverName,
 		MinVersion: tls.VersionTLS13,
 	}

@@ -115,7 +115,7 @@ func DecodeAck(payload []byte) Ack {
 	return ack
 }
 
-// EncodeChunk prefixes data with an 8-byte BE offset (spec §5.6 FileChunk).
+// EncodeChunk prefixes data with an 8-byte BE offset (FileChunk).
 func EncodeChunk(offset int64, data []byte) []byte {
 	out := binary.BigEndian.AppendUint64(nil, uint64(offset))
 	return append(out, data...)

@@ -310,7 +310,7 @@ func TestRenewRollsServerCertOnly(t *testing.T) {
 	if bytes.Equal(before, after) {
 		t.Fatal("server cert unchanged after renew")
 	}
-	// client certs are never touched server-side (H5): no such files exist
+	// client certs are never touched server-side: no such files exist
 	if _, err := os.Stat(filepath.Join(dir, "keys", "client.crt")); err == nil {
 		t.Fatal("client certs must never exist server-side")
 	}

@@ -16,8 +16,15 @@ import (
 
 // Config is one browser TLS target. The client resolves the certificate
 // identity, roots, and optional device certificate from the profile; this
-// package never imports internal/client (design §2).
+// package never imports internal/client.
+//
+// TLSConfig, when set, is the single base configuration (identity, roots,
+// device certificate) built by the caller; the browser and native
+// handshakes derive from a clone of it. ServerName/RootCAs/Certificate
+// remain for direct callers that build the fields themselves.
 type Config struct {
+	// TLSConfig is the caller's one TLS configuration; cloned before use.
+	TLSConfig *tls.Config
 	// ServerName is the certificate identity. It is a DNS name when the
 	// browser profile applies; IP literals use the native path.
 	ServerName string
@@ -50,7 +57,7 @@ var sessionCache = utls.NewLRUClientSessionCache(32)
 // Dial opens a TCP connection to addr and runs the browser handshake. On a
 // non-identity failure it retries once with the standard library; identity
 // failures are returned untouched because they mean the certificate is wrong,
-// not the fingerprint (design §2, spec §7).
+// not the fingerprint.
 func Dial(ctx context.Context, network, addr string, cfg Config) (net.Conn, error) {
 	conn, err := dialBrowser(ctx, network, addr, cfg)
 	if err == nil {
@@ -124,20 +131,27 @@ func browserHandshake(ctx context.Context, raw net.Conn, cfg Config, echConfig [
 		_ = raw.Close()
 		return nil, err
 	}
+	base := cfg.baseTLSConfig()
 	ucfg := &utls.Config{
 		ServerName:                     cfg.ServerName,
-		RootCAs:                        cfg.RootCAs,
-		MinVersion:                     tls.VersionTLS13,
+		RootCAs:                        base.RootCAs,
+		MinVersion:                     base.MinVersion,
 		NextProtos:                     append([]string(nil), alpnHTTP11...),
 		EncryptedClientHelloConfigList: echConfig,
 		ClientSessionCache:             sessionCache,
 	}
-	if cfg.Certificate != nil {
-		ucfg.Certificates = []utls.Certificate{{
-			Certificate: cfg.Certificate.Certificate,
-			PrivateKey:  cfg.Certificate.PrivateKey,
-			Leaf:        cfg.Certificate.Leaf,
-		}}
+	if ucfg.ServerName == "" {
+		ucfg.ServerName = base.ServerName
+	}
+	if ucfg.MinVersion == 0 {
+		ucfg.MinVersion = tls.VersionTLS13
+	}
+	for _, cert := range base.Certificates {
+		ucfg.Certificates = append(ucfg.Certificates, utls.Certificate{
+			Certificate: cert.Certificate,
+			PrivateKey:  cert.PrivateKey,
+			Leaf:        cert.Leaf,
+		})
 	}
 	conn := utls.UClient(raw, ucfg, utls.HelloChrome_Auto)
 	if err := conn.ApplyPreset(spec); err != nil {
@@ -165,15 +179,15 @@ func dialNative(ctx context.Context, network, addr string, cfg Config) (net.Conn
 	if err != nil {
 		return nil, err
 	}
-	tcfg := &tls.Config{
-		ServerName: cfg.ServerName,
-		RootCAs:    cfg.RootCAs,
-		MinVersion: tls.VersionTLS13,
-		NextProtos: append([]string(nil), alpnHTTP11...),
+	tcfg := cfg.baseTLSConfig()
+	if tcfg.ServerName == "" {
+		tcfg.ServerName = cfg.ServerName
 	}
-	if cfg.Certificate != nil {
-		tcfg.Certificates = []tls.Certificate{*cfg.Certificate}
+	if tcfg.MinVersion == 0 {
+		tcfg.MinVersion = tls.VersionTLS13
 	}
+	// The native rollback speaks the same ALPN as the browser path.
+	tcfg.NextProtos = append([]string(nil), alpnHTTP11...)
 	conn := tls.Client(raw, tcfg)
 	if err := conn.HandshakeContext(ctx); err != nil {
 		_ = raw.Close()
@@ -182,31 +196,42 @@ func dialNative(ctx context.Context, network, addr string, cfg Config) (net.Conn
 	return conn, nil
 }
 
-// dialFour resolves a DNS target to IPv4 before dialing. The reference line
-// resets IPv6 after the ClientHello; v4Addr already applies the same rule to
-// the WebSocket URL, and this keeps the wss path consistent (design §2).
-// Names go through the process resolver (DoH in production), so a blackholed
-// system resolver cannot fail an otherwise dialable path.
+// dialFour resolves a DNS target to IPv4 before dialing, so a broken v6
+// route cannot blackhole the dial. Names go through the process resolver
+// (DoH in production), so a blackholed system resolver cannot fail an
+// otherwise dialable path; when no IPv4 is found the name is dialed as-is
+// and the dialer's own resolver gets its chance.
 func dialFour(ctx context.Context, network, addr string) (net.Conn, error) {
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || net.ParseIP(host) != nil {
 		return d.DialContext(ctx, network, addr)
 	}
-	ips, err := netresolve.LookupIPv4(ctx, host)
-	if err != nil {
-		netresolve.Debugf("dialFour resolve %s: %v", host, err)
-		return nil, err
+	target := net.JoinHostPort(netresolve.FirstIPv4(ctx, host), port)
+	if target != addr {
+		netresolve.Debugf("dialFour %s -> %s", addr, target)
 	}
-	if len(ips) == 0 {
-		netresolve.Debugf("dialFour resolve %s: no A record, dialing name", host)
-		return d.DialContext(ctx, network, addr)
-	}
-	target := net.JoinHostPort(ips[0].String(), port)
-	netresolve.Debugf("dialFour %s -> %s (of %v)", addr, target, ips)
 	c, err := d.DialContext(ctx, network, target)
 	netresolve.Debugf("dialFour %s -> %s: %v", addr, target, err)
 	return c, err
+}
+
+// baseTLSConfig returns the one base TLS configuration for this dial: a
+// clone of the caller's TLSConfig when set, otherwise one built from the
+// legacy ServerName/RootCAs/Certificate fields.
+func (cfg Config) baseTLSConfig() *tls.Config {
+	if cfg.TLSConfig != nil {
+		return cfg.TLSConfig.Clone()
+	}
+	tcfg := &tls.Config{
+		ServerName: cfg.ServerName,
+		RootCAs:    cfg.RootCAs,
+		MinVersion: tls.VersionTLS13,
+	}
+	if cfg.Certificate != nil {
+		tcfg.Certificates = []tls.Certificate{*cfg.Certificate}
+	}
+	return tcfg
 }
 
 // IsIdentityError reports certificate problems that must never trigger the

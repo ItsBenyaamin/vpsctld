@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// seenCache is the handshake seen-cache (spec §5.9 layer 1, plan T13): LRU
+// seenCache is the handshake seen-cache: LRU
 // of recently presented handshake prefixes; a byte-for-byte replayed msg1 is
 // rejected before any Noise work. Key = SHA-256 of the first 32 bytes of
 // msg1, so an attacker cannot vary trailing bytes to dodge the check —

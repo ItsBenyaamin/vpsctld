@@ -520,7 +520,7 @@ func TestPutStalledReadFreesSlot(t *testing.T) {
 	}
 }
 
-// H2: a failed put (sha mismatch → Error+Exit{1}) replayed under the
+// a failed put (sha mismatch → Error+Exit{1}) replayed under the
 // same op_id must replay the failure, not a bare successful-looking
 // Exit. The duplicate never re-executes and never re-streams: its
 // post-Ack frames are the recorded Error and Exit{1}.
@@ -589,7 +589,7 @@ func TestTransferPutFailedReplayIsNotSuccess(t *testing.T) {
 	}
 }
 
-// H3: a completed get replayed under the same op_id delivers the
+// a completed get replayed under the same op_id delivers the
 // recorded Offer, chunks and FileDone (plus Exit) — the duplicate
 // streams nothing and needs no FileAck from the client.
 func TestTransferGetReplayDeliversOfferChunksDone(t *testing.T) {

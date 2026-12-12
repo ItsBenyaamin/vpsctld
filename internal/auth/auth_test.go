@@ -135,7 +135,7 @@ func TestBudgetBackoffCapped(t *testing.T) {
 	}
 }
 
-// S3: failures recorded while already blocked must not extend the block
+// failures recorded while already blocked must not extend the block
 // (Budget) or count toward the key (Throttle).
 func TestBudgetFailWhileBlockedDoesNotExtend(t *testing.T) {
 	b := NewBudget(2, time.Minute)

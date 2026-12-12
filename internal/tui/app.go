@@ -92,7 +92,7 @@ var navItems = []navItem{
 	{label: "Quit", digit: '9'},
 }
 
-// model is the root TUI state (one page at a time, plan T20).
+// model is the root TUI state (one page at a time).
 type model struct {
 	vaultPath string
 	store     *vault.Store
@@ -146,7 +146,7 @@ func newModel(vaultPath string) *model {
 	}
 }
 
-// RunApp is the exported entry (plan T20): opens the alt-screen program for
+// RunApp is the exported entry: opens the alt-screen program for
 // the user's vault. Deviation from the plan's (store, password) signature —
 // Boot must prompt, so the path alone suffices.
 func RunApp(vaultPath string) error {
@@ -205,7 +205,7 @@ func (m *model) saveStore() {
 }
 
 func (m *model) closeStore() {
-	m.files.cancelTransfer() // abort any in-flight zip/transfer (M5)
+	m.files.cancelTransfer() // abort any in-flight zip/transfer
 	if m.store != nil {
 		m.files.discardArchive() // don't leave a zipped folder in /tmp
 		m.sync.stopServe()
@@ -480,7 +480,7 @@ func (m *model) goHome() {
 // (Vault) returns to Settings instead of jumping all the way home.
 func (m *model) leavePage() {
 	if m.page == pageFiles {
-		m.files.cancelTransfer() // page exit aborts the transfer (M5)
+		m.files.cancelTransfer() // page exit aborts the transfer
 		m.files.discardArchive()
 	}
 	if m.page == pageVault && m.settingsReturn {

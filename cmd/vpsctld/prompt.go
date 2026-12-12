@@ -13,7 +13,7 @@ import (
 	"golang.org/x/term"
 )
 
-// Prompt styling (design review 2026-10-11): bold white for the question,
+// Prompt styling: bold white for the question,
 // dim gray for what the user typed or accepted. lipgloss degrades to plain
 // text on its own when stdout is not a TTY or NO_COLOR is set, so every
 // prompt below is safe to pipe into a script or a test.

@@ -184,7 +184,7 @@ func TestWatchResizeEmitsFrame(t *testing.T) {
 	}
 }
 
-// stop() must release os.Stdin: after it, late bytes never surface on the
+// stop must release os.Stdin: after it, late bytes never surface on the
 // channel (the TUI's input reader owns the fd again — the frozen-TUI bug
 // was a leftover pump racing it forever).
 func TestStdinPumpStopReleasesReader(t *testing.T) {

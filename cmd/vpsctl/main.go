@@ -1,5 +1,5 @@
 // Command vpsctl is the emergency-access client (headless CLI; the TUI
-// launches with no arguments, spec §6.2).
+// launches with no arguments).
 package main
 
 import (
@@ -41,13 +41,13 @@ func main() {
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	// help with no command prints the full reference. `vpsctl` with no
-	// arguments still launches the TUI (spec §6.2).
+	// arguments still launches the TUI.
 	if len(args) > 0 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
 		printUsage(stdout)
 		return 0, nil
 	}
 	if len(args) == 0 {
-		// TUI (Task 20) — no arguments launches the full-screen app.
+		// TUI — no arguments launches the full-screen app.
 		vp, err := client.VaultPath()
 		if err != nil {
 			return 1, err
@@ -87,11 +87,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 }
 
-// fail maps an error onto the spec §7 exit class and returns it.
+// fail maps an error onto the exit class and returns it.
 func fail(err error) (int, error) { return client.ExitCode(err), err }
 
 // unlock prompts for the vault password and resolves the requested profile
-// plus its cached verifier (Argon2id once per CLI invocation — spec §6.2).
+// plus its cached verifier (Argon2id once per CLI invocation).
 // connect pins the dial address ("domain"/"ip"/"") and connectDialHost pins a
 // single spoofed address, both on the in-memory copy only — never persisted,
 // so they cannot leak into the vault or a sync. An explicit --connect also
@@ -169,7 +169,7 @@ func applyResolver(s vault.Settings, echFlag string, dns *dialDNS) error {
 	return nil
 }
 
-// pinFlag adds the --protocol pin (spec §6.2: disables auto-failover).
+// pinFlag adds the --protocol pin (disables auto-failover).
 func pinFlag(fs *flag.FlagSet) *string {
 	return fs.String("protocol", "", "pin one protocol {tcp,ws,grpc,wsn,http} — disables auto-failover")
 }
@@ -220,7 +220,7 @@ func checkDialHost(d string) error {
 	} else {
 		// Bare address: a bracketed IPv6 literal lost its port; lookup
 		// takes the address without brackets.
-		host = strings.TrimSuffix(strings.TrimPrefix(d, "["), "]")
+		host = client.StripBrackets(d)
 	}
 	if net.ParseIP(host) != nil {
 		return nil
@@ -235,7 +235,7 @@ func checkDialHost(d string) error {
 
 // dialFlags adds the transport-hardening controls shared by every command
 // that dials. The defaults are the hardened ones; each flag is an escape
-// hatch for a broken path or a rollback (design 2026-11-07 §7).
+// hatch for a broken path or a rollback.
 func dialFlags(fs *flag.FlagSet) (tlsProfile, ech *string, allowCleartext *bool, dns *dialDNS) {
 	tlsProfile = fs.String("tls-profile", "auto", "TLS client hello: auto|native|browser")
 	ech = fs.String("ech", "", "Encrypted Client Hello: auto|on|off (default: vault setting)")
@@ -345,7 +345,6 @@ type cmdSession struct {
 // prompted when stdin is a TTY and the flag is empty — promptDial=false
 // skips it, for one-shot transfers and renew), unlocks the vault, and
 // selects the profile, deriving the verifier once per invocation (Argon2id,
-// spec §6.2).
 func openSession(stdin io.Reader, stdout io.Writer, profileFlag, connect, pin, connectDialHost string, promptDial bool, echFlag string, dns *dialDNS) (*cmdSession, error) {
 	p := client.NewPrompter(stdin, stdout)
 	if promptDial {
@@ -585,7 +584,7 @@ func cmdRun(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	}
 	defer cs.close()
 	// Everything after -- joined: the server runs it via the remote shell
-	// (spec §6.2).
+	//
 	code, err := client.Run(ctx, client.RunOptions{
 		Profile:  cs.profile,
 		Verifier: cs.verifier,
@@ -778,7 +777,7 @@ func cmdExport(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	// receive a vault export (a stray `vpsctl export /dev/sda` would
 	// otherwise happily write ciphertext into a block device).
 	dest := args[0]
-	if fi, serr := os.Lstat(dest); serr == nil { // Lstat: a symlink is not a regular file (review #11)
+	if fi, serr := os.Lstat(dest); serr == nil { // Lstat: a symlink is not a regular file
 		if !fi.Mode().IsRegular() {
 			return fail(errors.New("refusing to export — target already exists and is not a regular file"))
 		}
@@ -900,7 +899,7 @@ func cmdImport(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	return 0, nil
 }
 
-// syncTimeout is the serve-side pairing window (spec §6.5: only the serving
+// syncTimeout is the serve-side pairing window (: only the serving
 // clock matters).
 const syncTimeout = 5 * time.Minute
 
@@ -943,7 +942,7 @@ func cmdSyncServe(args []string, stdin io.Reader, stdout io.Writer) (int, error)
 	for _, ip := range client.LanIPs() {
 		fmt.Fprintf(stdout, "  %s\n", net.JoinHostPort(ip, strconv.Itoa(port)))
 	}
-	// H4: the serve side must state exactly how sensitive the payload is and
+	// the serve side must state exactly how sensitive the payload is and
 	// confirm BEFORE the listener accepts anything. The vault carries private
 	// keys (device TLS key, client Noise static) and the connection
 	// passphrase — leaking one pairing code means full device impersonation,

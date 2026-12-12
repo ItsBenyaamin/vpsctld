@@ -9,11 +9,10 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// userConfigDir is swappable in tests (plan T18).
+// userConfigDir is swappable in tests.
 var userConfigDir = os.UserConfigDir
 
 // VaultPath is the canonical vault location: <UserConfigDir>/vpsctl/vault.vpv
-// (spec §6.1).
 func VaultPath() (string, error) {
 	d, err := userConfigDir()
 	if err != nil {
@@ -23,7 +22,7 @@ func VaultPath() (string, error) {
 }
 
 // OpenVault prompts for the vault password and unlocks the vault at
-// VaultPath (perms → version → lock → bcrypt, spec §6.1).
+// VaultPath (perms → version → lock → bcrypt).
 func OpenVault(p *Prompter) (*vault.Store, error) {
 	path, err := VaultPath()
 	if err != nil {

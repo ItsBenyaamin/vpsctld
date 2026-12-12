@@ -28,7 +28,7 @@ const (
 )
 
 // profilesState: profile list + enrollment wizard (shares EnrollProfile,
-// plan T20). The list switches the active profile and adds/edits/deletes
+// The list switches the active profile and adds/edits/deletes
 // profiles — reachable from the sidebar's Profiles entry.
 type profilesState struct {
 	wizard     bool
@@ -190,7 +190,7 @@ func (m *model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice = "enrolling " + deviceName + "…"
 		// Enrollment dials the server (up to enrollTimeout), so it runs as a
 		// command off the UI goroutine and posts its outcome to the funnel.
-		// Pushing a func() tea.Msg VALUE into the funnel instead — the old
+		// Pushing a func tea.Msg VALUE into the funnel instead — the old
 		// shape of this block — handed the tea loop a message no handler
 		// knows: EnrollProfile never ran, the wizard closed, and the add
 		// silently did nothing.

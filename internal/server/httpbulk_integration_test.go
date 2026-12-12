@@ -12,7 +12,7 @@ import (
 
 // TestHTTPBulkPutGet exercises the one-shot bulk transfer shape end to end
 // through the mux: one sealed POST per direction, response frames in msg2
-// (spec §5.6 one-shot bulk extension).
+// (one-shot bulk extension).
 func TestHTTPBulkPutGet(t *testing.T) {
 	f := startMux(t)
 	p := f.enroll("laptop")

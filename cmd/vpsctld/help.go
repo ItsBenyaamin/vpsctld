@@ -17,7 +17,9 @@ SETUP (run as root on the server)
   init          Create the data directory, CA, server certificate, Noise
                 key, verifier, config, and the client.enroll file,
                 encrypted with the connection passphrase.
-                Refuses to overwrite without --force. --ws-path sets the
+                Refuses to overwrite without --force. --interactive
+                (alias -i) steps through every setting with prompts.
+                --ws-path sets the
                 WebSocket upgrade path (default /ws). --max-sessions,
                 --max-connections, --max-connections-per-ip, and
                 --max-handshakes set the server limits (defaults 1, 128,

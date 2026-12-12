@@ -115,7 +115,7 @@ func transferIOErr(ctx context.Context, what string, err error) error {
 }
 
 // sanitizeDownloadName validates a server-supplied download filename before
-// it is joined under download_dir (spec §4.14/M6): plain names only — no
+// it is joined under download_dir: plain names only — no
 // separators, no absolute paths, no dot-dot traversal.
 func sanitizeDownloadName(name string) (string, error) {
 	if name == "" || name == "." || name == ".." ||
@@ -228,7 +228,7 @@ func openTransferSession(ctx context.Context, p vault.Profile, verifier []byte,
 	return rw, s, stop, nil
 }
 
-// Put streams localPath onto the remote path (spec §5.7). Resume is
+// Put streams localPath onto the remote path. Resume is
 // stateless: the full local size is offered, the server acks how much of it
 // already exists in its staging file, and streaming starts there. The
 // whole-file SHA-256 is verified server-side before the target is replaced.

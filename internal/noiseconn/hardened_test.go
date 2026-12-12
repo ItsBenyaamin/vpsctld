@@ -142,7 +142,7 @@ type bufferRW struct{ bytes.Buffer }
 
 func (b *bufferRW) Close() error { return nil }
 
-// S7: the max sequence is never sealed, and exhaustion latches the stream
+// the max sequence is never sealed, and exhaustion latches the stream
 // dead so retries fail identically instead of sealing the sentinel/wrap.
 func TestHardenedSeqExhaustionRefusesBeforeSealing(t *testing.T) {
 	binding := []byte("test-binding-material-seq-exhaust")

@@ -93,7 +93,7 @@ func (t *Throttle) Succeed(key string) {
 // daemon out for days once the client is fixed.
 const maxBudgetBackoff = 24 * time.Hour
 
-// Budget is a server-wide failure budget (spec §4 invariant 6): once max
+// Budget is a server-wide failure budget: once max
 // fails occur inside the window, everything is blocked; repeated overflow
 // doubles the blocked duration (exponential backoff), capped at 24h.
 type Budget struct {

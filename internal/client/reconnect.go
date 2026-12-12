@@ -19,14 +19,14 @@ import (
 
 // RunInterruptedError: an Ack was received, then the connection failed —
 // the command was (or may have been) executed, so it is never retried
-// (spec §6.3/§7, exit 5).
+// (/, exit 5).
 type RunInterruptedError struct {
 	cause error
 }
 
 func (e *RunInterruptedError) Error() string { return "connection lost (command was executed)" }
 
-// ExitCode is the CLI exit class for an interrupted run (spec §7).
+// ExitCode is the CLI exit class for an interrupted run.
 func (e *RunInterruptedError) ExitCode() int { return 5 }
 
 func (e *RunInterruptedError) Unwrap() error { return e.cause }
@@ -39,18 +39,18 @@ func newInterrupted(cause error) *RunInterruptedError {
 
 const (
 	// maxRunAttempts bounds retryRun: one full failover walk per attempt,
-	// backoff between attempts (spec §6.3 ladder 1s→30s).
+	// backoff between attempts (ladder 1s→30s).
 	maxRunAttempts = 7
-	// maxShellAttempts caps shellLoop reconnects (spec §6.3: max 10).
+	// maxShellAttempts caps shellLoop reconnects (max 10).
 	maxShellAttempts = 10
 	// idleWindow: reconnect only while a keystroke landed in the last
-	// 10 minutes (spec §6.3) — a walk-away session stops authenticating.
+	// 10 minutes — a walk-away session stops authenticating.
 	idleWindow = 10 * time.Minute
 )
 
 // sleepFn is the retry/reconnect clock — ctx-aware; false means the wait
 // was cut short (context cancelled). Tests inject a no-op instead of real
-// sleeping (plan T16: "clock injected").
+// sleeping ("clock injected").
 var sleepFn = sleepCtx
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {
@@ -72,11 +72,11 @@ func backoffWait(ctx context.Context, d time.Duration, _ <-chan []byte) bool {
 	return sleepFn(ctx, d)
 }
 
-// dialFn opens one stream connection for a protocol (spec §6.3 registry).
+// dialFn opens one stream connection for a protocol (registry).
 type dialFn func(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error)
 
 // protoDials maps every stream protocol to its dialer. Tests swap entries
-// to inject dead/live transports without sockets (plan T16); http is not
+// to inject dead/live transports without sockets; http is not
 // here — it is one-shot (no stream), handled by protoFns.
 // wrapDial upgrades every dialed connection to a hardening.Conn. The wrapper
 // is byte-transparent until the session switches it on, which happens only
@@ -113,7 +113,7 @@ func streamRunner(dial dialFn) runFn {
 		}
 		defer func() { _ = conn.Close() }()
 		// opID is pinned by the caller: one op_id spans every attempt and
-		// protocol so the server dedups re-execution (spec §5.9).
+		// protocol so the server dedups re-execution.
 		s, err := openSession(conn, verifier, protocol.Hello{
 			Session: "run", OpID: opID, Cmd: cmd, Term: termEnv(),
 		})
@@ -127,7 +127,7 @@ func streamRunner(dial dialFn) runFn {
 }
 
 // protoFns maps every protocol — including one-shot http — to its runner.
-// Tests swap entries to inject dead/live transports (plan T16).
+// Tests swap entries to inject dead/live transports.
 var protoFns = func() map[string]runFn {
 	m := make(map[string]runFn, len(protoDials)+1)
 	for name, dial := range protoDials {
@@ -152,9 +152,9 @@ type RunOptions struct {
 }
 
 // retryRun executes o.Cmd with one op_id shared across every attempt and
-// protocol (server dedup makes cross-protocol retries safe, spec §5.9),
+// protocol (server dedup makes cross-protocol retries safe),
 // retrying only while no TypeAck was received. After an Ack any failure
-// ends the run with exit class 5 (spec §6.3, never re-executed).
+// ends the run with exit class 5 (never re-executed).
 func retryRun(ctx context.Context, o RunOptions) (int, error) {
 	op, err := freshOpID()
 	if err != nil {
@@ -193,7 +193,7 @@ func retryRun(ctx context.Context, o RunOptions) (int, error) {
 			return ExitCode(err), err
 		}
 		if anyAcked {
-			// Ack seen somewhere in this attempt: never re-run (spec §6.3)
+			// Ack seen somewhere in this attempt: never re-run
 			var ri *RunInterruptedError
 			if errors.As(err, &ri) {
 				return ri.ExitCode(), ri
@@ -204,7 +204,7 @@ func retryRun(ctx context.Context, o RunOptions) (int, error) {
 			return ExitCode(err), err
 		}
 		// A pin disables the ladder: a dead address cannot recover by
-		// re-walking the same transport for 60 s (spec §6.2/§6.3).
+		// re-walking the same transport for 60 s.
 		var opErr *net.OpError
 		if o.Pinned != "" && errors.As(err, &opErr) {
 			return 2, fmt.Errorf("%w: %w", ErrUnreachable, err)
@@ -216,7 +216,7 @@ func retryRun(ctx context.Context, o RunOptions) (int, error) {
 
 // isFatal stops shellLoop without retrying: identity failures, the
 // server-wide busy slot, and every authentication/authorization outcome
-// (spec §6.3). The auth class matters because a rejected challenge, a
+// The auth class matters because a rejected challenge, a
 // revoked device or a closed enrollment window is identical on every
 // transport and on every reconnect — burning all maxShellAttempts (and
 // one challenge round-trip each) only delays the message the user needs.
@@ -235,7 +235,7 @@ func notHTTP(proto string) bool { return proto != "http" }
 // shellLoop runs the interactive shell with failover per connection and
 // reconnect across connections: backoff between attempts, at most
 // maxShellAttempts, and only while a local keystroke landed within
-// idleWindow (spec §6.3). Identity/busy stop immediately; Ctrl+C or a
+// idleWindow. Identity/busy stop immediately; Ctrl+C or a
 // cancelled context aborts the reconnect loop.
 func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks ShellHooks) (int, error) {
 	pairs := dialPairs(p, hooks.Pinned, "", notHTTP)
@@ -300,7 +300,7 @@ func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks Shel
 			return 2, fmt.Errorf("cannot reach %s:%d (%w)", p.DialHost(), dialHostLeg(p).Port, err)
 		}
 		if time.Since(lastInput()) > idleWindow {
-			return 2, err // walk-away: stop authenticating (spec §6.3)
+			return 2, err // walk-away: stop authenticating
 		}
 		delay := backoff(attempt)
 		if hooks.Notice != nil {

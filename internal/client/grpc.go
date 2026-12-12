@@ -16,15 +16,16 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"vpscontroller/internal/client/browsertls"
+	"vpscontroller/internal/hardening"
 	"vpscontroller/internal/protocol"
 	"vpscontroller/internal/server/tunnel"
 	"vpscontroller/internal/vault"
 )
 
-// DialGRPC opens the gRPC branch of the mux (spec §5.5): TLS to the mux port
+// DialGRPC opens the gRPC branch of the mux: TLS to the mux port
 // with the HTTP/2 preface as classifier. Identity is pre-checked with one
 // plain tls.Dial because grpc folds handshake errors into opaque strings —
-// this keeps ErrServerIdentity detection (spec §7, never retried) identical
+// this keeps ErrServerIdentity detection (never retried) identical
 // to Dial.
 func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	if err := ValidateProfileDial(p); err != nil {
@@ -35,7 +36,7 @@ func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 		return nil, fmt.Errorf("device keypair: %w", err)
 	}
 	lg := dialHostLeg(p)
-	// Pinned CA only (S1): gRPC carries the session over TLS like tcp/ws;
+	// Pinned CA only: gRPC carries the session over TLS like tcp/ws;
 	// never widen to system roots on the proxied domain leg.
 	cfg, err := clientTLSConfig(lg.ServerName, p.ServerVerifyCA, &cert, false)
 	if err != nil {
@@ -92,7 +93,7 @@ func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 // net.Conn: Read reassembles across Chunk messages, Write chunks into ≤16 KiB
 // Sends.
 //
-// Deadlines are real, and read/write are tracked SEPARATELY (M10). A
+// Deadlines are real, and read/write are tracked SEPARATELY. A
 // blocked RecvMsg cannot be interrupted except by cancelling the stream,
 // and a cancelled gRPC stream cannot be revived — so a READ deadline expiry
 // still cancels the stream (subsequent reads report
@@ -107,7 +108,7 @@ func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 // working, and the abandoned SendMsg goroutine exits when the transport
 // moves again.
 //
-// Poisoning (N2): expiry permanently poisons the write side
+// Poisoning: expiry permanently poisons the write side
 // (writePoisoned, sticky until Close). An abandoned SendMsg may still be
 // in flight on the stream after its Write returned a timeout — letting a
 // later Write send a second SendMsg concurrently would interleave two
@@ -133,7 +134,7 @@ type grpcClientConn struct {
 	writeTimer    *time.Timer
 	readExpired   bool
 	writeExpired  bool
-	writePoisoned bool // sticky after a write-deadline expiry until Close (N2)
+	writePoisoned bool // sticky after a write-deadline expiry until Close
 	// writeCh is closed when the current write deadline fires; a blocked
 	// SendMsg is raced against it in Write (see there).
 	writeCh chan struct{}
@@ -269,8 +270,8 @@ func (g *grpcClientConn) armRead(t time.Time) error {
 
 // armWrite (re)sets the write deadline timer. Unlike reads, expiry does not
 // cancel the stream. Before any expiry, re-arming (a future time, or zero
-// to clear) clears a superseded deadline so writes proceed (M10). After an
-// expiry the conn is POISONED (N2): an abandoned SendMsg may still be in
+// to clear) clears a superseded deadline so writes proceed. After an
+// expiry the conn is POISONED: an abandoned SendMsg may still be in
 // flight, so neither a zero clear nor a future deadline resurrects writes —
 // every later Write fails fast until Close.
 func (g *grpcClientConn) armWrite(t time.Time) error {
@@ -333,10 +334,10 @@ func (g *grpcClientConn) ioErr(err error) error {
 	return &errOpenTimeout{cause: err}
 }
 
-func (g *grpcClientConn) LocalAddr() net.Addr  { return grpcAddr("local") }
-func (g *grpcClientConn) RemoteAddr() net.Addr { return grpcAddr("mux") }
+func (g *grpcClientConn) LocalAddr() net.Addr {
+	return hardening.DummyAddr{Net: "grpc", Addr: "local"}
+}
 
-type grpcAddr string
-
-func (a grpcAddr) Network() string { return "grpc" }
-func (a grpcAddr) String() string  { return string(a) }
+func (g *grpcClientConn) RemoteAddr() net.Addr {
+	return hardening.DummyAddr{Net: "grpc", Addr: "mux"}
+}

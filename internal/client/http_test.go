@@ -173,7 +173,7 @@ func respondRunOneShot(srvKey *ecdh.PrivateKey, verifier, body []byte, out strin
 	return so.Respond(frames.Bytes())
 }
 
-// F1: a 200 with an unverifiable body (Noise Finish fails) from the first
+// a 200 with an unverifiable body (Noise Finish fails) from the first
 // address must fail over like a non-200: the second address serves the
 // real sealed reply and the run succeeds.
 func TestHTTPRunFinishFailureFailsOver(t *testing.T) {
@@ -208,7 +208,7 @@ func TestHTTPRunFinishFailureFailsOver(t *testing.T) {
 	}
 }
 
-// F2: an address that accepts the request and stalls (never sends a
+// an address that accepts the request and stalls (never sends a
 // response byte) must be abandoned at httpFirstByteTimeout and fail
 // over to the next address, which serves the real reply.
 func TestHTTPRunStallFailsOver(t *testing.T) {

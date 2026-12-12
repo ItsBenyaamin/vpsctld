@@ -2,7 +2,7 @@ package vault
 
 import "time"
 
-// Profile is one enrolled VPS identity (spec §6.1).
+// Profile is one enrolled VPS identity.
 type Profile struct {
 	ID               string    `json:"id"`
 	Name             string    `json:"name"`
@@ -105,7 +105,7 @@ func (p Profile) WSPathOrDefault() string {
 }
 
 // SessionRec is a recorded session. Transcript holds stdout only — stdin is
-// never recorded (spec §4.14).
+// never recorded.
 type SessionRec struct {
 	ID          string    `json:"id"`
 	ProfileID   string    `json:"profile_id"`
@@ -132,7 +132,7 @@ type Command struct {
 }
 
 // Settings are global client settings. UpdatedAt stamps the last change so
-// LAN sync can pick the newer side (spec §6.5); zero loses to any real time.
+// LAN sync can pick the newer side; zero loses to any real time.
 // The DNS fields are optional: empty means the built-in DoH default
 // (https://8.8.8.8/dns-query + Host dns.google) for URL/transport, and
 // "auto" for the modes.

@@ -1,4 +1,4 @@
-// Package noiseconn wraps the Noise IK handshake (spec §4.6) as a
+// Package noiseconn wraps the Noise IK handshake as a
 // length-prefixed Stream over any byte stream (tcp/ws/grpc/http bodies).
 // Two distinct static keypairs — client and server — are never shared; the
 // server extracts the client's static from msg1 so listeners can check the
@@ -20,10 +20,10 @@ import (
 const (
 	// SuiteName is the exact Noise protocol name the config below produces
 	// (IK, Curve25519, ChaCha20-Poly1305, BLAKE2s) — used verbatim in every
-	// handshake (spec §4.6). Asserted against the derived name in tests.
+	// handshake. Asserted against the derived name in tests.
 	SuiteName = "Noise_IK_25519_ChaChaPoly_BLAKE2s"
 	// Prologue is mixed into every handshake hash; both peers must agree
-	// (spec §4.6).
+	//
 	Prologue = "vpsctl-v1"
 
 	// maxDatagram bounds one handshake message. flynn/noise v1.1.0 has no
@@ -53,7 +53,7 @@ const (
 )
 
 // errHandshake wraps handshake-completion failures with the prefix asserted
-// by tests (plan Task 8). Transport I/O errors pass through unwrapped so
+// by tests. Transport I/O errors pass through unwrapped so
 // failover logic can classify them.
 func errHandshake(err error) error { return fmt.Errorf("handshake failed: %w", err) }
 
@@ -131,7 +131,7 @@ func clientStream(r io.Reader, w io.Writer, clientStatic *noise.DHKey, serverSta
 
 // ServerStream runs the IK responder handshake over rw. It returns the
 // encrypted stream, the client's static public key extracted from msg1
-// (for the allowlist check, plan Task 9), and the handshake hash.
+// (for the allowlist check), and the handshake hash.
 // Close() closes rw when it is an io.Closer.
 func ServerStream(rw io.ReadWriter, serverStatic *noise.DHKey) (*Stream, [32]byte, []byte, error) {
 	closer, _ := rw.(io.Closer)
@@ -249,7 +249,7 @@ func (s *Stream) Close() error {
 
 // SetReadDeadline forwards to the transport when it supports deadlines. The
 // stream has no clock of its own, so a transport without them makes this a
-// no-op (spec §7 defines the handshake/idle windows in terms of deadlines).
+// no-op (defines the handshake/idle windows in terms of deadlines).
 func (s *Stream) SetReadDeadline(t time.Time) error {
 	if d, ok := s.r.(interface{ SetReadDeadline(time.Time) error }); ok {
 		return d.SetReadDeadline(t)

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Parked shells (spec §5.7): a transport that dies — a silent blackhole on the
+// Parked shells: a transport that dies — a silent blackhole on the
 // path, a NAT that forgets the flow, a proxy that stops forwarding — used to
 // take the PTY with it, so the reconnect lost both the shell and whatever was
 // running in it. Instead the daemon parks the PTY for shellParkTTL: the child
@@ -144,7 +144,7 @@ func (s *shellSink) flush(gen uint64) {
 			log.Printf("parked shell: dropped %d bytes of the oldest output", drops)
 		}
 		// requeue puts the not-yet-written tail of batch back at the head
-		// of the backlog (M12): a flush interrupted by detach/write error
+		// of the backlog: a flush interrupted by detach/write error
 		// used to silently drop the frames it had already dequeued.
 		requeue := func(from int) {
 			if from >= len(batch) {
@@ -162,7 +162,7 @@ func (s *shellSink) flush(gen uint64) {
 		}
 		var werr error
 		for i, f := range batch {
-			// M12: a detach/reattach bumps gen — stop before writing to
+			// a detach/reattach bumps gen — stop before writing to
 			// the stale transport again. detach also past-deadlines the
 			// old conn, so a write already blocked in fw.raw errors out
 			// promptly instead of holding wmu (and the PTY pump) forever.
@@ -174,13 +174,13 @@ func (s *shellSink) flush(gen uint64) {
 				werr = errFlushStale
 				break
 			}
-			// N3: rawN reports how much of the frame reached the wire
+			// rawN reports how much of the frame reached the wire
 			// before any error. Replaying a partially-written frame
 			// whole on the next attachment would duplicate its prefix
 			// (in the parked backlog's own terms) and poison the old
 			// stream's framing — the prefix is already gone. So:
-			//   n == 0:          nothing went out — requeue whole.
-			//   0 < n < len(f):  DROP this frame (counted in drops, so
+			//   n == 0: nothing went out — requeue whole.
+			//   0 < n < len(f): DROP this frame (counted in drops, so
 			//                    the loss is logged on the next flush),
 			//                    requeue only the frames after it. The
 			//                    werr path below then detaches (gen
@@ -193,7 +193,7 @@ func (s *shellSink) flush(gen uint64) {
 			//                    being detached either way, and the shell
 			//                    surfaces the loss on its next operation
 			//                    via that detach, not via a frame.
-			//   n >= len(f):     the frame is fully on the wire despite
+			//   n >= len(f): the frame is fully on the wire despite
 			//                    the error — record it, never requeue
 			//                    (requeue would duplicate it).
 			// This holds for both writer kinds: an in-memory buffer
@@ -243,7 +243,7 @@ func (s *shellSink) flush(gen uint64) {
 var errFlushStale = errors.New("shell flush superseded by a newer attachment")
 
 // detach stops routing to the transport; output is buffered from here on.
-// M12: it also (a) bumps the generation so a flush still running for the old
+// it also (a) bumps the generation so a flush still running for the old
 // attachment stops at its next per-frame check instead of writing into the
 // new attachment's stream, and (b) past-deadlines the old transport's write
 // side (frameWriter.boundWrite(0) → SetWriteDeadline(now) where supported)
@@ -256,8 +256,8 @@ func (s *shellSink) detach() {
 	s.fw, s.entry = nil, nil
 	s.gen++
 	s.mu.Unlock()
-	if old != nil {
-		old.boundWrite(0)
+	if old != nil && !old.boundWriteNow() {
+		log.Printf("parked shell: transport has no write-deadline support; a blocked flush relies on transport timeouts to exit")
 	}
 }
 
@@ -445,7 +445,7 @@ func (c *Core) expireParked(run *shellRun, ttl time.Duration) {
 
 // killRun signals the tree down and reaps the child.
 func (c *Core) killRun(run *shellRun) {
-	run.sink.detach() // stop any flush still writing to the dead transport (M12)
+	run.sink.detach() // stop any flush still writing to the dead transport
 	exitWithin(run.proc, true, run.pump)
 	_ = run.proc.ptmx.Close()
 }

@@ -1,6 +1,6 @@
-// Package e2e drives the built vpsctld/vpsctl binaries end-to-end (spec §8,
-// plan T21). One server instance serves the whole matrix — all five
-// protocols always on (spec §5.5).
+// Package e2e drives the built vpsctld/vpsctl binaries end-to-end.
+// One server instance serves the whole matrix — all five
+// protocols always on.
 package e2e
 
 import (
@@ -55,7 +55,7 @@ type server struct {
 	stop    func()
 }
 
-// startServer runs vpsctld init + server in t.TempDir() and waits for the
+// startServer runs vpsctld init + server in t.TempDir and waits for the
 // TCP mux to accept connections. Returns the bound server and a stop func.
 func startServer(t *testing.T) *server { return startServerInit(t) }
 
@@ -332,7 +332,7 @@ func parseFingerprints(t *testing.T, out string) (ca, noise string) {
 }
 
 // startSnifferFront models a TLS-terminating proxy (Cloudflare orange-cloud /
-// nginx proxy_pass, wsn design §5): one port; first byte 0x16 → terminate
+// nginx proxy_pass): one port; first byte 0x16 → terminate
 // TLS with a self-signed cert then pipe cleartext to the app; anything else
 // → pipe cleartext as-is. The front never parses HTTP — a byte hose.
 // listenAddr is where the front binds — a loopback alias sharing the app's
@@ -405,7 +405,7 @@ func selfSignedLeaf(t *testing.T) tls.Certificate {
 // startServerFronted runs vpsctld behind a TLS-terminating front that shares
 // the app's port number on a second loopback address: the daemon binds
 // 127.0.0.1:appPort, the front listens on 127.0.0.2:appPort and pipes to it
-// — the Cloudflare shape: TLS identity at the enrolled address always fails,
+// the Cloudflare shape: TLS identity at the enrolled address always fails,
 // cleartext wsn is the only way through.
 func startServerFronted(t *testing.T) *server {
 	t.Helper()

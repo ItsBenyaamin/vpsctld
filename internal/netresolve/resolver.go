@@ -251,6 +251,21 @@ func LookupIPv4(ctx context.Context, name string) ([]net.IP, error) {
 	return rec.IPv4, err
 }
 
+// FirstIPv4 returns the first IPv4 address for host, or host unchanged
+// when host is already an IP literal, resolution fails, or no A record
+// exists — so the caller's dialer still gets a chance via the system
+// resolver. The caller bounds the lookup through ctx.
+func FirstIPv4(ctx context.Context, host string) string {
+	if net.ParseIP(host) != nil {
+		return host
+	}
+	ips, err := LookupIPv4(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return host
+	}
+	return ips[0].String()
+}
+
 // ECH returns the ECHConfigList and TTL for name. A successful answer
 // without ECH is (nil, 0, nil) — a fact, not a failure.
 func ECH(ctx context.Context, name string) ([]byte, time.Duration, error) {

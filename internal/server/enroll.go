@@ -12,7 +12,7 @@ import (
 	"vpscontroller/internal/protocol"
 )
 
-// validDeviceName bounds the enrolled name (spec §5.3): it becomes the
+// validDeviceName bounds the enrolled name: it becomes the
 // certificate CN, the allowlist key, and a one-line entry in the auth log
 // and config.json, so it must stay printable and bounded — an unbounded or
 // control-character-bearing name lets one client inject fake log lines or
@@ -29,12 +29,12 @@ func validDeviceName(name string) bool {
 	return true
 }
 
-// handleEnroll signs a CSR for a passphrase-proven peer (spec §5.3). The
+// handleEnroll signs a CSR for a passphrase-proven peer. The
 // enroll path bypasses the identity gate (bootstrap: no cert exists yet) and
 // the session slot (bounded: one CSR, one response, then close) — but never
 // the passphrase challenge. The allowlist mutation is flock-guarded
 // read-modify-write, never from a snapshot, so it cannot resurrect a revoked
-// device (C3, spec §5.10).
+// device.
 func (c *Core) handleEnroll(fw *frameWriter, h protocol.Hello, clientIP string) error {
 	live, err := config.Load(c.dataDir)
 	if err != nil {
@@ -44,7 +44,7 @@ func (c *Core) handleEnroll(fw *frameWriter, h protocol.Hello, clientIP string) 
 	if live.EnrollmentClosed {
 		_ = fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: "enrollment closed"})
 		log.Printf("enrollment rejected (closed) from %s", clientIP)
-		c.authFail(clientIP) // post-challenge rejects also burn (review #4)
+		c.authFail(clientIP) // post-challenge rejects also burn
 		return errEnrollClosed
 	}
 	if h.DeviceName == "" || len(h.CSR) == 0 || len(h.NoisePub) != 32 || !validDeviceName(h.DeviceName) {
@@ -59,7 +59,7 @@ func (c *Core) handleEnroll(fw *frameWriter, h protocol.Hello, clientIP string) 
 		return err
 	}
 
-	// SPKI pin straight from the CSR (C1) — SignCSR already validated the
+	// SPKI pin straight from the CSR — SignCSR already validated the
 	// PEM, signature and Ed25519 key type.
 	block, _ := pem.Decode(h.CSR)
 	if block == nil {
@@ -84,7 +84,7 @@ func (c *Core) handleEnroll(fw *frameWriter, h protocol.Hello, clientIP string) 
 		NoisePub: append([]byte(nil), h.NoisePub...),
 	}
 	// AddDevice rejects same-name-different-key ("device name already
-	// enrolled", M4) inside the exclusive config lock (C3). Re-check the
+	// enrolled", M4) inside the exclusive config lock. Re-check the
 	// window under that same lock: revoke closes enrollment concurrently,
 	// and the earlier load must not win a TOCTOU race.
 	if err := config.Modify(c.dataDir, func(s *config.Server) error {
@@ -100,7 +100,7 @@ func (c *Core) handleEnroll(fw *frameWriter, h protocol.Hello, clientIP string) 
 	}
 
 	// Write-through to the settings snapshot for observability; every
-	// authorization decision still re-loads from disk (C3).
+	// authorization decision still re-loads from disk.
 	c.cfgMu.Lock()
 	replaced := false
 	for i := range c.cfg.Authorized {
@@ -125,7 +125,7 @@ func (c *Core) handleEnroll(fw *frameWriter, h protocol.Hello, clientIP string) 
 }
 
 // handleRenew re-signs an allowlisted device's CSR with the SAME serial
-// (spec §5.1.1/H5). The identity was already proven: the TLS chain passed
+// The identity was already proven: the TLS chain passed
 // and authorized(meta) matched serial+SPKI; the CSR's pubkey must equal the
 // handshake-extracted SPKI or the renewal is rejected — a renew can never
 // register a new key.

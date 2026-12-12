@@ -68,7 +68,7 @@ func TestDialAddrsIdentityAtIPFirstTerminal(t *testing.T) {
 
 func TestDialAddrsDomainThenIPIdentityYieldsDomain(t *testing.T) {
 	// Domain-first order where BOTH addresses present a foreign cert (a
-	// TLS-terminating proxy fronting every address, wsn design §3): the
+	// TLS-terminating proxy fronting every address): the
 	// walk surfaces the Domain flavour so failover continues to the
 	// independently-authenticated cleartext transports instead of dying
 	// on the IP leg.

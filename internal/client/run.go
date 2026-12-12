@@ -11,10 +11,10 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// RunOnce dials, authenticates, and executes a single command (spec §5.7).
+// RunOnce dials, authenticates, and executes a single command.
 // stdout is streamed to w; the remote exit code is returned verbatim — the
 // ACK handshake is bounded (10s), so a silent server is a retryable
-// transport failure, not a hang (spec §6.3). verifier is the pre-derived 32B
+// transport failure, not a hang. verifier is the pre-derived 32B
 // passphrase key (derived once at vault unlock — no Argon2 per connection).
 func RunOnce(ctx context.Context, p vault.Profile, verifier []byte, cmd string, w io.Writer) (int, error) {
 	op, err := freshOpID()
@@ -26,7 +26,7 @@ func RunOnce(ctx context.Context, p vault.Profile, verifier []byte, cmd string, 
 }
 
 // awaitAck reads the first frame after Hello: Ack → nil, Error → mapped
-// wire error, anything else → protocol violation (spec §5.7).
+// wire error, anything else → protocol violation.
 func awaitAck(r io.Reader) error {
 	_, err := awaitAckCaps(r)
 	return err
@@ -61,7 +61,7 @@ func consumeRunFrames(r io.Reader, w io.Writer) (int, error) {
 		typ, payload, err := protocol.ReadFrame(r)
 		if err != nil {
 			// Command was acknowledged but the connection died mid-execution:
-			// partial output + this distinct message, exit 5 (spec §7).
+			// partial output + this distinct message, exit 5.
 			return 5, newInterrupted(err)
 		}
 		switch typ {

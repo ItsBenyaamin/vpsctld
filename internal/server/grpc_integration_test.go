@@ -18,7 +18,7 @@ import (
 )
 
 // grpcSession dials the mux's gRPC branch with an enrolled device, completes
-// the challenge, and returns the connection ready for Hello (plan T12).
+// the challenge, and returns the connection ready for Hello.
 func grpcSession(t *testing.T, f *muxFixture, p vault.Profile) net.Conn {
 	t.Helper()
 	conn, err := client.DialGRPC(testCtx(t), p)
@@ -81,7 +81,7 @@ func TestGRPCRevokedDeviceRejected(t *testing.T) {
 	}
 }
 
-// Plan T12 test 4: wrong verifier fails at the challenge (spec §7).
+// Plan T12 test 4: wrong verifier fails at the challenge.
 func TestGRPCWrongVerifierRejected(t *testing.T) {
 	f := startMux(t)
 	conn, err := client.DialGRPC(testCtx(t), f.enroll("laptop"))
@@ -110,7 +110,7 @@ func TestGRPCWrongVerifierRejected(t *testing.T) {
 	}
 }
 
-// Spec §7: a foreign CA surfaces as ErrServerIdentity on the gRPC branch
+// : a foreign CA surfaces as ErrServerIdentity on the gRPC branch
 // too — the identity pre-check is shared with Dial.
 func TestGRPCWrongCAIsIdentityFailure(t *testing.T) {
 	f := startMux(t)

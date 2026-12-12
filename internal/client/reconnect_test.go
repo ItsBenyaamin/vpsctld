@@ -267,7 +267,7 @@ func TestShellLoopIdleDetaches(t *testing.T) {
 	}
 }
 
-// (l) backoff ladder — covered by the existing backoff_test (attempts 0..6
+// (l) backoff ladder — covered by the existing backoff_test (attempts 0.6
 // → 1s,2s,4s,8s,16s,30s,30s); this pins the retryRun/shellLoop clock hook
 // is wired to it (no real sleeping in tests).
 func TestSleepHookWired(t *testing.T) {

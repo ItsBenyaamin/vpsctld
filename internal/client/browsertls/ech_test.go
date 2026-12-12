@@ -12,139 +12,33 @@ import (
 	utls "github.com/refraction-networking/utls"
 )
 
-// echTestState saves and restores the injection points and empties the cache.
-type echTestState struct {
-	lookups int
+// echStub replaces echLookup and counts calls. Caching/TTL behavior is
+// netresolve's (tested there); browsertls only maps results to policy.
+type echStub struct {
 	mu      sync.Mutex
+	lookups int
 	cfg     []byte
-	ttl     time.Duration
 	err     error
-	now     time.Time
 }
 
-func startECHTest(t *testing.T) *echTestState {
+func startECHTest(t *testing.T) *echStub {
 	t.Helper()
-	st := &echTestState{now: time.Unix(1_700_000_000, 0)}
-	oldNow, oldLookup := echNow, echLookup
-	echNow = func() time.Time { return st.now }
+	st := &echStub{}
+	oldLookup := echLookup
 	echLookup = func(ctx context.Context, name string) ([]byte, time.Duration, error) {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		st.lookups++
-		return st.cfg, st.ttl, st.err
+		return st.cfg, time.Minute, st.err
 	}
-	echMu.Lock()
-	oldCache := echCache
-	echCache = make(map[string]echEntry)
-	echMu.Unlock()
-	t.Cleanup(func() {
-		echNow, echLookup = oldNow, oldLookup
-		echMu.Lock()
-		echCache = oldCache
-		echMu.Unlock()
-	})
+	t.Cleanup(func() { echLookup = oldLookup })
 	return st
 }
 
-func (s *echTestState) advance(d time.Duration) {
-	s.mu.Lock()
-	s.now = s.now.Add(d)
-	s.mu.Unlock()
-}
-
-func (s *echTestState) count() int {
+func (s *echStub) count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lookups
-}
-
-func TestECHConfigForCachesPositiveResult(t *testing.T) {
-	st := startECHTest(t)
-	st.cfg = []byte{1, 2, 3}
-	st.ttl = 300 * time.Second
-
-	for i := 0; i < 2; i++ {
-		cfg, err := ECHConfigFor(context.Background(), "example.com", ECHAuto)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(cfg, st.cfg) {
-			t.Fatalf("cfg = %x, want %x", cfg, st.cfg)
-		}
-	}
-	if got := st.count(); got != 1 {
-		t.Fatalf("lookups = %d, want 1", got)
-	}
-}
-
-func TestECHConfigForClampsTTL(t *testing.T) {
-	st := startECHTest(t)
-	st.cfg = []byte{1}
-	st.ttl = time.Second // clamped up to 60s
-
-	if _, err := ECHConfigFor(context.Background(), "short.test", ECHAuto); err != nil {
-		t.Fatal(err)
-	}
-	st.advance(59 * time.Second)
-	if _, err := ECHConfigFor(context.Background(), "short.test", ECHAuto); err != nil {
-		t.Fatal(err)
-	}
-	if got := st.count(); got != 1 {
-		t.Fatalf("lookups after 59s = %d, want 1", got)
-	}
-	st.advance(2 * time.Second)
-	if _, err := ECHConfigFor(context.Background(), "short.test", ECHAuto); err != nil {
-		t.Fatal(err)
-	}
-	if got := st.count(); got != 2 {
-		t.Fatalf("lookups after 61s = %d, want 2", got)
-	}
-
-	// A day-long record is clamped to one hour.
-	st2 := startECHTest(t)
-	st2.cfg = []byte{1}
-	st2.ttl = 24 * time.Hour
-	if _, err := ECHConfigFor(context.Background(), "long.test", ECHAuto); err != nil {
-		t.Fatal(err)
-	}
-	st2.advance(3599 * time.Second)
-	if _, err := ECHConfigFor(context.Background(), "long.test", ECHAuto); err != nil {
-		t.Fatal(err)
-	}
-	if got := st2.count(); got != 1 {
-		t.Fatalf("lookups after 3599s = %d, want 1", got)
-	}
-	st2.advance(2 * time.Second)
-	if _, err := ECHConfigFor(context.Background(), "long.test", ECHAuto); err != nil {
-		t.Fatal(err)
-	}
-	if got := st2.count(); got != 2 {
-		t.Fatalf("lookups after 1h = %d, want 2", got)
-	}
-}
-
-func TestECHConfigForNegativeCache(t *testing.T) {
-	st := startECHTest(t)
-	st.err = errors.New("doh down")
-
-	cfg, err := ECHConfigFor(context.Background(), "example.com", ECHAuto)
-	if err != nil || cfg != nil {
-		t.Fatalf("auto with failed lookup = %x/%v, want nil/nil", cfg, err)
-	}
-	st.advance(59 * time.Second)
-	if _, err := ECHConfigFor(context.Background(), "example.com", ECHAuto); err != nil {
-		t.Fatal(err)
-	}
-	if got := st.count(); got != 1 {
-		t.Fatalf("lookups after 59s = %d, want 1", got)
-	}
-	st.advance(2 * time.Second)
-	if _, err := ECHConfigFor(context.Background(), "example.com", ECHAuto); err != nil {
-		t.Fatal(err)
-	}
-	if got := st.count(); got != 2 {
-		t.Fatalf("lookups after 61s = %d, want 2", got)
-	}
 }
 
 func TestECHConfigForOffDoesNoWork(t *testing.T) {
@@ -154,6 +48,18 @@ func TestECHConfigForOffDoesNoWork(t *testing.T) {
 	}
 	if got := st.count(); got != 0 {
 		t.Fatalf("lookups = %d, want 0", got)
+	}
+}
+
+func TestECHConfigForAutoToleratesLookupError(t *testing.T) {
+	st := startECHTest(t)
+	st.err = errors.New("doh down")
+	cfg, err := ECHConfigFor(context.Background(), "example.com", ECHAuto)
+	if err != nil || cfg != nil {
+		t.Fatalf("auto with failed lookup = %x/%v, want nil/nil", cfg, err)
+	}
+	if got := st.count(); got != 1 {
+		t.Fatalf("lookups = %d, want 1", got)
 	}
 }
 
@@ -168,6 +74,18 @@ func TestECHConfigForOnRequiresRecord(t *testing.T) {
 	st2.cfg = nil // a valid answer with no ECH record
 	if _, err := ECHConfigFor(context.Background(), "example.com", ECHOn); err == nil {
 		t.Fatal("ECHOn accepted a record without ECH")
+	}
+}
+
+func TestECHConfigForReturnsConfig(t *testing.T) {
+	st := startECHTest(t)
+	st.cfg = []byte{1, 2, 3}
+	cfg, err := ECHConfigFor(context.Background(), "example.com", ECHAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(cfg, st.cfg) {
+		t.Fatalf("cfg = %x, want %x", cfg, st.cfg)
 	}
 }
 

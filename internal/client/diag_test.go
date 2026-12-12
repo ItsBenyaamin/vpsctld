@@ -205,7 +205,7 @@ const (
 
 // TestDiagCertRequest logs what the REAL server asks for in its
 // CertificateRequest and whether our untrusted cert would be sent:
-//   - AcceptableCAs empty  → Go sends the cert → server rejects → alert path.
+//   - AcceptableCAs empty → Go sends the cert → server rejects → alert path.
 //   - AcceptableCAs has CA → cert filtered → empty Certificate → clean path.
 func TestDiagCertRequest(t *testing.T) {
 	e := diagEnroll(t)

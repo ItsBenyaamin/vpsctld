@@ -12,7 +12,7 @@ type TLSProfile int
 const (
 	// TLSProfileAuto uses the browser-shaped hello on wss legs whose
 	// certificate identity is a DNS name, and the standard library
-	// otherwise (spec §2).
+	// otherwise.
 	TLSProfileAuto TLSProfile = iota
 	// TLSProfileNative keeps the pre-hardening standard library hello.
 	TLSProfileNative
@@ -34,7 +34,7 @@ const (
 
 // Policy is the process-wide transport hardening configuration. It is set
 // once by the CLI from per-command flags and read by the dialers; an unset
-// policy is the safe default (spec §7).
+// policy is the safe default.
 type Policy struct {
 	TLS            TLSProfile
 	ECH            ECHMode

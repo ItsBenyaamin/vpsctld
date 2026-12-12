@@ -13,7 +13,7 @@ import (
 	"vpscontroller/internal/protocol"
 )
 
-// ErrServerBusy is terminal: no failover (spec §6.3) — the session slot is
+// ErrServerBusy is terminal: no failover — the session slot is
 // server-wide, so another server cannot help.
 var ErrServerBusy = errors.New("server busy — another session is active")
 
@@ -53,7 +53,7 @@ func doChallengeNonce(rw io.Reader, w *protocol.FrameWriter, verifier []byte) ([
 	return nonce, nil
 }
 
-// mapWireError converts the server's stable error payload (spec §7) into the
+// mapWireError converts the server's stable error payload into the
 // client's long-form message, or the verbatim server string when unknown.
 func mapWireError(payload []byte) error {
 	var e protocol.ErrorMsg
@@ -81,7 +81,7 @@ func mapWireError(payload []byte) error {
 }
 
 // freshOpID returns the idempotency key required in every Hello: 16 random
-// bytes, hex-encoded (spec §5.9).
+// bytes, hex-encoded.
 func freshOpID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {

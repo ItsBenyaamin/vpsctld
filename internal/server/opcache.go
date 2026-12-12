@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// op-cache bounds (spec §5.9 layer 2): 1024 entries, 10-min TTL, 32 MiB
+// op-cache bounds: 1024 entries, 10-min TTL, 32 MiB
 // global byte budget, 1 MiB per op — over any of them the entry stops being
 // replayable (never stops having executed).
 const (
@@ -17,7 +17,7 @@ const (
 )
 
 // opCache tracks every operation id seen on this daemon. It is bounded,
-// in-memory, and lost on restart (spec §5.10).
+// in-memory, and lost on restart.
 type opCache struct {
 	mu         sync.Mutex
 	m          map[string]*opEntry
@@ -76,7 +76,7 @@ func (c *opCache) lookupOrReserve(opID string) (*opEntry, bool) {
 	return e, true
 }
 
-// purgeLocked drops finished entries past their TTL (spec §5.9: unknown
+// purgeLocked drops finished entries past their TTL (: unknown
 // op_id after expiry executes as new).
 func (c *opCache) purgeLocked() {
 	now := c.now()
@@ -124,7 +124,7 @@ func (c *opCache) removeLocked(id string) {
 }
 
 // addBudget counts newly recorded bytes and evicts oldest finished entries
-// while the global cap is exceeded (spec §5.9). Lock order: e.mu is never
+// while the global cap is exceeded. Lock order: e.mu is never
 // held while acquiring c.mu (see record), so c.mu → e.mu here is safe.
 func (c *opCache) addBudget(n int) {
 	c.mu.Lock()
@@ -223,7 +223,7 @@ func (e *opEntry) replayTo(w io.Writer) error {
 // setMsg1 stores the SHA-256 of the first presenting request bytes for this
 // op and reports whether this presentation is acceptable: byte-identical
 // bytes are rejected outright even with a fresh ts, different bytes fall
-// through to the normal duplicate handling (spec §5.9 layer 2).
+// through to the normal duplicate handling.
 func (e *opEntry) setMsg1(h [32]byte) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()

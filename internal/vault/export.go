@@ -11,7 +11,7 @@ import (
 
 const exportMagic = "VPSX"
 
-// ErrNotExport / ErrBadPassphrase are asserted verbatim by tests (plan Task 7).
+// ErrNotExport / ErrBadPassphrase are asserted verbatim by tests.
 var (
 	ErrNotExport     = errors.New("not an export file")
 	ErrBadPassphrase = errors.New("cannot decrypt export — wrong passphrase")
@@ -57,7 +57,7 @@ func Export(d Data, passphrase string) ([]byte, error) {
 // Import unseals an export produced by Export. Magic/version are checked
 // before any KDF work; a GCM failure is reported as ErrBadPassphrase
 // (an export carries no verifier, so tampering and a wrong passphrase are
-// indistinguishable — both are a hard error, spec §4 invariant 9).
+// indistinguishable — both are a hard error, invariant 9).
 func Import(data []byte, passphrase string) (*Data, error) {
 	const hdr = 4 + 1 + saltLen + nonceLen
 	if len(data) < 4 || !bytes.Equal(data[:4], []byte(exportMagic)) {

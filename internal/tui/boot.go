@@ -10,7 +10,7 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// bootState is the password prompt / vault unlock page (spec §6.4).
+// bootState is the password prompt / vault unlock page.
 type bootState struct {
 	input textinput.Model
 	err   string

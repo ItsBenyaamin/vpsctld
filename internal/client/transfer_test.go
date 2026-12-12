@@ -193,7 +193,7 @@ func shrinkTransferTiming(t *testing.T) {
 // blocking Write for the kernel's whole retransmission window: the reported
 // "upload works only half way and hangs". The write deadline must turn that
 // into a stalled attempt, and the retry must resume from the server-acked
-// .part offset instead of restarting the file.
+// part offset instead of restarting the file.
 func TestPutResumesAfterStalledWrite(t *testing.T) {
 	shrinkTransferTiming(t)
 
@@ -552,7 +552,7 @@ func frameBytes(t *testing.T, frames ...func(*bytes.Buffer) error) []byte {
 	return buf.Bytes()
 }
 
-// H2: a replayed Exit{non-zero} is a failed transfer, not "already
+// a replayed Exit{non-zero} is a failed transfer, not "already
 // done" — only Exit{0} completes via the duplicate path.
 func TestAwaitFileAckExitCodeVerdict(t *testing.T) {
 	ctx := context.Background()
@@ -754,7 +754,7 @@ func TestConsumeOneShotGetPredictedDest(t *testing.T) {
 	}
 }
 
-// H5: the one-shot reply cap must match the server's 64 MiB response
+// the one-shot reply cap must match the server's 64 MiB response
 // buffer (and the bulk reply cap), not the old client-only 16 MiB.
 func TestMaxHTTPReplyMatchesServerCap(t *testing.T) {
 	if maxHTTPReply != 64<<20 {

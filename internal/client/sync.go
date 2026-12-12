@@ -1,4 +1,4 @@
-// LAN sync pairing mode (spec §6.5): one machine serves its vault behind a
+// LAN sync pairing mode: one machine serves its vault behind a
 // single-use pairing code for 5 minutes; the other joins, sees a diff, and
 // merges only after explicit confirmation. Clocks never cross the network —
 // only the serving side's timer matters.
@@ -22,7 +22,6 @@ import (
 )
 
 // syncPSKInfo is the Argon2id salt label for pairing-code → PSK derivation
-// (spec §6.5).
 const syncPSKInfo = "vps-sync-v1"
 
 // maxSyncPayload bounds one joined vault body (64 MiB — the same bound
@@ -58,7 +57,7 @@ func (er *extendingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// errPairing is the stable pairing failure (spec §7) — wrong code, exhausted
+// errPairing is the stable pairing failure — wrong code, exhausted
 // attempts, expired window, or a single-use listener that already served its
 // one join. The joiner cannot distinguish these, and distinguishing them
 // would leak serve-side state to the network.
@@ -91,7 +90,6 @@ func LanIPs() []string {
 }
 
 // GenCode returns a 32-hex-char (128-bit) pairing code from crypto/rand
-// (spec §6.5).
 func GenCode() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -100,7 +98,7 @@ func GenCode() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// FormatCode groups a code as "xxxx xxxx xxxx ..." for display.
+// FormatCode groups a code as "xxxx xxxx xxxx ." for display.
 func FormatCode(code string) string {
 	var sb strings.Builder
 	for i, r := range code {
@@ -113,7 +111,7 @@ func FormatCode(code string) string {
 }
 
 // Diff summarizes what a remote vault would change locally, for the
-// explicit-confirmation dialog (spec §6.5 invariant 3).
+// explicit-confirmation dialog.
 type Diff struct {
 	ProfilesAdded   int
 	ProfilesUpdated int
@@ -126,7 +124,7 @@ type Diff struct {
 // DiffOf compares local against remote for display. Updated means the same
 // profile ID exists on both sides with different content timestamps or
 // different field values. For an existing profile the diff is field-level
-// (S5): every differing field is named, and changes to security-critical
+// : every differing field is named, and changes to security-critical
 // fields — the pinned CA, dial/host identity, device cert/key, Noise
 // keys, passphrase/salt — are called out with a WARNING line, since a
 // silent pin/CA/key swap in a synced vault would redirect every later
@@ -277,7 +275,7 @@ func settingsFieldChanges(ls, rs vault.Settings) (changed, critical []string) {
 }
 
 // clampTime guards against future-timestamp overwrite injection: stamps
-// more than 5 minutes ahead of now collapse to now (spec §6.5 invariant 3).
+// more than 5 minutes ahead of now collapse to now.
 func clampTime(t, now time.Time) time.Time {
 	if t.After(now.Add(5 * time.Minute)) {
 		return now
@@ -307,7 +305,7 @@ func mergeTranscripts(a, b []byte) []byte {
 	return append(append([]byte(nil), a...), b...)
 }
 
-// Merge combines a (local) and b (incoming) under the spec §6.5 rules:
+// Merge combines a (local) and b (incoming) under the rules:
 // profiles by ID with later clamped UpdatedAt winning, sessions unioned by
 // ID with transcripts never lost, settings from the later side. Timestamps
 // further than 5 minutes in the future are clamped before comparison so an
@@ -378,12 +376,12 @@ type syncPayload struct {
 	SentAt time.Time  `json:"sent_at"`
 }
 
-// syncPSK derives the Noise PSK from the pairing code (spec §6.5).
+// syncPSK derives the Noise PSK from the pairing code.
 func syncPSK(code string) []byte {
 	return auth.KDF(code, []byte(syncPSKInfo))
 }
 
-// SyncServe pairs exactly one joiner (spec §6.5): the listener times out
+// SyncServe pairs exactly one joiner: the listener times out
 // after timeout (serve-side clock only), refuses after 3 failed handshakes,
 // and closes after one successful transfer. The returned listener is the
 // same one (already closed) so callers can print its address after return.
@@ -436,7 +434,7 @@ func SyncServe(l net.Listener, code string, data vault.Data, timeout time.Durati
 // SyncJoin connects to a serve listener, authenticates with the pairing
 // code, and receives the remote vault plus a display diff. It never mutates
 // local — the caller shows the diff and merges only after confirmation
-// (spec §6.5 invariant 3). Every failure mode returns errPairing so a
+// Every failure mode returns errPairing so a
 // network observer learns nothing about the serve side's state.
 func SyncJoin(addr, code string, local *vault.Data) (vault.Data, Diff, error) {
 	var zero vault.Data

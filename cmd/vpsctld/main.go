@@ -1,4 +1,4 @@
-// Command vpsctld is the VPS emergency-access daemon CLI (spec §5.1).
+// Command vpsctld is the VPS emergency-access daemon CLI.
 package main
 
 import (
@@ -385,7 +385,7 @@ func writeEnrollFile(dataDir, out string, stdin io.Reader, stdout io.Writer) (st
 func cmdInstall(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(stdout)
-	// No flags: all five protocols always start with the daemon (spec §5.4).
+	// No flags: all five protocols always start with the daemon.
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -409,7 +409,7 @@ func cmdServer(args []string, stdout io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	// Load runs the permission guard first (spec §7): a 0644 verifier never
+	// Load runs the permission guard first: a 0644 verifier never
 	// reaches a listener.
 	cfg, err := config.Load(*dataDir)
 	if err != nil {

@@ -50,7 +50,7 @@ func genPassFromOutput(t *testing.T, out string) string {
 	return ""
 }
 
-// TestInitGenPassphrase covers plan T17 test 1: files exist, verifier 0600,
+// TestInitGenPassphrase covers test 1: files exist, verifier 0600,
 // dir 0700, and the raw passphrase appears in NO data-dir file (non-
 // reversible store); output carries the passphrase + CA/Noise fingerprints.
 func TestInitGenPassphrase(t *testing.T) {
@@ -102,7 +102,7 @@ func TestInitGenPassphrase(t *testing.T) {
 }
 
 // TestInitTypedPassphrase: short typed passphrase and mismatched confirm
-// (plan T17 test 2) — exact spec §5.2 wording.
+// (test 2) — exact wording.
 func TestInitTypedPassphrase(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	err := run([]string{"init", "--data-dir", dir, "--host", "127.0.0.1"},
@@ -117,7 +117,7 @@ func TestInitTypedPassphrase(t *testing.T) {
 	}
 }
 
-// TestInitTwice: refuses without --force, allows with it (plan T17 test 3).
+// TestInitTwice: refuses without --force, allows with it (test 3).
 func TestInitTwice(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	initRun(t, dir)
@@ -135,7 +135,7 @@ func TestInitTwice(t *testing.T) {
 }
 
 // TestEnrollFileReemit: the re-emitted bootstrap file parses with every
-// public field and carries no private material (plan T17 test 4). Deviation
+// public field and carries no private material (test 4). Deviation
 // from the plan's literal `BEGIN` absence: server_verify_ca_pem IS PEM, so
 // the assertion is `PRIVATE KEY` — the actual private-material marker.
 func TestEnrollFileReemit(t *testing.T) {
@@ -168,9 +168,9 @@ func TestEnrollFileReemit(t *testing.T) {
 	}
 }
 
-// TestRevokeRenewEnrollment: revoke is immediate (C3), renew rotates only
-// the server cert (H5), and a closed window rejects a live enrollment with
-// the exact wire string (plan T17 test 5).
+// TestRevokeRenewEnrollment: revoke is immediate, renew rotates only
+// the server cert, and a closed window rejects a live enrollment with
+// the exact wire string (test 5).
 func TestRevokeRenewEnrollment(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	initRun(t, dir)
@@ -279,7 +279,7 @@ func TestRevokeRenewEnrollment(t *testing.T) {
 }
 
 // TestInstall: unit written, systemctl called in order daemon-reload then
-// enable --now; unknown flags rejected by the flag parser (plan T17 test 6).
+// enable --now; unknown flags rejected by the flag parser (test 6).
 func TestInstall(t *testing.T) {
 	unit := filepath.Join(t.TempDir(), "vpsctld.service")
 	oldPath, oldSys := unitPath, systemctl
@@ -314,7 +314,7 @@ func TestInstall(t *testing.T) {
 }
 
 // TestServerInsecureVerifier: the server refuses a world-readable verifier
-// before binding anything (plan T17 test 7).
+// before binding anything (test 7).
 func TestServerInsecureVerifier(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	initRun(t, dir)

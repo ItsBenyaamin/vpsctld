@@ -13,10 +13,10 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// DialWS opens the WebSocket branch of the mux (spec §5.5): plain TLS to the
+// DialWS opens the WebSocket branch of the mux: plain TLS to the
 // mux port, then GET /ws — the HTTP request itself classifies the branch, so
 // no magic is written. Identity failures wrap ErrServerIdentity, same as
-// Dial (spec §7, never retried).
+// Dial (never retried).
 func DialWS(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	if err := ValidateProfileDial(p); err != nil {
 		return nil, err
@@ -30,7 +30,7 @@ func DialWS(ctx context.Context, p vault.Profile) (net.Conn, error) {
 		Identity: lg.ServerName,
 		VerifyCA: p.ServerVerifyCA,
 		Cert:     &cert,
-		// Pinned CA only (S1): plain ws carries the session over TLS, so
+		// Pinned CA only: plain ws carries the session over TLS, so
 		// widening to system roots on the proxied domain leg would let a
 		// public-cert holder impersonate the server. The authenticated
 		// escape through a terminating front is wsn, not ws.

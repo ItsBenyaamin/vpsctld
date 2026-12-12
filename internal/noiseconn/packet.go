@@ -36,7 +36,7 @@ func seqNonce(seq uint64) [chacha20poly1305.NonceSize]byte {
 }
 
 // Seal encrypts plaintext under the explicit nonce for seq. Wire datagram:
-// [4B seq (= nonce)][ciphertext] (spec §5.8).
+// [4B seq (= nonce)][ciphertext].
 func (p *PacketAEAD) Seal(seq uint64, plaintext []byte) []byte {
 	n := seqNonce(seq)
 	return p.aead.Seal(nil, n[:], plaintext, nil)

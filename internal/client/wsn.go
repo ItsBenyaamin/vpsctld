@@ -22,7 +22,7 @@ import (
 // carriage with a Noise IK stream inside the frames. Identity is the
 // handshake static — TLS, when present, is only a wrapper the front sees.
 // This is the one dial allowed to widen TLS to system roots on the
-// proxied-domain leg (leg.TrustSystem, S1): a TLS-terminating front
+// proxied-domain leg (leg.TrustSystem): a TLS-terminating front
 // (Cloudflare) presents a publicly-trusted cert, and accepting it grants
 // the front nothing — Noise IK with the pinned server static still
 // authenticates the origin end-to-end. TLS-carried transports pin only.

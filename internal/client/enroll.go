@@ -37,19 +37,19 @@ func isWireVerdict(err error) bool {
 var enrollTimeout = 15 * time.Second
 
 // maxCertBytes caps the accumulated certificate PEM in the enroll/renew
-// exchanges (F3+N6). A legitimate server sends one ~1–2 KiB PEM in a
+// exchanges. A legitimate server sends one ~1–2 KiB PEM in a
 // single Stdout frame; 64 KiB is generous headroom that still stops a
 // peer streaming Stdout frames forever from growing this buffer without
 // bound before any Exit verdict arrives.
 const maxCertBytes = 64 << 10
 
-// Enroll performs the bootstrap enrollment (spec §5.3): TLS WITHOUT a client
+// Enroll performs the bootstrap enrollment: TLS WITHOUT a client
 // cert, passphrase challenge, enroll Hello with a fresh CSR + Noise static.
 // Returns the signed device certificate (PEM) on success. noisePriv is the
 // fresh X25519 private key setup generated (its public half rides the
 // Hello); when the TLS attempt fails — a terminating proxy on the domain,
 // or in-path mangling of the direct leg — the enrollment retries over
-// cleartext wsn (wsn design §3) before giving up.
+// cleartext wsn before giving up.
 type EnrollOptions struct {
 	Enroll     *pki.EnrollFile
 	Connect    string
@@ -64,7 +64,7 @@ func Enroll(ctx context.Context, o EnrollOptions) ([]byte, error) {
 	// blackholed address or a server that accepts TCP and stalls leaves the
 	// client waiting forever after the device-name prompt.
 	//
-	// M9: each leg gets its OWN timeout context (<= enrollTimeout). The old
+	// each leg gets its OWN timeout context (<= enrollTimeout). The old
 	// single outer timeout let a stalled TLS leg consume the whole budget,
 	// leaving the wsn fallback a dead context that failed instantly — its
 	// error then chained over the real TLS cause.
@@ -78,7 +78,7 @@ func Enroll(ctx context.Context, o EnrollOptions) ([]byte, error) {
 	}
 	// A server-sent verdict (wire error, exit-without-cert) is final: only
 	// transport-class failures (identity mismatch, EOF/reset/MAC, silent
-	// deadline close) retry over cleartext wsn (wsn design §3).
+	// deadline close) retry over cleartext wsn.
 	if isWireVerdict(err) {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func enrollVia(ctx context.Context, o EnrollOptions, dial func(context.Context) 
 			_ = c.SetDeadline(dl)
 		}
 	}
-	// M9: a transport that is not a net.Conn cannot take that pin, so bound
+	// a transport that is not a net.Conn cannot take that pin, so bound
 	// the exchange through ctx alone: closing rw on ctx.Done unblocks the
 	// frame read/write below (every transport's Close does). The watcher
 	// exits when the exchange returns (stopWatch) — or with the close.

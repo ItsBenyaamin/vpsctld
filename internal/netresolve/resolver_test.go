@@ -2,6 +2,7 @@ package netresolve
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -237,6 +238,140 @@ func TestLookupCachesOneRoundTrip(t *testing.T) {
 	}
 	if got := count.Load(); got != 2 {
 		t.Fatalf("DoH requests = %d, want 2 (A + HTTPS once)", got)
+	}
+}
+
+// fakeNow installs a controllable clock for cache-expiry tests.
+func fakeNow(t *testing.T, start time.Time) (advance func(time.Duration), cur func() time.Time) {
+	t.Helper()
+	curTime := start
+	now = func() time.Time { return curTime }
+	return func(d time.Duration) { curTime = curTime.Add(d) }, func() time.Time { return curTime }
+}
+
+func TestLookupCacheClampsMinTTL(t *testing.T) {
+	resetResolver(t)
+	advance, _ := fakeNow(t, time.Unix(1_700_000_000, 0))
+	srv, count := dohTestServer(t,
+		[]dnsmessage.Resource{aAnswer("short.test.", [4]byte{192, 0, 2, 1}, 1)},
+		[]dnsmessage.Resource{httpsAnswer("short.test.", 1, []dnsmessage.SVCParam{
+			{Key: dnsmessage.SVCParamECH, Value: []byte{1}},
+		}, 1)},
+	)
+	useServer(t, srv, ModeDoH)
+
+	if _, err := Lookup(context.Background(), "short.test"); err != nil {
+		t.Fatal(err)
+	}
+	advance(59 * time.Second) // 1s record clamped up to 60s
+	if _, err := Lookup(context.Background(), "short.test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := count.Load(); got != 2 {
+		t.Fatalf("DoH requests after 59s = %d, want 2", got)
+	}
+	advance(2 * time.Second)
+	if _, err := Lookup(context.Background(), "short.test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := count.Load(); got != 4 {
+		t.Fatalf("DoH requests after 61s = %d, want 4", got)
+	}
+}
+
+func TestLookupCacheClampsMaxTTL(t *testing.T) {
+	resetResolver(t)
+	advance, _ := fakeNow(t, time.Unix(1_700_000_000, 0))
+	srv, count := dohTestServer(t,
+		[]dnsmessage.Resource{aAnswer("long.test.", [4]byte{192, 0, 2, 1}, 86400)},
+		nil,
+	)
+	useServer(t, srv, ModeDoH)
+
+	if _, err := Lookup(context.Background(), "long.test"); err != nil {
+		t.Fatal(err)
+	}
+	advance(3599 * time.Second) // 24h record clamped down to 1h
+	if _, err := Lookup(context.Background(), "long.test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := count.Load(); got != 2 {
+		t.Fatalf("DoH requests after 3599s = %d, want 2", got)
+	}
+	advance(2 * time.Second)
+	if _, err := Lookup(context.Background(), "long.test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := count.Load(); got != 4 {
+		t.Fatalf("DoH requests after 1h = %d, want 4", got)
+	}
+}
+
+func TestLookupNegativeCache(t *testing.T) {
+	resetResolver(t)
+	advance, _ := fakeNow(t, time.Unix(1_700_000_000, 0))
+	var count atomic.Int64
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		http.Error(w, "nope", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	useServer(t, srv, ModeDoH)
+
+	if _, err := Lookup(context.Background(), "down.test"); err == nil {
+		t.Fatal("DoH failure was swallowed")
+	}
+	advance(59 * time.Second) // failures cached for 60s
+	if _, err := Lookup(context.Background(), "down.test"); err == nil {
+		t.Fatal("cached DoH failure was swallowed")
+	}
+	if got := count.Load(); got != 2 {
+		t.Fatalf("DoH requests after 59s = %d, want 2 (one A+HTTPS round)", got)
+	}
+	advance(2 * time.Second)
+	if _, err := Lookup(context.Background(), "down.test"); err == nil {
+		t.Fatal("DoH failure was swallowed")
+	}
+	if got := count.Load(); got != 4 {
+		t.Fatalf("DoH requests after 61s = %d, want 4", got)
+	}
+}
+
+func TestFirstIPv4(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name string
+		host string
+		step func()
+		want string
+	}{
+		{"ipv4 literal", "192.0.2.1", nil, "192.0.2.1"},
+		{"ipv6 literal", "2001:db8::1", nil, "2001:db8::1"},
+		{"first A record", "first.test", func() {
+			systemLookup = func(context.Context, string, string) ([]net.IP, error) {
+				return []net.IP{net.IPv4(203, 0, 113, 5), net.IPv4(203, 0, 113, 6)}, nil
+			}
+		}, "203.0.113.5"},
+		{"resolve error passes through", "broken.test", func() {
+			systemLookup = func(context.Context, string, string) ([]net.IP, error) {
+				return nil, errors.New("nxdomain")
+			}
+		}, "broken.test"},
+		{"no A record passes through", "empty.test", func() {
+			systemLookup = func(context.Context, string, string) ([]net.IP, error) {
+				return nil, nil
+			}
+		}, "empty.test"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			resetResolver(t)
+			if c.step != nil {
+				c.step()
+			}
+			if got := FirstIPv4(ctx, c.host); got != c.want {
+				t.Fatalf("FirstIPv4(%q) = %q, want %q", c.host, got, c.want)
+			}
+		})
 	}
 }
 

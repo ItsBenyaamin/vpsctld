@@ -103,7 +103,7 @@ func TestHTTPReplayRejected(t *testing.T) {
 	}
 
 	// simulate seen-TTL expiry: the byte-identical msg1 now reaches the op
-	// cache, which rejects it on the recorded msg1 hash (spec §5.9 layer 2)
+	// cache, which rejects it on the recorded msg1 hash
 	f.core.seen = newSeenCache(1024, 2*time.Minute)
 	resp = testHTTP(t, f.addr, "/", body)
 	if resp.StatusCode != http.StatusOK {
@@ -249,7 +249,7 @@ func TestHTTPOversizedBodyRejected(t *testing.T) {
 	}
 }
 
-// S2: while every pre-auth slot is held by in-flight garbage bodies, a
+// while every pre-auth slot is held by in-flight garbage bodies, a
 // further POST is rejected (503) BEFORE its body is read — aggregate
 // unauthenticated buffering stays bounded no matter how many peers
 // probe at once. The probe body here is never consumed (serveHTTPClear
@@ -348,7 +348,7 @@ func TestHTTPBranchIsolation(t *testing.T) {
 	}
 }
 
-// H4: the old server-wide Read/WriteTimeout (30s from connection start)
+// the old server-wide Read/WriteTimeout (30s from connection start)
 // aborted long one-shot operations. With the phase deadlines shrunk to
 // 200ms, a 1s command must still complete: deadlines are cleared while
 // the operation runs and re-armed only for the reply write.

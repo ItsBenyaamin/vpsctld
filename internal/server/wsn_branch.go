@@ -15,7 +15,7 @@ import (
 	"vpscontroller/internal/protocol"
 )
 
-// The cleartext Noise-WebSocket branch (wsn design §1): GET /ws (no TLS,
+// The cleartext Noise-WebSocket branch: GET /ws (no TLS,
 // empty Origin) → Noise IK inside the frames → the shared ServeConn
 // pipeline. Survives TLS-terminating proxies; the proxy holds no key and
 // no identity power — the IK static pin + passphrase challenge gate the

@@ -60,7 +60,7 @@ type cmdEntry struct {
 // Connection state is probe-based: after dial we run a cheap `true` probe
 // (real connection logs), and a disconnected shell reconnects on the next
 // command. The input line is stdin and never reaches a transcript
-// recorder (spec §4.14).
+// recorder.
 type sessionViewState struct {
 	mode svMode
 	seed []byte // prior transcript (continue from the sessions list)
@@ -163,7 +163,7 @@ func (s *sessionViewState) modeLabel() string {
 	return "run"
 }
 
-// header is the fixed top block: title + the hint row (spec: hints live at
+// header is the fixed top block: title + the hint row (hints live at
 // the top of run/shell screens). Ctrl+] is the only key the TUI can act on
 // while the terminal is handed over — it must be visible.
 func (s *sessionViewState) header() string {
@@ -424,7 +424,7 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Shell mode has no REPL: every Enter opens a new SSH-parity
 		// handover (raw terminal on the real stdin/stdout); all other keys
 		// are ignored here — during handover the tea loop isn't even
-		// running, so ctrl+c is pure passthrough (spec §4.7).
+		// running, so ctrl+c is pure passthrough.
 		if m.view.mode == svShell {
 			if msg.Type == tea.KeyEnter && !m.view.busy && m.view.connState != connConnecting {
 				if m.view.connect == "" {
@@ -579,7 +579,7 @@ func (m *model) runEntry(idx int) tea.Cmd {
 	ch := m.waiting
 	return func() tea.Msg {
 		w := writerFunc(func(b []byte) (int, error) {
-			// Non-blocking (M6): a full funnel drops output rather than
+			// Non-blocking: a full funnel drops output rather than
 			// parking the run goroutine in the writer — and a cancelled
 			// ctx drops it too, so a disconnect cannot wedge here either.
 			select {
@@ -619,7 +619,7 @@ func (m *model) redrawCmd() tea.Cmd {
 }
 
 // beginHandover hands the terminal to the SSH-parity shell loop
-// (design: 2026-10-18 shell handover): ReleaseTerminal restores the real
+// (2026-10-18 shell handover): ReleaseTerminal restores the real
 // terminal (cooked, no alt-screen), client.Shell runs raw-mode on the
 // actual stdin/stdout with reconnect-inside, and handoverDoneMsg restores
 // the TUI and files the transcript into the "(shell)" entry. The shell
@@ -773,7 +773,7 @@ func (m *model) updateSavePrompt(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // disconnectSession aborts the in-flight probe/run and marks the REPL
 // disconnected; entries stay on screen and the next command reconnects.
-// No-op before dial completes (nothing to abort — spec).
+// No-op before dial completes (nothing to abort).
 func (m *model) disconnectSession() tea.Cmd {
 	if m.view.cancel == nil {
 		return nil
@@ -915,7 +915,7 @@ func (m *model) sessionBack() bool {
 }
 
 // recordSession persists the run/shell transcript as a vault SessionRec.
-// Spec §4.14: stdout only — command lines are stdin and never recorded.
+// : stdout only — command lines are stdin and never recorded.
 func (m *model) recordSession() {
 	if m.store == nil || len(m.view.entries) == 0 {
 		return

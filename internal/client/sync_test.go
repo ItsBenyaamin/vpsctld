@@ -152,7 +152,7 @@ func TestDiffOfCommands(t *testing.T) {
 	}
 }
 
-// S5: DiffOf names changed fields and warns on security-critical ones
+// DiffOf names changed fields and warns on security-critical ones
 // (never printing secret values), even when timestamps agree.
 func TestDiffOfSecurityFieldChanges(t *testing.T) {
 	now := time.Now()

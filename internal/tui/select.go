@@ -24,7 +24,7 @@ func newSelect(title string, options ...string) selectState {
 }
 
 // inner renders the box content (title, options, hints); the caller wraps
-// it in m.dialog(...) to center it as a bordered modal.
+// it in m.dialog(.) to center it as a bordered modal.
 func (s selectState) inner() string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(s.title) + "\n\n")

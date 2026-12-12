@@ -16,7 +16,7 @@ import (
 	"vpscontroller/internal/protocol"
 )
 
-// shell runs an interactive bash in a PTY (spec §5.7): winsize from Hello,
+// shell runs an interactive bash in a PTY: winsize from Hello,
 // Stdin ↔ PTY, PTY → Stdout streaming, exactly one TypeExit. A transport loss
 // parks the PTY instead of killing it (see shellpark.go): the client's next
 // connection carries the same Hello.ShellID, so a blackholed link costs a
@@ -106,7 +106,7 @@ func (c *Core) parkOrKill(run *shellRun) error {
 
 // pumpPTYToFrames streams PTY output as Stdout frames (the only direction
 // that exists on this wire — stdin is never echoed back into any recording,
-// spec §4.14) and closes the returned channel when bash exits (EIO). Output
+// and closes the returned channel when bash exits (EIO). Output
 // goes through the sink, which routes it to the attached transport or buffers
 // it while the shell is parked.
 func pumpPTYToFrames(ptmx *os.File, sink *shellSink) <-chan struct{} {

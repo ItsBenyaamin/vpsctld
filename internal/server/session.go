@@ -42,7 +42,7 @@ func (s session) command(ctx context.Context, argv ...string) *exec.Cmd {
 }
 
 // fail writes the session's refusal Error frame and its single TypeExit
-// (code) — guard failures inside a session are a completed op (spec §5.7:
+// (code) — guard failures inside a session are a completed op (:
 // handlers always write exactly one TypeExit).
 func (s session) fail(msg string, code int) error {
 	_ = s.fw.json(protocol.TypeError, protocol.ErrorMsg{Msg: msg})

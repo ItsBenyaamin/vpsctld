@@ -193,7 +193,7 @@ func TestWrongPinnedServerPubFails(t *testing.T) {
 
 // Two distinct statics, never shared: a client keypair offered in the server
 // role is only accepted by a peer that pinned that client identity — the
-// honest server rejects it (plan Task 8, spec invariant 1).
+// honest server rejects it.
 func TestClientKeypairCannotImpersonateServer(t *testing.T) {
 	victim := genKey(t) // a client's keypair
 	ck, sk := genKey(t), genKey(t)
@@ -251,7 +251,7 @@ func TestClientKeypairCannotImpersonateServer(t *testing.T) {
 	})
 }
 
-// Split reader/writer handshake + exchange (the HTTP bodies path, Task 13).
+// Split reader/writer handshake + exchange (the HTTP bodies path).
 func TestSplitStream(t *testing.T) {
 	ck, sk := genKey(t), genKey(t)
 	clientW, serverR := net.Pipe() // client → server
@@ -312,7 +312,7 @@ func TestSplitStream(t *testing.T) {
 }
 
 // Explicit-nonce packet AEAD: in-order round-trip, reordered delivery both
-// decrypts, duplicate seq decrypts to the same plaintext (dedup is Task 14's
+// decrypts, duplicate seq decrypts to the same plaintext (dedup is 's
 // job), flipped bit fails.
 func TestPacketAEAD(t *testing.T) {
 	key := make([]byte, 32)

@@ -1,4 +1,4 @@
-// PSK handshake for LAN sync pairing (spec §6.5). XX (not KK): neither
+// PSK handshake for LAN sync pairing. XX (not KK): neither
 // static is pre-shared at first contact, so KK is impossible — the 32-byte
 // code-derived PSK is the only shared secret and the authenticator.
 // Statics are random per handshake; identity comes solely from the PSK.

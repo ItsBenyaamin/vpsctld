@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Plan T16 contract: backoff(0..6) = 1s, 2s, 4s, 8s, 16s, 30s, 30s.
+// Backoff contract: backoff(0.6) = 1s, 2s, 4s, 8s, 16s, 30s, 30s.
 func TestBackoff(t *testing.T) {
 	want := []time.Duration{
 		1 * time.Second,

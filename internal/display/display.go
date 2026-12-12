@@ -1,5 +1,5 @@
 // Package display sanitizes peer-influenced text before it reaches a
-// terminal UI. Control characters (including ESC and C1) are removed so a
+// terminal UI. Control characters (including ESC and) are removed so a
 // remote name or error string cannot inject terminal sequences or scramble
 // the layout.
 package display

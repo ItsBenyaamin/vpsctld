@@ -1,8 +1,8 @@
 package protocol
 
-// Type is the 1-byte frame type (spec §5.6).
+// Type is the 1-byte frame type.
 const (
-	// FileChunkSize is the data payload per FileChunk frame (spec §5.6).
+	// FileChunkSize is the data payload per FileChunk frame.
 	FileChunkSize = 64 << 10
 	// GRPCChunkSize is the maximum payload per tunnel Chunk message.
 	GRPCChunkSize = 16 << 10
@@ -31,7 +31,7 @@ const (
 	TypePong Type = 0x31
 	// TypeDetach is the client's explicit "I am leaving this shell" signal:
 	// the server tears the session down now instead of waiting for a
-	// transport close that a proxy may never propagate (spec §4.9).
+	// transport close that a proxy may never propagate.
 	TypeDetach Type = 0x32
 )
 
@@ -52,7 +52,7 @@ var validTypes = map[Type]bool{
 	TypeDetach: true,
 }
 
-// maxPayloadFor returns the per-type payload cap (spec §4.3, §5.6).
+// maxPayloadFor returns the per-type payload cap.
 func maxPayloadFor(t Type) int {
 	switch t {
 	case TypeStdin, TypeStdout:
@@ -64,7 +64,7 @@ func maxPayloadFor(t Type) int {
 	}
 }
 
-// Hello is the client's first post-auth frame (spec §5.6).
+// Hello is the client's first post-auth frame.
 type Hello struct {
 	Session    string `json:"session"` // enroll|shell|run|put|get
 	OpID       string `json:"op_id"`   // required: hex-encoded 16 random bytes
@@ -102,7 +102,7 @@ type ErrorMsg struct {
 	Msg string `json:"msg"`
 }
 
-// Ack acknowledges a Hello before execution (spec §5.6, §5.9).
+// Ack acknowledges a Hello before execution.
 type Ack struct {
 	OpID string `json:"op_id"`
 	// Caps advertises optional carriage upgrades for the rest of this

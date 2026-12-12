@@ -20,11 +20,11 @@ const (
 	DefaultMaxHandshakes       = 16
 )
 
-// Device is one enrolled client identity (public material only — spec §4).
+// Device is one enrolled client identity (public material only).
 type Device struct {
 	Name       string    `json:"name"`
 	Serial     string    `json:"serial"`
-	TlsPub     []byte    `json:"tls_pub"`   // SPKI pin (C1)
+	TlsPub     []byte    `json:"tls_pub"`   // SPKI pin
 	NoisePub   []byte    `json:"noise_pub"` // Noise static public key
 	EnrolledAt time.Time `json:"enrolled_at"`
 }
@@ -56,7 +56,7 @@ type Server struct {
 
 func configPath(dir string) string { return filepath.Join(dir, "config.json") }
 
-// Load reads config.json after running the permission guard (spec §7).
+// Load reads config.json after running the permission guard.
 func Load(dir string) (*Server, error) {
 	if err := CheckPerms(dir); err != nil {
 		return nil, err
@@ -180,7 +180,7 @@ func (s *Server) Save(dir string) error {
 }
 
 // CheckPerms enforces dir 0700 (root-owned when running as root) and 0600 on
-// every file under keys/ (spec §5.2, §7 exact wording).
+// every file under keys/ (exact wording).
 func CheckPerms(dir string) error {
 	st, err := os.Stat(dir)
 	if err != nil {

@@ -23,7 +23,7 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// The address model (design review 2026-10-11, reworked 2026-10-13): the
+// The address model (reworked 2026-10-13): the
 // field pin (p.Connect, set by the pair walk) yields exactly one address —
 // the other is the next walk group. The connect PARAM reorders but keeps
 // both (enroll/setup fallback). Auto: reverse_proxy prefers the domain.
@@ -438,7 +438,7 @@ func signedTLSListener(t *testing.T) (port int, goodCA, wrongCA []byte) {
 	return ln.Addr().(*net.TCPAddr).Port, caPEM, wrongPEM
 }
 
-// S1: trustSystemFor is now ONLY the wsn (Noise-carried) widening
+// trustSystemFor is now ONLY the wsn (Noise-carried) widening
 // predicate. A direct-domain profile must not trust public roots just
 // because the dial target is a DNS name; only ReverseProxy profiles
 // (the enrollment-time opt-in) may widen, and only on the domain leg.
@@ -470,7 +470,7 @@ func TestTrustSystemOnlyForReverseProxy(t *testing.T) {
 // foreign CA rejected — the system pool must not weaken identity), and
 // trustSystem additionally merges the OS roots so a proxy's publicly-
 // trusted cert can pass on the domain leg. Only Noise-carried (wsn) dials
-// pass trustSystem=true (S1); TLS-carried dials always pass false and are
+// pass trustSystem=true; TLS-carried dials always pass false and are
 // covered by the pin-only rows here.
 func TestClientTLSConfigTrustSystem(t *testing.T) {
 	port, goodCA, wrongCA := signedTLSListener(t)

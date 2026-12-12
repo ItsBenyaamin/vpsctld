@@ -9,7 +9,7 @@ import (
 	"vpscontroller/internal/protocol"
 )
 
-// maxStdoutChunk is the Stdout frame payload cap (spec §5.6).
+// maxStdoutChunk is the Stdout frame payload cap.
 const maxStdoutChunk = 32 << 10
 
 // exitCodeFromWait maps a cmd.Wait error to the protocol exit code: the
@@ -29,8 +29,8 @@ func exitCodeFromWait(err error) int {
 }
 
 // run executes a command with stdout+stderr merged into Stdout frames.
-// Every response frame is recorded for §5.9 replay, and exactly one TypeExit
-// is written — even when the command cannot start (spec §5.7).
+// Every response frame is recorded for replay, and exactly one TypeExit
+// is written — even when the command cannot start.
 func (c *Core) run(cc connCtx) error {
 	s := newSession(cc)
 	// A run session never consumes stdin, so the loss watcher kills the

@@ -177,7 +177,7 @@ func TestAddDeviceRules(t *testing.T) {
 	if len(s.Authorized) != 1 || s.Authorized[0].Serial != "bb" {
 		t.Fatalf("%+v", s.Authorized)
 	}
-	// same name, different key → refuse (M4)
+	// same name, different key → refuse
 	err := s.AddDevice(Device{Name: "laptop", Serial: "cc", TlsPub: []byte{2}})
 	if err == nil || err.Error() != "device name already enrolled" {
 		t.Fatalf("got %v", err)
@@ -207,7 +207,7 @@ func TestIsAuthorizedSPKIPin(t *testing.T) {
 	if !s.IsAuthorized("aa", []byte{1, 2, 3}) {
 		t.Fatal("serial+key rejected")
 	}
-	// C1: allowlisted serial with wrong key must be rejected
+	// allowlisted serial with wrong key must be rejected
 	if s.IsAuthorized("aa", []byte{9, 9, 9}) {
 		t.Fatal("wrong key accepted for allowlisted serial")
 	}

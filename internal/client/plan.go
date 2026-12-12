@@ -13,7 +13,7 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// The dial plan (README §5, wsn design §3): everything the client needs to
+// The dial plan: everything the client needs to
 // reach the server — which addresses, in which order, on which port, with
 // which cert identity and TLS trust pool, and which transport ladder per
 // address — resolved in exactly one place. The dialers (TLS, ws, grpc, wsn,
@@ -90,7 +90,7 @@ func dialHostLeg(p vault.Profile) leg {
 //   - --dial-host (ConnectDialHost): hard single address — no failover within
 //     the pair walk (used for DNS-spoof / bad-egress cases).
 //   - connect PARAM non-empty ("domain"/"ip"): reorder preference, BOTH
-//     addresses kept — enroll/setup show and try a fallback (wsn design §3).
+//     addresses kept — enroll/setup show and try a fallback.
 //   - p.Connect FIELD set (pair-walk attempt pin): exactly that address —
 //     the other address is the NEXT GROUP in the failover walk, not an
 //     in-dial fallback.
@@ -210,7 +210,7 @@ func splitDialHost(d string) (host string, port int, err error) {
 		// More than one colon without brackets is an unbracketed IPv6
 		// literal; accept it as a bare address (strip optional brackets
 		// that outlived a missing port, e.g. "[::1]").
-		return strings.TrimSuffix(strings.TrimPrefix(d, "["), "]"), 443, nil
+		return StripBrackets(d), 443, nil
 	}
 	return d, 443, nil
 }
@@ -434,6 +434,11 @@ func wsnFirst(protos []string) []string {
 	return protos
 }
 
+// StripBrackets removes one surrounding pair of square brackets, if any.
+func StripBrackets(d string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(d, "["), "]")
+}
+
 // v4Addr rewrites a hostname to its first A record so a broken v6 route
 // (e.g. a local tunnel hijacking ::/0 and RST-ing) cannot blackhole the
 // dial; IP literals and names without an A record pass through. The process
@@ -441,14 +446,7 @@ func wsnFirst(protos []string) []string {
 // not poison every dial. TLS identity is unaffected: ServerName already
 // carries the cert identity.
 func v4Addr(host string) string {
-	if net.ParseIP(host) != nil {
-		return host
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ips, err := netresolve.LookupIPv4(ctx, host)
-	if err != nil || len(ips) == 0 {
-		return host
-	}
-	return ips[0].String()
+	return netresolve.FirstIPv4(ctx, host)
 }

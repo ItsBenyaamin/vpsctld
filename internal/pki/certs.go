@@ -150,7 +150,7 @@ func validateHost(host string) error {
 // the public IP (IPAddresses). This is what lets a client dial either path —
 // domain via the reverse proxy, or the IP directly — and validate the same
 // cert. ServerName on the wire stays the domain when present; the IP-SAN
-// covers the direct-dial case (design review 2026-10-11).
+// covers the direct-dial case.
 func newServerCert(
 	host, ip string,
 	caCert *x509.Certificate,

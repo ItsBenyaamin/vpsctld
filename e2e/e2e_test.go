@@ -19,8 +19,7 @@ import (
 )
 
 // TestE2EMatrix pins each protocol over run / file-put / file-get (and shell
-// for the full-duplex transports) against one always-on daemon (spec §5.5,
-// plan T21).
+// for the full-duplex transports) against one always-on daemon.
 func TestE2EMatrix(t *testing.T) {
 	srv := startServer(t)
 	cfgDir := filepath.Join(t.TempDir(), "client")
@@ -248,7 +247,7 @@ func TestE2ESetupErrors(t *testing.T) {
 }
 
 // TestE2ERevoke asserts revoke is effective at the next connection with no
-// daemon restart (spec §5.10, plan T21).
+// daemon restart.
 func TestE2ERevoke(t *testing.T) {
 	srv := startServer(t)
 	cfgDir := filepath.Join(t.TempDir(), "c")
@@ -274,7 +273,7 @@ func TestE2ERevoke(t *testing.T) {
 }
 
 // TestE2ESingleSession: one long-lived session holds the slot; a second run
-// fails fast with the busy string; enrollment bypasses the cap (spec §5.10).
+// fails fast with the busy string; enrollment bypasses the cap.
 func TestE2ESingleSession(t *testing.T) {
 	srv := startServer(t)
 	cfgDirA := filepath.Join(t.TempDir(), "a")
@@ -318,7 +317,7 @@ func TestE2ESingleSession(t *testing.T) {
 }
 
 // TestE2EFailover: a pinned transport against a dead port fails exit 2
-// without a failover ladder (spec §6.3). The notice/walk path is
+// without a failover ladder. The notice/walk path is
 // unit-tested in failover_test — the canonical walk starts with tcp, which
 // the live mux always serves, so no notice is expected on an unpinned run.
 func TestE2EFailover(t *testing.T) {
@@ -480,7 +479,7 @@ func TestE2ESync(t *testing.T) {
 	}
 }
 
-// TestE2EFileResume: kill mid-put, rerun, hash matches (plan T21 — 8 MiB
+// TestE2EFileResume: kill mid-put, rerun, hash matches (8 MiB
 // with a small chunk budget to force multi-frame transfer).
 func TestE2EFileResume(t *testing.T) {
 	srv := startServer(t)
@@ -530,7 +529,7 @@ func TestE2EFileResume(t *testing.T) {
 }
 
 // TestE2EShellReconnect: restart the daemon mid-shell; the client reconnects
-// and a subsequent command succeeds (spec §6.3, plan T21).
+// and a subsequent command succeeds.
 func TestE2EShellReconnect(t *testing.T) {
 	srv := startServer(t)
 	cfgDir := filepath.Join(t.TempDir(), "c")
@@ -662,7 +661,7 @@ func isHex(s string) bool {
 	return err == nil
 }
 
-// TestWSNThroughTerminatingProxy pins the Cloudflare shape (wsn design §5):
+// TestWSNThroughTerminatingProxy pins the Cloudflare shape:
 // a domain-only profile whose enrolled address is a TLS-terminating front —
 // every TLS transport fails the identity check there, and the walk
 // must reach wsn and run. Setup itself exercises enroll-over-wsn.

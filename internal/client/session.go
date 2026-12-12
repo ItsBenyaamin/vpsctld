@@ -14,7 +14,7 @@ import (
 )
 
 // handshakeTimeout bounds the whole opening exchange — challenge, Hello,
-// and ack — on every session (spec §6.3). A silent server on an
+// and ack — on every session. A silent server on an
 // established connection must fail the attempt, never hang the command.
 const handshakeTimeout = 10 * time.Second
 
@@ -108,10 +108,10 @@ type Session struct {
 	fw *protocol.FrameWriter
 }
 
-// Open authenticates rw and sends the Hello (spec §5.7): it runs the HMAC
+// Open authenticates rw and sends the Hello: it runs the HMAC
 // challenge, fills the Hello's bookkeeping fields (OpID when the caller
-// didn't pin one — retry paths share a fixed op_id for server dedup, spec
-// §5.9 — and Ts), and writes the frame, all under one handshakeTimeout
+// didn't pin one — retry paths share a fixed op_id for server dedup), and
+// writes the frame, all under one handshakeTimeout
 // deadline. The caller awaits the ack on rw itself, then calls Clear before
 // any streaming that outlives the window. Callers that finish inside the
 // window (renew) never Clear.
@@ -139,7 +139,7 @@ func Open(rw io.ReadWriteCloser, verifier []byte, hello protocol.Hello) (*Sessio
 }
 
 // Clear removes the handshake deadline: execution is imminent and the
-// server enforces idle (spec §6.3).
+// server enforces idle.
 func (s *Session) Clear() {
 	if s.nc != nil {
 		_ = s.nc.SetDeadline(time.Time{})

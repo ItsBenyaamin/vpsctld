@@ -24,7 +24,7 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// The http one-shot transport (spec §5.6, plan T13): one POST per command —
+// The http one-shot transport: one POST per command —
 // fresh IK msg1 + sealed (HMAC, Hello) payload, response frames sealed
 // inside msg2. Stateless: no session, no challenge round-trip.
 
@@ -81,8 +81,8 @@ func httpAttemptClient(ctx context.Context) (context.Context, func(), *http.Clie
 }
 
 // BuildHTTPBody builds one one-shot request body from a Hello. Every call
-// generates a fresh ephemeral — never resend identical msg1 bytes (spec
-// §5.9). finish consumes the response body and returns the sealed response
+// generates a fresh ephemeral — never resend identical msg1 bytes.
+// finish consumes the response body and returns the sealed response
 // frames.
 func BuildHTTPBody(p vault.Profile, verifier []byte, h protocol.Hello) ([]byte, func([]byte) ([]byte, error), error) {
 	static, err := clientNoiseStatic(p.NoiseClientPriv)
@@ -95,7 +95,7 @@ func BuildHTTPBody(p vault.Profile, verifier []byte, h protocol.Hello) ([]byte, 
 	if err != nil {
 		return nil, nil, err
 	}
-	// payload = transcript-mac'd auth Response ‖ Hello (spec §5.6: the
+	// payload = transcript-mac'd auth Response ‖ Hello (: the
 	// HMAC proves the passphrase over the same binding as the TLS challenge).
 	var pay bytes.Buffer
 	fw := protocol.NewFrameWriter(&pay)
@@ -124,7 +124,7 @@ func RunHTTP(ctx context.Context, p vault.Profile, verifier []byte, cmd string, 
 }
 
 // runHTTPOp is RunHTTP with a caller-supplied op_id (retryRun shares one
-// id across attempts and protocols, spec §5.9); acked reports whether the
+// id across attempts and protocols); acked reports whether the
 // sealed response carried an Ack.
 func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd string, w io.Writer) (code int, acked bool, err error) {
 	if verr := ValidateProfileDial(p); verr != nil {
@@ -139,7 +139,7 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 		}
 		// A FRESH handshake per address. msg1 carries this attempt's
 		// ephemeral, and the server's seen-cache keys on exactly those
-		// bytes (spec §5.9 layer 1): replaying one body would make the
+		// bytes: replaying one body would make the
 		// failover retry a byte-identical replay — answered 409
 		// "authentication failed", which the walk classifies as a wrong
 		// passphrase and stops, for a transport the first address never
@@ -183,7 +183,7 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
-			// M1: a non-200 from one address — above all a proxy's
+			// a non-200 from one address — above all a proxy's
 			// 502/503 — must not defeat per-address failover. Remember
 			// the wire error and try the next address; a definitive
 			// verdict (e.g. 401/409 from the real server) simply repeats
@@ -217,7 +217,7 @@ func runHTTPOp(ctx context.Context, p vault.Profile, verifier []byte, op, cmd st
 }
 
 // httpWireError maps a non-200 one-shot status back through the wire-error
-// vocabulary so every transport speaks the same stable strings (spec §7).
+// vocabulary so every transport speaks the same stable strings.
 func httpWireError(code int, body []byte) error {
 	msg := strings.TrimSpace(string(body))
 	if msg == "" {

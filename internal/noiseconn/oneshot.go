@@ -10,7 +10,7 @@ import (
 	"github.com/flynn/noise"
 )
 
-// One-shot HTTP handshake (plan T13): one POST = one fresh IK handshake.
+// One-shot HTTP handshake: one POST = one fresh IK handshake.
 // msg1 carries no payload; the request payload is sealed beside it under
 // HKDF(verifier, transcript) — the transcript (Noise h right after msg1) is
 // public on the wire, so the key also mixes in the verifier only both sides
@@ -20,7 +20,7 @@ import (
 // 0 — one seal per key+nonce, never two).
 
 // oneshotKeyInfo labels the HKDF expansion of (verifier, transcript) into the
-// one-shot request-payload key (plan T13).
+// one-shot request-payload key.
 const oneshotKeyInfo = "vpsctl-http-v1"
 
 // SealKey derives the request-payload key for one one-shot HTTP handshake.
@@ -41,7 +41,7 @@ type ClientOneShot struct {
 }
 
 // NewClientOneShot starts a fresh handshake (fresh ephemeral per call —
-// never resend identical msg1 bytes, spec §5.9).
+// never resend identical msg1 bytes).
 func NewClientOneShot(clientStatic *noise.DHKey, serverStaticPub [32]byte, verifier []byte) (*ClientOneShot, error) {
 	hs, err := noise.NewHandshakeState(newConfig(true, *clientStatic, serverStaticPub[:]))
 	if err != nil {
@@ -60,7 +60,7 @@ func NewClientOneShot(clientStatic *noise.DHKey, serverStaticPub [32]byte, verif
 
 // Transcript is the channel binding pinned right after msg1 — what the
 // request HMAC covers (both sides derive it the same way, so the value
-// cannot cover itself, spec §5.6).
+// cannot cover itself).
 func (c *ClientOneShot) Transcript() []byte {
 	return c.hs.ChannelBinding()
 }
@@ -123,7 +123,7 @@ type ServerOneShot struct {
 }
 
 // NewServerOneShot completes the responder half of msg1 and returns the
-// client's static (extracted from msg1 — the allowlist identity, M3).
+// client's static (extracted from msg1 — the allowlist identity).
 func NewServerOneShot(msg1 []byte, serverStatic *noise.DHKey, verifier []byte) (*ServerOneShot, [32]byte, error) {
 	var zero [32]byte
 	hs, err := noise.NewHandshakeState(newConfig(false, *serverStatic, nil))

@@ -15,7 +15,7 @@ import (
 )
 
 // RenewCert refreshes the client certificate over an authenticated session
-// (spec §5.1.1/H5): same device key → same SPKI, and the server re-signs
+// : same device key → same SPKI, and the server re-signs
 // with the SAME serial so the allowlist entry never changes. Returns the
 // new certificate (PEM).
 func RenewCert(ctx context.Context, p vault.Profile, verifier []byte) ([]byte, error) {
@@ -69,7 +69,7 @@ func RenewCert(ctx context.Context, p vault.Profile, verifier []byte) ([]byte, e
 }
 
 // verifyRenewedCert rejects a renewal response that does not preserve the
-// device key and allowlisted serial (H5). TLS to the server is already
+// device key and allowlisted serial. TLS to the server is already
 // authenticated, so this catches a buggy or compromised responder before the
 // profile stores a certificate that can never authenticate.
 func verifyRenewedCert(certPEM, keyPEM []byte, serialHex string) error {
@@ -107,7 +107,7 @@ func verifyRenewedCert(certPEM, keyPEM []byte, serialHex string) error {
 	return nil
 }
 
-// Run executes cmd with auto-failover and pre-Ack retries (spec §6.3).
+// Run executes cmd with auto-failover and pre-Ack retries.
 // pinned pins a single protocol ("" = failover on); notice receives
 // human-readable failover notices (render with NoticeMessage).
 func Run(ctx context.Context, o RunOptions) (int, error) {
