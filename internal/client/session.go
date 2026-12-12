@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"vpscontroller/internal/hardening"
+	"vpscontroller/internal/netresolve"
 	"vpscontroller/internal/noiseconn"
 	"vpscontroller/internal/protocol"
 )
@@ -91,7 +92,7 @@ func enableHardened(rw io.ReadWriteCloser, caps []string) error {
 	// Operator-visible proof that this session upgraded: the server log is
 	// on the other machine, and a silently ignored cap looks identical to a
 	// working one. VPSCTL_DEBUG=1 shows it on stderr.
-	debugf("hardened framing %s active", protocol.CapHardened)
+	netresolve.Debugf("hardened framing %s active", protocol.CapHardened)
 	return nil
 }
 

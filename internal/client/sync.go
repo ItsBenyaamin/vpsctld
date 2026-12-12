@@ -43,9 +43,6 @@ var syncJoinTimeout = time.Minute
 // would leak serve-side state to the network.
 var errPairing = errors.New("pairing failed (wrong code or expired)")
 
-// codeAttemptsErr reports a pairing failure (see errPairing).
-func codeAttemptsErr() error { return errPairing }
-
 // LanIPs lists non-loopback IPv4 candidates for the printed sync address.
 func LanIPs() []string {
 	ifaces, err := net.Interfaces()
@@ -392,7 +389,7 @@ func SyncServe(l net.Listener, code string, data vault.Data, timeout time.Durati
 			fails++
 			if fails >= 3 {
 				l.Close()
-				return l, codeAttemptsErr()
+				return l, errPairing
 			}
 			continue
 		}
@@ -411,13 +408,13 @@ func SyncServe(l net.Listener, code string, data vault.Data, timeout time.Durati
 // SyncJoin connects to a serve listener, authenticates with the pairing
 // code, and receives the remote vault plus a display diff. It never mutates
 // local — the caller shows the diff and merges only after confirmation
-// (spec §6.5 invariant 3). Every failure mode returns codeAttemptsErr so a
+// (spec §6.5 invariant 3). Every failure mode returns errPairing so a
 // network observer learns nothing about the serve side's state.
 func SyncJoin(addr, code string, local *vault.Data) (vault.Data, Diff, error) {
 	var zero vault.Data
 	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
-		return zero, Diff{}, codeAttemptsErr()
+		return zero, Diff{}, errPairing
 	}
 	defer conn.Close()
 	// One deadline for handshake + decode: a serve that accepts then
@@ -425,18 +422,18 @@ func SyncJoin(addr, code string, local *vault.Data) (vault.Data, Diff, error) {
 	_ = conn.SetDeadline(time.Now().Add(syncJoinTimeout))
 	stream, err := noiseconn.PSKStream(conn, syncPSK(code), true)
 	if err != nil {
-		return zero, Diff{}, codeAttemptsErr()
+		return zero, Diff{}, errPairing
 	}
 	defer stream.Close()
 	// Bound the decoded body: read at most maxSyncPayload+1 plaintext
 	// bytes and refuse beyond, instead of decoding an unbounded stream.
 	raw, err := io.ReadAll(io.LimitReader(stream, maxSyncPayload+1))
 	if err != nil || len(raw) > maxSyncPayload {
-		return zero, Diff{}, codeAttemptsErr()
+		return zero, Diff{}, errPairing
 	}
 	var payload syncPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return zero, Diff{}, codeAttemptsErr()
+		return zero, Diff{}, errPairing
 	}
 	return payload.Data, DiffOf(local, &payload.Data), nil
 }

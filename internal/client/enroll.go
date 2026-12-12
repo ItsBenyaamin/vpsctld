@@ -10,18 +10,14 @@ import (
 	"time"
 
 	"vpscontroller/internal/auth"
+	"vpscontroller/internal/netresolve"
 	"vpscontroller/internal/pki"
 	"vpscontroller/internal/protocol"
 )
 
-// debugf reports enroll-path diagnostics on stderr when VPSCTL_DEBUG is set:
-// the stable spec §7 messages must stay verbatim, so the raw cause (EOF vs
-// reset vs wire error) is only visible here.
-func debugf(format string, args ...any) {
-	if os.Getenv("VPSCTL_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, "[vpsctl] "+format+"\n", args...)
-	}
-}
+// Diagnostics go through netresolve.Debugf (VPSCTL_DEBUG-gated): the
+// stable messages must stay verbatim, so the raw cause (EOF vs reset vs
+// wire error) is only visible there.
 
 // wireVerdict marks an error the server explicitly rendered (TypeError
 // frame, exit-without-cert): a final answer, never retried on another
@@ -87,7 +83,7 @@ func Enroll(ctx context.Context, o EnrollOptions) ([]byte, error) {
 		return nil, err
 	}
 	tlsErr := err
-	debugf("tls enroll failed (%v) — retrying over wsn", tlsErr)
+	netresolve.Debugf("tls enroll failed (%v) — retrying over wsn", tlsErr)
 	wsnCtx, wsnCancel := context.WithTimeout(ctx, enrollTimeout)
 	defer wsnCancel()
 	cert, werr := enrollVia(wsnCtx, o, func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -111,7 +107,7 @@ func enrollVia(ctx context.Context, o EnrollOptions, dial func(context.Context) 
 	}
 	defer rw.Close()
 	if c, ok := rw.(net.Conn); ok {
-		debugf("dial ok conn=%T remote=%v", rw, c.RemoteAddr())
+		netresolve.Debugf("dial ok conn=%T remote=%v", rw, c.RemoteAddr())
 	}
 	// The dial above honors ctx; the frame exchange below does not, so pin
 	// the same deadline onto the connection itself.
@@ -154,18 +150,18 @@ func enrollVia(ctx context.Context, o EnrollOptions, dial func(context.Context) 
 	if err := w.JSON(protocol.TypeHello, hello); err != nil {
 		return nil, err
 	}
-	debugf("hello written (op=%s dev=%q csr=%dB)", op, o.DeviceName, len(o.CSR))
+	netresolve.Debugf("hello written (op=%s dev=%q csr=%dB)", op, o.DeviceName, len(o.CSR))
 	var certPEM []byte
 	for {
 		typ, payload, err := protocol.ReadFrame(rw)
 		if err != nil {
-			debugf("frame read failed: %v (deadline_ctx=%v conn_state follows)", err, ctx.Err())
+			netresolve.Debugf("frame read failed: %v (deadline_ctx=%v conn_state follows)", err, ctx.Err())
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				return nil, errors.New("enrollment timed out — the server accepted the connection but never finished it")
 			}
 			return nil, errors.New("cannot enroll — wrong passphrase, expired, or server refused")
 		}
-		debugf("frame type=%#x len=%d payload=%.120q", byte(typ), len(payload), payload)
+		netresolve.Debugf("frame type=%#x len=%d payload=%.120q", byte(typ), len(payload), payload)
 		switch typ {
 		case protocol.TypeStdout:
 			certPEM = append(certPEM, payload...)

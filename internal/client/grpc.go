@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 
+	"vpscontroller/internal/client/browsertls"
 	"vpscontroller/internal/protocol"
 	"vpscontroller/internal/server/tunnel"
 	"vpscontroller/internal/vault"
@@ -49,7 +50,7 @@ func DialGRPC(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	defer cancel()
 	tc, err := d.DialContext(dctx, "tcp", addr)
 	if err != nil {
-		if isIdentityError(err) {
+		if browsertls.IsIdentityError(err) {
 			return nil, wrapDialIdentity(p, err)
 		}
 		return nil, err

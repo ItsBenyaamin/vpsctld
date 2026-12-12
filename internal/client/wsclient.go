@@ -8,11 +8,12 @@ import (
 	"time"
 
 	"vpscontroller/internal/client/browsertls"
+	"vpscontroller/internal/netresolve"
 )
 
 // chromeUA is a current desktop Chrome user agent. coder/websocket sends no
 // User-Agent at all, so without this net/http identifies the client as
-// Go-http-client/1.1 (design 2026-11-07 §2).
+// Go-http-client/1.1.
 const chromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 
 // wsClientOptions is one WebSocket carriages' TLS identity plus whether the
@@ -43,12 +44,12 @@ func newWSHTTPClient(o wsClientOptions) (*http.Client, error) {
 	tr := &http.Transport{
 		ForceAttemptHTTP2: false,
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			mode := browserECHMode(pol.ECH)
-			debugf("ws tls dial %s identity=%s ech=%v", addr, o.Identity, mode)
+			mode := pol.ECH // alias of browsertls.ECHMode (netresolve enum)
+			netresolve.Debugf("ws tls dial %s identity=%s ech=%v", addr, o.Identity, mode)
 			start := time.Now()
 			echCfg, err := browsertls.ECHConfigFor(ctx, o.Identity, mode)
 			if err != nil {
-				debugf("ws tls ech config for %s: %v", o.Identity, err)
+				netresolve.Debugf("ws tls ech config for %s: %v", o.Identity, err)
 				return nil, err
 			}
 			c, err := browsertls.Dial(ctx, network, addr, browsertls.Config{
@@ -58,24 +59,11 @@ func newWSHTTPClient(o wsClientOptions) (*http.Client, error) {
 				ECHConfig:   echCfg,
 				ECHMode:     mode,
 			})
-			debugf("ws tls dial %s done in %s: %v", addr, time.Since(start).Round(time.Millisecond), err)
+			netresolve.Debugf("ws tls dial %s done in %s: %v", addr, time.Since(start).Round(time.Millisecond), err)
 			return c, err
 		},
 	}
 	return &http.Client{Transport: tr}, nil
-}
-
-// browserECHMode maps the client policy enum onto browsertls' own (the
-// package deliberately does not import internal/client).
-func browserECHMode(m ECHMode) browsertls.ECHMode {
-	switch m {
-	case ECHOn:
-		return browsertls.ECHOn
-	case ECHOff:
-		return browsertls.ECHOff
-	default:
-		return browsertls.ECHAuto
-	}
 }
 
 // wsRequestHeaders is the browser-shaped upgrade header set. The plain ws

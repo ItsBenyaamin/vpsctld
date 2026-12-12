@@ -9,6 +9,7 @@ import (
 	"io"
 
 	"vpscontroller/internal/auth"
+	"vpscontroller/internal/netresolve"
 	"vpscontroller/internal/protocol"
 )
 
@@ -29,14 +30,14 @@ func doChallenge(rw io.Reader, w *protocol.FrameWriter, verifier []byte) error {
 func doChallengeNonce(rw io.Reader, w *protocol.FrameWriter, verifier []byte) ([]byte, error) {
 	typ, nonce, err := protocol.ReadFrame(rw)
 	if err != nil {
-		debugf("challenge read failed: %v", err)
+		netresolve.Debugf("challenge read failed: %v", err)
 		// no frame at all is transport-class (server dropped us — throttle,
 		// restart, censorship), never an auth verdict: it must fail over
 		return nil, fmt.Errorf("waiting for server: %w", err)
 	}
-	debugf("challenge frame type=%#x len=%d", byte(typ), len(nonce))
+	netresolve.Debugf("challenge frame type=%#x len=%d", byte(typ), len(nonce))
 	if typ == protocol.TypeError {
-		debugf("challenge wire error: %.200q", nonce)
+		netresolve.Debugf("challenge wire error: %.200q", nonce)
 		return nil, &wireVerdict{mapWireError(nonce)}
 	}
 	if typ != protocol.TypeChallenge || len(nonce) != 32 {
@@ -48,7 +49,7 @@ func doChallengeNonce(rw io.Reader, w *protocol.FrameWriter, verifier []byte) ([
 	if err := w.Write(protocol.TypeResponse, resp); err != nil {
 		return nil, err
 	}
-	debugf("challenge response written (%dB)", 32)
+	netresolve.Debugf("challenge response written (%dB)", 32)
 	return nonce, nil
 }
 

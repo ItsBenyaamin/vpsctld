@@ -18,7 +18,7 @@ import (
 	"vpscontroller/internal/vault"
 )
 
-// DialWSN opens the Noise-WebSocket transport (wsn design §1): a WebSocket
+// DialWSN opens the Noise-WebSocket transport: a WebSocket
 // carriage with a Noise IK stream inside the frames. Identity is the
 // handshake static — TLS, when present, is only a wrapper the front sees.
 // This is the one dial allowed to widen TLS to system roots on the
@@ -60,7 +60,7 @@ func addCleartextHint(err error) error {
 	return fmt.Errorf("%w\n%s", err, cleartextDisabledHint)
 }
 
-// DialWSNEnroll is the enrollment-time wsn dial (wsn design §3): same path,
+// DialWSNEnroll is the enrollment-time wsn dial: same path,
 // but the client static is the fresh keypair setup just generated — the
 // device has no certificate yet, and the Noise static + passphrase gate
 // enrollment instead.
@@ -105,13 +105,13 @@ type wsnAttempt struct {
 
 // cleartextDisabledHint is appended to a failed wsn ladder when the policy
 // suppressed ws:// attempts: the failure message must say how to restore them
-// (spec §4, an intentional behavior change).
+// (cleartext carriages are off by default, an intentional behavior change).
 const cleartextDisabledHint = "cleartext WebSocket attempts are disabled by default; pass --allow-cleartext or put a TLS front in front of the daemon"
 
 // wsnAttempts returns the carriages to try for one dial address. The TLS
 // front on 443 always comes first for domains; a bare IP dials its app port
 // with TLS. Cleartext ws:// carriages are appended only when the policy
-// allows them, and never first (design 2026-11-07 §4).
+// allows them, and never first (a cleartext carriage must not pre-empt TLS).
 func wsnAttempts(appPort int, proxied, directDomain, allowCleartext bool) []wsnAttempt {
 	var out []wsnAttempt
 	seen := make(map[wsnAttempt]bool, 4)

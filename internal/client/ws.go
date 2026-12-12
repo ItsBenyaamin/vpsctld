@@ -9,6 +9,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"vpscontroller/internal/client/browsertls"
 	"vpscontroller/internal/vault"
 )
 
@@ -52,7 +53,7 @@ func DialWS(ctx context.Context, p vault.Profile) (net.Conn, error) {
 	})
 	cancel()
 	if err != nil {
-		if isIdentityError(err) {
+		if browsertls.IsIdentityError(err) {
 			return nil, wrapDialIdentity(p, err)
 		}
 		return nil, err

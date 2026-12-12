@@ -369,6 +369,40 @@ func TestHTTPLongOpSurvivesPhaseDeadlines(t *testing.T) {
 	}
 }
 
+// A client disconnect must cancel the one-shot command server-side:
+// cancelling the request context closes the connection, net/http
+// cancels r.Context(), and serveHTTPClear's merged op context kills
+// the command well before its sleep would finish and touch the marker.
+func TestHTTPDisconnectCancelsCommand(t *testing.T) {
+	f := startMux(t)
+	p := f.enroll("laptop")
+	marker := filepath.Join(t.TempDir(), "marker")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		var out bytes.Buffer
+		_, err := client.RunHTTP(ctx, p, f.verifier, "sleep 2; touch "+marker, &out)
+		done <- err
+	}()
+	// Let the request reach the server and start the command, then go away.
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunHTTP did not return after cancel")
+	}
+	// Poll past the point the sleep would have completed: the marker
+	// must never appear because the command was killed on disconnect.
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("command completed despite client disconnect")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 func countLines(t *testing.T, path string) int {
 	t.Helper()
 	b, err := os.ReadFile(path)

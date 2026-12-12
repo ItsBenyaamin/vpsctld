@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"vpscontroller/internal/netresolve"
 )
 
 // ECH records are cached in memory for the process lifetime. Positive
@@ -29,7 +31,7 @@ var (
 
 	// Injected by tests.
 	echNow    = time.Now
-	echLookup = LookupHTTPSECH
+	echLookup = netresolve.ECH
 )
 
 // ECHConfigFor returns an ECHConfigList for name according to mode, using the
@@ -50,7 +52,7 @@ func ECHConfigFor(ctx context.Context, name string, mode ECHMode) ([]byte, error
 		if mode == ECHOn {
 			return nil, fmt.Errorf("ech required for %s: %w", name, err)
 		}
-		debugf("ech lookup for %s failed (%v); continuing without ech", name, err)
+		netresolve.Debugf("ech lookup for %s failed (%v); continuing without ech", name, err)
 		return nil, nil
 	}
 	storeECH(name, echEntry{cfg: cfg, expires: echNow().Add(clampECHTTL(ttl))})

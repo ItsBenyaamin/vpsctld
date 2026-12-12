@@ -233,7 +233,22 @@ func (c *Core) serveHTTPClear(ctx context.Context, w http.ResponseWriter, r *htt
 	// stops reading still cannot park the flush forever.
 	_ = rc.SetReadDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(time.Time{})
-	_ = c.serveAfterHello(connCtx{ctx: ctx, fw: fw, rw: rw, h: h}, meta, msg1)
+	// The operation must die with EITHER the mux shutdown (ctx) or the
+	// client going away (r.Context(), cancelled by net/http when the
+	// peer disconnects). With only the mux ctx a disconnected client
+	// left a one-shot command running to completion (e.g. a sleep)
+	// whose reply nobody reads. The watcher goroutine exits when
+	// opCtx is cancelled on return (defer cancel).
+	opCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-r.Context().Done():
+			cancel()
+		case <-opCtx.Done():
+		}
+	}()
+	_ = c.serveAfterHello(connCtx{ctx: opCtx, fw: fw, rw: rw, h: h}, meta, msg1)
 
 	_ = rc.SetWriteDeadline(time.Now().Add(oneShotWriteTimeout))
 	body2, err := so.Respond(resp.Bytes())

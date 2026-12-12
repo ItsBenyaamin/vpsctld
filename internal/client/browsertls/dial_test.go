@@ -118,7 +118,7 @@ func TestDialIdentityErrorIsTerminal(t *testing.T) {
 	if err == nil {
 		t.Fatal("Dial succeeded with a mismatched identity")
 	}
-	if !isIdentityError(err) {
+	if !IsIdentityError(err) {
 		t.Fatalf("error %v is not an identity error", err)
 	}
 }

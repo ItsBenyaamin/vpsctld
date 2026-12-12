@@ -1,7 +1,7 @@
 // Package browsertls opens TLS connections whose ClientHello is shaped like
 // a desktop Chrome browser. It is the only package that imports uTLS; the
 // rest of the client talks to it through Config/Dial so the dependency can be
-// removed without touching the transports (design 2026-11-07 §2).
+// removed without touching the transports.
 package browsertls
 
 import (
@@ -12,7 +12,7 @@ import (
 
 // alpnHTTP11 is the only protocol offered: a WebSocket upgrade is an
 // HTTP/1.1 exchange, and offering h2 would let a front select a protocol on
-// which a plain Upgrade cannot be spoken (design §2).
+// which a plain Upgrade cannot be spoken.
 var alpnHTTP11 = []string{"http/1.1"}
 
 // chromeSpec builds a fresh Chrome-shaped ClientHelloSpec. The returned spec

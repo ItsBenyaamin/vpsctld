@@ -20,6 +20,19 @@ import (
 	"time"
 )
 
+// ECHMode selects whether Encrypted Client Hello is fetched and required.
+type ECHMode int
+
+const (
+	// ECHAuto uses ECH when the HTTPS RR provides it and falls back
+	// silently when it does not.
+	ECHAuto ECHMode = iota
+	// ECHOn requires ECH to be fetched and accepted.
+	ECHOn
+	// ECHOff never looks up or offers ECH.
+	ECHOff
+)
+
 // Mode selects where answers come from.
 type Mode string
 
@@ -254,21 +267,21 @@ func (r *resolver) lookup(ctx context.Context, name string) (Record, error) {
 	}
 	rec, err := r.dohLookup(ctx, name)
 	if err != nil {
-		debugf("doh lookup for %s failed: %v", name, err)
+		Debugf("dns: doh lookup for %s failed: %v", name, err)
 	}
 	if err != nil && r.cfg.Mode == ModeAuto && ctx.Err() == nil {
 		sys, serr := systemRecord(ctx, name)
 		if serr == nil {
 			sys.Source = "system (doh failed: " + truncate(err.Error(), 120) + ")"
 			rec, err = sys, nil
-			debugf("system fallback for %s: %v", name, sys.IPv4)
+			Debugf("dns: system fallback for %s: %v", name, sys.IPv4)
 		} else {
 			err = fmt.Errorf("doh: %v; system: %w", err, serr)
-			debugf("system fallback for %s failed: %v", name, serr)
+			Debugf("dns: system fallback for %s failed: %v", name, serr)
 		}
 	}
 	if err == nil {
-		debugf("resolved %s -> %v ech=%dB (%s)", name, rec.IPv4, len(rec.ECH), rec.Source)
+		Debugf("dns: resolved %s -> %v ech=%dB (%s)", name, rec.IPv4, len(rec.ECH), rec.Source)
 	}
 	if ctx.Err() == nil {
 		cachePut(name, rec, err)
@@ -374,9 +387,10 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// debugf mirrors browsertls' VPSCTL_DEBUG logging.
-func debugf(format string, args ...any) {
+// Debugf reports diagnostics on stderr when VPSCTL_DEBUG is set. This is
+// the single gated-debug helper for the client packages.
+func Debugf(format string, args ...any) {
 	if os.Getenv("VPSCTL_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, "[vpsctl] dns: "+format+"\n", args...)
+		fmt.Fprintf(os.Stderr, "[vpsctl] "+format+"\n", args...)
 	}
 }

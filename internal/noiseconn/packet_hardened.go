@@ -190,6 +190,9 @@ func (p *Packet) Open(frame []byte) (plaintext []byte, seq uint32, recvOff uint6
 var aesGCMCipherFunc func(key []byte) (cipher.Block, error)
 
 // setAESGCMCipher installs the AES primitive without an import cycle.
+// Its only caller is packet_aesgcm.go, which carries //go:build aesgcm
+// (see the build-aesgcm Makefile target); in a default build this setter
+// is never called and newAESGCMSealer reports the codec unavailable.
 func setAESGCMCipher(f func(key []byte) (cipher.Block, error)) { aesGCMCipherFunc = f }
 
 func aesNewCipher(key []byte) (cipher.Block, error) {

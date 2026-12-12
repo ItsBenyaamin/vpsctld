@@ -6,6 +6,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"strings"
@@ -17,7 +19,7 @@ import (
 	"vpscontroller/internal/protocol"
 )
 
-// The WebSocket branch behind the mux's TLS endpoint (spec §5.5, plan T11):
+// The WebSocket branch behind the mux's TLS endpoint:
 // the upgrade request itself classified us ('G'), the sniffed bytes are fed
 // to a one-shot http.Server so websocket.Accept gets a real ResponseWriter,
 // and the resulting message stream is wrapped back into the frame stream
@@ -26,19 +28,38 @@ import (
 func init() { setBranchWS((*Core).handleWS) }
 
 // connMetaFromTLS builds the identity half of ConnMeta from a completed TLS
-// handshake (spec §5.10): NeedsChallenge always, plus the serial + SPKI pin
+// handshake: NeedsChallenge always, plus the serial + SPKI pin
 // extracted from the peer chain when one was presented.
 func connMetaFromTLS(tlsConn *tls.Conn) ConnMeta {
 	meta := ConnMeta{NeedsChallenge: true, ClientIP: hostOf(tlsConn.RemoteAddr().String())}
 	st := tlsConn.ConnectionState()
 	if len(st.PeerCertificates) > 0 {
 		cert := st.PeerCertificates[0]
-		meta.PeerSerial = fmt.Sprintf("%032x", cert.SerialNumber)
+		serial, ok := peerSerialString(cert.SerialNumber)
+		if !ok {
+			// No serial and no SPKI pin (so the renew path cannot use
+			// it either): authorized() then never admits this peer.
+			log.Printf("rejecting peer certificate with out-of-range serial from %s", meta.ClientIP)
+			return meta
+		}
+		meta.PeerSerial = serial
 		if spki, err := x509.MarshalPKIXPublicKey(cert.PublicKey); err == nil {
 			meta.PeerPub = spki
 		}
 	}
 	return meta
+}
+
+// peerSerialString renders a certificate serial in the stored allowlist
+// form (%032x, at most 128 bits). A nil, negative, or wider serial can
+// never match a stored entry — formatting it anyway would be an opaque,
+// silent identity mismatch — so it reports false and the caller refuses
+// the peer loudly instead.
+func peerSerialString(s *big.Int) (string, bool) {
+	if s == nil || s.Sign() < 0 || s.BitLen() > 128 {
+		return "", false
+	}
+	return fmt.Sprintf("%032x", s), true
 }
 
 // tlsUnderlying unwraps the mux's buffered wrappers to the *tls.Conn.
@@ -89,7 +110,7 @@ func (c *Core) handleWS(ctx context.Context, conn net.Conn, br *bufio.Reader) er
 // isWebSocketUpgrade reports whether r is a well-formed WebSocket upgrade.
 // A plain GET (a probe, a browser navigation, a crawler) must never reach
 // websocket.Accept: that would answer 426 plus Upgrade/Connection headers and
-// reveal the path exists (design 2026-11-07 §5).
+// reveal the path exists.
 func isWebSocketUpgrade(r *http.Request) bool {
 	if r.Method != http.MethodGet {
 		return false
@@ -111,7 +132,7 @@ func isWebSocketUpgrade(r *http.Request) bool {
 // branch refuses every non-empty Origin — a browser cannot complete it and
 // its identity is the client certificate, not Noise. The Noise branch also
 // accepts the enrolled host's own browser-shaped origin, so a hardened client
-// can look like any other page on the site (design 2026-11-07 §5).
+// can look like any other page on the site.
 func (c *Core) originAllowed(r *http.Request, noise bool) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -125,7 +146,7 @@ func (c *Core) originAllowed(r *http.Request, noise bool) bool {
 
 // serveWS is the upgrade handler: /ws only, browsers (any Origin header)
 // refused before the handshake, then the frame protocol over the message
-// stream (plan T11; M5 — the real client never sends Origin). Returns true
+// stream (the real client never sends Origin). Returns true
 // when the connection was hijacked (session ran inside the handler).
 func (c *Core) serveWS(ctx context.Context, w http.ResponseWriter, r *http.Request, conn net.Conn) bool {
 	if r.URL.Path != c.wsPath() {
@@ -173,7 +194,7 @@ func (c *Core) serveWS(ctx context.Context, w http.ResponseWriter, r *http.Reque
 // wsConn adapts a websocket.Conn to the stream ServeConn expects: Write is
 // one binary message per frame; Read reassembles the byte stream across
 // message boundaries (partial client frames across messages are normal —
-// plan T11). Deadlines pass through to the mux connection, which arms and
+// message stream). Deadlines pass through to the mux connection, which arms and
 // clears the handshake window.
 type wsConn struct {
 	ctx context.Context
@@ -225,7 +246,7 @@ func (w *wsConn) SetWriteDeadline(t time.Time) error { return w.raw.SetWriteDead
 
 // oneShotListener hands exactly one already-established connection to an
 // http.Server, then reports the listener closed. Shared by the ws branch
-// (T11) and the cleartext HTTP branch (T13).
+// and the cleartext HTTP branch.
 type oneShotListener struct {
 	conn net.Conn
 

@@ -1,5 +1,3 @@
-//go:build !aesgcm
-
 package noiseconn
 
 import (

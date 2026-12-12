@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"vpscontroller/internal/netresolve"
 )
 
 // Cloudflare closes an idle WebSocket after roughly 100 s. The application
@@ -44,7 +46,7 @@ func startWSKeepalive(ctx context.Context, wc *websocket.Conn, stop <-chan struc
 				}
 				// A busy read side can make a ping time out even though the
 				// connection is healthy: log it, keep the session.
-				debugf("ws keepalive ping failed: %v", err)
+				netresolve.Debugf("ws keepalive ping failed: %v", err)
 			}
 		}
 	}()

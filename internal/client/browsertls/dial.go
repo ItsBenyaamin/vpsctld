@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"time"
 
 	utls "github.com/refraction-networking/utls"
@@ -36,23 +35,17 @@ type Config struct {
 	ECHMode ECHMode
 }
 
-// ECHMode mirrors the client's policy without importing it.
-type ECHMode int
+// ECHMode is the policy enum shared with the client (defined in
+// netresolve so neither package imports the other for it).
+type ECHMode = netresolve.ECHMode
 
 const (
-	ECHAuto ECHMode = iota
-	ECHOn
-	ECHOff
+	ECHAuto = netresolve.ECHAuto
+	ECHOn   = netresolve.ECHOn
+	ECHOff  = netresolve.ECHOff
 )
 
 var sessionCache = utls.NewLRUClientSessionCache(32)
-
-// debugf mirrors the client's VPSCTL_DEBUG logging without an import cycle.
-func debugf(format string, args ...any) {
-	if os.Getenv("VPSCTL_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, "[vpsctl] "+format+"\n", args...)
-	}
-}
 
 // Dial opens a TCP connection to addr and runs the browser handshake. On a
 // non-identity failure it retries once with the standard library; identity
@@ -63,10 +56,10 @@ func Dial(ctx context.Context, network, addr string, cfg Config) (net.Conn, erro
 	if err == nil {
 		return conn, nil
 	}
-	if isIdentityError(err) || isECHRejection(err) {
+	if IsIdentityError(err) || isECHRejection(err) {
 		return nil, err
 	}
-	debugf("browser TLS failed at %s (%v); retrying with native TLS", cfg.ServerName, err)
+	netresolve.Debugf("browser TLS failed at %s (%v); retrying with native TLS", cfg.ServerName, err)
 	return dialNative(ctx, network, addr, cfg)
 }
 
@@ -90,7 +83,7 @@ func withECHRetry(cfg Config, attempt func([]byte) (net.Conn, error)) (net.Conn,
 	var rejection *utls.ECHRejectionError
 	errors.As(err, &rejection)
 	if len(rejection.RetryConfigList) > 0 {
-		debugf("ech config rejected for %s; retrying with the server's config", cfg.ServerName)
+		netresolve.Debugf("ech config rejected for %s; retrying with the server's config", cfg.ServerName)
 		conn, err = attempt(rejection.RetryConfigList)
 		if err == nil {
 			return conn, nil
@@ -102,7 +95,7 @@ func withECHRetry(cfg Config, attempt func([]byte) (net.Conn, error)) (net.Conn,
 	if cfg.ECHMode == ECHOn {
 		return nil, fmt.Errorf("ech required but the server rejected it for %s: %w", cfg.ServerName, err)
 	}
-	debugf("ech rejected for %s; retrying without ech", cfg.ServerName)
+	netresolve.Debugf("ech rejected for %s; retrying without ech", cfg.ServerName)
 	return attempt(nil)
 }
 
@@ -160,7 +153,7 @@ func browserHandshake(ctx context.Context, raw net.Conn, cfg Config, echConfig [
 		return nil, fmt.Errorf("browser TLS negotiated ALPN %q, want http/1.1", got)
 	}
 	if conn.ConnectionState().ECHAccepted {
-		debugf("ech accepted for %s", cfg.ServerName)
+		netresolve.Debugf("ech accepted for %s", cfg.ServerName)
 	}
 	return conn, nil
 }
@@ -202,23 +195,23 @@ func dialFour(ctx context.Context, network, addr string) (net.Conn, error) {
 	}
 	ips, err := netresolve.LookupIPv4(ctx, host)
 	if err != nil {
-		debugf("dialFour resolve %s: %v", host, err)
+		netresolve.Debugf("dialFour resolve %s: %v", host, err)
 		return nil, err
 	}
 	if len(ips) == 0 {
-		debugf("dialFour resolve %s: no A record, dialing name", host)
+		netresolve.Debugf("dialFour resolve %s: no A record, dialing name", host)
 		return d.DialContext(ctx, network, addr)
 	}
 	target := net.JoinHostPort(ips[0].String(), port)
-	debugf("dialFour %s -> %s (of %v)", addr, target, ips)
+	netresolve.Debugf("dialFour %s -> %s (of %v)", addr, target, ips)
 	c, err := d.DialContext(ctx, network, target)
-	debugf("dialFour %s -> %s: %v", addr, target, err)
+	netresolve.Debugf("dialFour %s -> %s: %v", addr, target, err)
 	return c, err
 }
 
-// isIdentityError reports certificate problems that must never trigger the
+// IsIdentityError reports certificate problems that must never trigger the
 // native fallback: a different ClientHello cannot fix a wrong identity.
-func isIdentityError(err error) bool {
+func IsIdentityError(err error) bool {
 	var (
 		ua x509.UnknownAuthorityError
 		he x509.HostnameError

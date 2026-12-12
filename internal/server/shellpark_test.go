@@ -36,6 +36,46 @@ func parkedIDs(c *Core) []string {
 	return ids
 }
 
+// waitEcho reads until the PTY echoes substr (the typed command), proving
+// the input reached the shell instead of sleeping a fixed interval.
+func waitEcho(t *testing.T, cli net.Conn, out *[]byte, substr string) {
+	t.Helper()
+	readUntil(t, cli, out, func(_ protocol.Type, _ []byte) bool {
+		return bytes.Contains(*out, []byte(substr))
+	})
+}
+
+// waitParkedOutput polls the parked shell's buffered backlog until it
+// contains substr — i.e. the command produced it while nobody was
+// attached — instead of sleeping a fixed interval.
+func waitParkedOutput(t *testing.T, c *Core, id, substr string) {
+	t.Helper()
+	deadline := time.Now().Add(6 * time.Second)
+	for {
+		c.shells.mu.Lock()
+		ps, ok := c.shells.parked[id]
+		c.shells.mu.Unlock()
+		if ok {
+			ps.run.sink.mu.Lock()
+			found := false
+			for _, fr := range ps.run.sink.buf {
+				if bytes.Contains(fr, []byte(substr)) {
+					found = true
+					break
+				}
+			}
+			ps.run.sink.mu.Unlock()
+			if found {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("parked output %q never appeared for shell %s", substr, id)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 // shrinkParkTTL shortens the parking window for one test and restores it.
 func shrinkParkTTL(t *testing.T, d time.Duration) {
 	t.Helper()
@@ -75,17 +115,18 @@ func TestShellParksAndReattaches(t *testing.T) {
 	c, dev := testCore(t)
 	cli, done := openShellConn(t, c, dev, "shell-park-1")
 
+	var out []byte
 	writeStdin(t, cli, "export MARK=kept\n")
 	writeStdin(t, cli, "sleep 0.4; echo parked-ran-$MARK\n")
-	time.Sleep(100 * time.Millisecond) // let the command reach the PTY
+	waitEcho(t, cli, &out, "sleep 0.4") // command reached the PTY
 	_ = cli.Close()
 	waitClosed(t, done, "parking")
-	time.Sleep(700 * time.Millisecond) // it runs with nobody attached
+	// It runs with nobody attached: parked backlog must gain the echo.
+	waitParkedOutput(t, c, "shell-park-1", "parked-ran-kept")
 
 	cli2, done2 := openShellConn(t, c, dev, "shell-park-1")
 	defer cli2.Close()
 
-	var out []byte
 	readUntil(t, cli2, &out, func(_ protocol.Type, _ []byte) bool {
 		return bytes.Contains(out, []byte("parked-ran-kept"))
 	})
@@ -127,8 +168,9 @@ func TestParkedShellExpires(t *testing.T) {
 	shrinkParkTTL(t, 300*time.Millisecond)
 	c, dev := testCore(t)
 	cli, done := openShellConn(t, c, dev, "shell-park-ttl")
+	var out []byte
 	writeStdin(t, cli, "sleep 60\n")
-	time.Sleep(100 * time.Millisecond)
+	waitEcho(t, cli, &out, "sleep 60")
 	_ = cli.Close()
 	waitClosed(t, done, "parking")
 	if ids := parkedIDs(c); len(ids) != 1 {
@@ -152,8 +194,9 @@ func TestParkedShellExitIsReaped(t *testing.T) {
 	c, dev := testCore(t)
 	cli, done := openShellConn(t, c, dev, "shell-park-exit")
 	// Long enough that the park happens first, short enough for a test.
+	var out []byte
 	writeStdin(t, cli, "sleep 1; exit\n")
-	time.Sleep(100 * time.Millisecond)
+	waitEcho(t, cli, &out, "sleep 1; exit")
 	_ = cli.Close()
 	waitClosed(t, done, "parking")
 	if ids := parkedIDs(c); len(ids) != 1 {
@@ -170,7 +213,6 @@ func TestParkedShellExitIsReaped(t *testing.T) {
 	// The id must start a fresh shell now — nothing is left to reattach.
 	cli2, done2 := openShellConn(t, c, dev, "shell-park-exit")
 	defer cli2.Close()
-	var out []byte
 	writeStdin(t, cli2, "echo fresh-$((1+1))\n")
 	readUntil(t, cli2, &out, func(_ protocol.Type, _ []byte) bool {
 		return bytes.Contains(out, []byte("fresh-2"))

@@ -1,6 +1,10 @@
 package client
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"vpscontroller/internal/netresolve"
+)
 
 // TLSProfile selects the TLS ClientHello used by the WebSocket carriages.
 type TLSProfile int
@@ -18,16 +22,14 @@ const (
 )
 
 // ECHMode selects whether Encrypted Client Hello is fetched and required.
-type ECHMode int
+// It is the netresolve enum aliased here (and in browsertls) so all three
+// packages share one type with no import cycle.
+type ECHMode = netresolve.ECHMode
 
 const (
-	// ECHAuto uses ECH when the HTTPS RR provides it and falls back
-	// silently when it does not (spec §3).
-	ECHAuto ECHMode = iota
-	// ECHOn requires ECH to be fetched and accepted.
-	ECHOn
-	// ECHOff never looks up or offers ECH.
-	ECHOff
+	ECHAuto = netresolve.ECHAuto
+	ECHOn   = netresolve.ECHOn
+	ECHOff  = netresolve.ECHOff
 )
 
 // Policy is the process-wide transport hardening configuration. It is set

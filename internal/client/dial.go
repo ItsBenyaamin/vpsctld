@@ -13,6 +13,8 @@ import (
 	"os"
 	"strconv"
 
+	"vpscontroller/internal/client/browsertls"
+	"vpscontroller/internal/netresolve"
 	"vpscontroller/internal/pki"
 	"vpscontroller/internal/vault"
 )
@@ -104,7 +106,7 @@ func dialAddrs(ctx context.Context, p vault.Profile, connect string,
 		// dialTLS/DialWS wrap genuine identity failures with
 		// ErrServerIdentity (the x509 type itself is not in the chain —
 		// %v — so errors.Is is the reliable check).
-		if errors.Is(err, ErrServerIdentity) || isIdentityError(err) {
+		if errors.Is(err, ErrServerIdentity) || browsertls.IsIdentityError(err) {
 			// At the domain, keep walking: the direct IP may still be
 			// genuine (wsn design §3).
 			if addr == p.Host && addr != p.IP {
@@ -162,7 +164,7 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 		// choice, which exists for profile dials that match SAN to address.
 		lg.ServerName = identity
 		port := lg.Port
-		debugf("enroll dial %s:%d identity=%s", lg.Addr, port, identity)
+		netresolve.Debugf("enroll dial %s:%d identity=%s", lg.Addr, port, identity)
 		c, err := dialTLS(ctx, tlsDialOptions{
 			address:    lg.Addr,
 			serverName: lg.ServerName,
@@ -174,12 +176,12 @@ func DialEnroll(ctx context.Context, e *pki.EnrollFile, connect string) (io.Read
 			trustSystem: false,
 		})
 		if err == nil {
-			debugf("enroll dial %s:%d ok", addr, port)
+			netresolve.Debugf("enroll dial %s:%d ok", addr, port)
 			return c, nil
 		}
-		debugf("enroll dial %s:%d failed: %v", addr, port, err)
+		netresolve.Debugf("enroll dial %s:%d failed: %v", addr, port, err)
 		last, lastAddr = err, addr
-		if errors.Is(err, ErrServerIdentity) || isIdentityError(err) {
+		if errors.Is(err, ErrServerIdentity) || browsertls.IsIdentityError(err) {
 			// Same rule as dialAddrs (wsn design §3): terminal at the IP
 			// (or the shared single address) — unless the domain already
 			// failed identity in this walk, meaning the whole front is
@@ -258,7 +260,7 @@ func dialTLS(ctx context.Context, o tlsDialOptions) (io.ReadWriteCloser, error) 
 	defer cancel()
 	c, err := d.DialContext(dctx, "tcp", net.JoinHostPort(v4Addr(o.address), strconv.Itoa(o.port)))
 	if err != nil {
-		if isIdentityError(err) {
+		if browsertls.IsIdentityError(err) {
 			return nil, fmt.Errorf("%w: %w", ErrServerIdentity, err)
 		}
 		return nil, err
@@ -303,18 +305,6 @@ func clientTLSConfig(serverName string, verifyCA []byte, cert *tls.Certificate, 
 		cfg.Certificates = []tls.Certificate{*cert}
 	}
 	return cfg, nil
-}
-
-// isIdentityError reports whether the TLS failure is an identity mismatch
-// (wrong host / foreign CA) rather than a transport problem — the two are
-// never interchangeable (spec §7).
-func isIdentityError(err error) bool {
-	var (
-		ua x509.UnknownAuthorityError
-		he x509.HostnameError
-		ce x509.CertificateInvalidError
-	)
-	return errors.As(err, &ua) || errors.As(err, &he) || errors.As(err, &ce)
 }
 
 // dialFor opens a stream connection with the pair failover walk (no http —
