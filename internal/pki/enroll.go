@@ -32,7 +32,6 @@ type EnrollFile struct {
 	ReverseProxy   bool   `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
 	WSPath         string `json:"ws_path,omitempty"`       // WebSocket upgrade path (default /ws)
 	Port           int    `json:"port"`
-	Protocol       string `json:"protocol"`
 	ServerNoisePub []byte `json:"server_noise_pub"`
 	ServerVerifyCA []byte `json:"server_verify_ca_pem"`
 	Salt           []byte `json:"salt"`
@@ -104,8 +103,10 @@ func WriteEnrollFile(path string, e EnrollFile, passphrase string) error {
 }
 
 // ReadEnrollFile decrypts the enrollment file with the connection
-// passphrase and strict-decodes the payload (unknown fields rejected, the
-// version and ws path gated).
+// passphrase and decodes the payload (the version and ws path gated).
+// Unknown payload fields are ignored so older files written before a
+// field was retired (e.g. the former `protocol` key) still open; the
+// envelope itself stays strict-decoded below.
 func ReadEnrollFile(path, passphrase string) (*EnrollFile, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -133,7 +134,6 @@ func ReadEnrollFile(path, passphrase string) (*EnrollFile, error) {
 	}
 	var e EnrollFile
 	pdec := json.NewDecoder(bytes.NewReader(payload))
-	pdec.DisallowUnknownFields()
 	if err := pdec.Decode(&e); err != nil {
 		return nil, fmt.Errorf("enrollment file corrupt: %w", err)
 	}

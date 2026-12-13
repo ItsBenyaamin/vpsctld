@@ -151,7 +151,7 @@ func TestEnrollFileReemit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Host != "127.0.0.1" || e.Port != 443 || e.Protocol != "tcp" ||
+	if e.Host != "127.0.0.1" || e.Port != 443 ||
 		len(e.Salt) != 32 || len(e.ServerNoisePub) != 32 || len(e.ServerVerifyCA) == 0 {
 		t.Errorf("enroll fields wrong: %+v", e)
 	}

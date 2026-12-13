@@ -26,7 +26,6 @@ type InitOptions struct {
 	IP                  string // public IP (direct dial, no reverse proxy)
 	ReverseProxy        bool   // domain is reachable through nginx/etc
 	Bind                string
-	DefaultProtocol     string
 	WSPath              string
 	Port                int
 	MaxSessions         int
@@ -96,14 +95,6 @@ func validateInitOptions(o *InitOptions) error {
 	}
 	if o.Bind == "" {
 		o.Bind = "0.0.0.0"
-	}
-	if o.DefaultProtocol == "" {
-		o.DefaultProtocol = "tcp"
-	}
-	switch o.DefaultProtocol {
-	case "tcp", "ws", "grpc", "wsn", "http":
-	default:
-		return fmt.Errorf("--protocol %q is not a known protocol (tcp, ws, grpc, wsn, http)", o.DefaultProtocol)
 	}
 	if o.WSPath == "" {
 		o.WSPath = "/ws"
@@ -226,7 +217,6 @@ func persistInit(o InitOptions, passphrase string, m *initMaterial) (string, err
 			IP:                  o.IP,
 			ReverseProxy:        o.ReverseProxy,
 			Bind:                o.Bind,
-			DefaultProtocol:     o.DefaultProtocol,
 			WSPath:              o.WSPath,
 			Port:                o.Port,
 			MaxSessions:         o.MaxSessions,
@@ -250,7 +240,6 @@ func persistInit(o InitOptions, passphrase string, m *initMaterial) (string, err
 			ReverseProxy:   o.ReverseProxy,
 			WSPath:         o.WSPath,
 			Port:           o.Port,
-			Protocol:       o.DefaultProtocol,
 			ServerNoisePub: m.noisePriv.PublicKey().Bytes(),
 			ServerVerifyCA: pemEncodeDER(m.caCert.Raw),
 			Salt:           m.salt,

@@ -15,16 +15,14 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-// PacketCodec selects the AEAD used for one datagram direction. Both choices
-// use a 96-bit explicit nonce and a 16-byte tag, so rotating the codec never
-// changes the envelope.
+// PacketCodec identifies the AEAD used for one datagram direction in the
+// authenticated header. ChaCha20-Poly1305 (96-bit nonce, 16-byte tag) is the
+// only codec.
 type PacketCodec uint8
 
 const (
-	// CodecChaChaPoly is the default: ChaCha20-Poly1305.
+	// CodecChaChaPoly is ChaCha20-Poly1305.
 	CodecChaChaPoly PacketCodec = iota
-	// CodecAESGCM is the alternate: AES-256-GCM (needs the aesgcm build tag).
-	CodecAESGCM
 )
 
 // ErrCodecUnsupported reports a codec this binary cannot open.
@@ -63,8 +61,6 @@ func (c PacketCodec) String() string {
 	switch c {
 	case CodecChaChaPoly:
 		return "ChaChaPoly"
-	case CodecAESGCM:
-		return "AESGCM"
 	default:
 		return fmt.Sprintf("unknown(%d)", int(c))
 	}
@@ -90,8 +86,6 @@ func NewPacket(key []byte, codec PacketCodec) (*Packet, error) {
 	switch codec {
 	case CodecChaChaPoly:
 		ae, err = chacha20poly1305.New(key)
-	case CodecAESGCM:
-		ae, err = newAESGCMSealer(key)
 	default:
 		return nil, fmt.Errorf("%w: %d", ErrCodecUnsupported, codec)
 	}
@@ -99,16 +93,6 @@ func NewPacket(key []byte, codec PacketCodec) (*Packet, error) {
 		return nil, fmt.Errorf("noiseconn: %s: %w", codec, err)
 	}
 	return &Packet{codec: codec, ae: ae, nonce: make([]byte, nonceSize)}, nil
-}
-
-// newAESGCMSealer builds AES-256-GCM. The AES primitive is registered by the
-// aesgcm build-tagged file so a default build never links it.
-func newAESGCMSealer(key []byte) (cipher.AEAD, error) {
-	block, err := aesNewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCM(block)
 }
 
 // Codec reports the sealer's codec.
@@ -184,20 +168,4 @@ func (p *Packet) Open(frame []byte) (plaintext []byte, seq uint32, recvOff uint6
 		return nil, 0, 0, fmt.Errorf("noiseconn: pad length %d exceeds plaintext %d", padLen, len(pt))
 	}
 	return pt[:len(pt)-padLen], seq, recvOff, nil
-}
-
-// aesGCMCipherFunc is installed by the aesgcm build-tagged file.
-var aesGCMCipherFunc func(key []byte) (cipher.Block, error)
-
-// setAESGCMCipher installs the AES primitive without an import cycle.
-// Its only caller is packet_aesgcm.go, which carries //go:build aesgcm
-// (see the build-aesgcm Makefile target); in a default build this setter
-// is never called and newAESGCMSealer reports the codec unavailable.
-func setAESGCMCipher(f func(key []byte) (cipher.Block, error)) { aesGCMCipherFunc = f }
-
-func aesNewCipher(key []byte) (cipher.Block, error) {
-	if aesGCMCipherFunc == nil {
-		return nil, errors.New("noiseconn: aes-256-gcm unavailable — build with -tags aesgcm")
-	}
-	return aesGCMCipherFunc(key)
 }

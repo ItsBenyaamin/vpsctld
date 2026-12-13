@@ -63,7 +63,6 @@ sudo vpsctld init \
 | `--max-connections` | Concurrent pre-auth connections server-wide. Default `128`. |
 | `--max-connections-per-ip` | Concurrent pre-auth connections per non-loopback IP. Default `4` (loopback shares one bucket). |
 | `--max-handshakes` | Concurrent connections inside classification/handshake. Default `16`. |
-| `--protocol` | Stored in server config and the enrollment file, but the client never reads `EnrollFile.Protocol` — the walk always starts at the canonical order. All five listen regardless. |
 | `--gen-passphrase` | Generate and print a 24-character connection passphrase once (otherwise `init` prompts for one; minimum 16 characters). |
 | `--interactive` / `-i` | Interactive: prompt for every setting instead of flags. |
 | `--data-dir` | Data directory. Default `/etc/vpsctld`. Most other `vpsctld` commands accept it too. |
@@ -514,10 +513,10 @@ a leaked pairing code as full compromise of every enrolled device.
 On a path where something inspects or throttles the connection, the plain
 frame stream is the most recognizable part of a session. `--hardened` adds a
 second, authenticated layer inside the existing tunnel: every frame after the
-Ack is sealed with ChaCha20-Poly1305 (AES-256-GCM is available under the
-`aesgcm` build tag, see below), carries a random-length pad that is stripped before parsing, and is
-spaced by a token-bucket pacer. Keys come from the transport's own channel
-binding (the Noise handshake hash on `tcp`/`wsn`, a TLS exporter otherwise),
+Ack is sealed with ChaCha20-Poly1305, carries a random-length pad that is
+stripped before parsing, and is spaced by a token-bucket pacer. Keys come
+from the transport's own channel binding (the Noise handshake hash on
+`tcp`/`wsn`, a TLS exporter otherwise),
 so nothing new is exchanged on the wire.
 
 ```sh
@@ -537,17 +536,6 @@ To confirm from the client that a session really upgraded, set
 `VPSCTL_DEBUG=1`; the client prints `hardened framing hf1 active` on stderr
 once the switch is live. With hardening off, or on `ws`/`grpc`, the line is
 absent.
-
-**AES-256-GCM codec (`make build-aesgcm`).** The `aesgcm` build tag registers
-the AES-256-GCM primitive (`internal/noiseconn/packet_aesgcm.go`); `make
-build-aesgcm` builds both binaries with `-tags aesgcm`. The tag does **not**
-change the negotiated wire codec: `DefaultHardenedOptions` selects
-ChaCha20-Poly1305 on both ends regardless of the tag, so a tagged and an
-untagged build interoperate on the default path. A hardened packet carries
-its codec in the authenticated header and each end must be constructed with
-the same codec, so if the default codec is ever switched to AES-GCM, **both**
-ends must be built with the tag — an untagged end then fails to open packets
-(`aes-256-gcm unavailable — build with -tags aesgcm`).
 
 ### 10.1 Browser-grade transport hardening
 
@@ -655,12 +643,6 @@ govulncheck ./...
 ```
 
 Requires Go 1.27.1 (see `go.mod`).
-
-The live-network diagnostic tests in `internal/client` (`diag_test.go`,
-`identitydiag_test.go`, `sportdiag_test.go`) are quarantined behind the
-`diag` build tag and excluded from default test builds. Run them explicitly
-with `go test -tags diag ./internal/client/` (they also require
-`VPSCTL_DIAG=1` and a deployed server/vault; see the file headers).
 
 The gRPC tunnel service is generated from `internal/server/tunnel.proto`:
 

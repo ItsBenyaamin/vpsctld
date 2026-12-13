@@ -1,13 +1,7 @@
-.PHONY: build build-aesgcm test e2e fuzz lint clean clean-enroll
+.PHONY: build test e2e fuzz lint clean clean-enroll
 build:
 	go build -o bin/vpsctld ./cmd/vpsctld
 	go build -o bin/vpsctl ./cmd/vpsctl
-# AES-256-GCM hardened codec (see README "Hardened framing"). Both ends
-# must agree on the codec; the tag only registers the AES primitive, it
-# does not change the default wire codec (still ChaCha20-Poly1305).
-build-aesgcm:
-	go build -tags aesgcm -o bin/vpsctld ./cmd/vpsctld
-	go build -tags aesgcm -o bin/vpsctl ./cmd/vpsctl
 test:
 	go test -race ./...
 lint:

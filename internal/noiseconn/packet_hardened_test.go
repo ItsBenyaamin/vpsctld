@@ -2,6 +2,7 @@ package noiseconn
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 )
 
@@ -84,6 +85,11 @@ func TestHardenedPacketTamperRejected(t *testing.T) {
 }
 
 func TestHardenedPacketCodecMismatch(t *testing.T) {
+	// An unknown codec byte is refused at construction...
+	if _, err := NewPacket(testKey(t), PacketCodec(99)); !errors.Is(err, ErrCodecUnsupported) {
+		t.Fatalf("unknown codec err = %v, want ErrCodecUnsupported", err)
+	}
+	// ...and a frame carrying one fails to open.
 	chacha, err := NewPacket(testKey(t), CodecChaChaPoly)
 	if err != nil {
 		t.Fatal(err)
@@ -92,11 +98,9 @@ func TestHardenedPacketCodecMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := NewPacket(testKey(t), CodecAESGCM)
-	if err != nil {
-		t.Skip("aesgcm unavailable in this build")
-	}
-	if _, _, _, err := other.Open(frame); err == nil {
+	bad := append([]byte(nil), frame...)
+	bad[4] = 99 // codec byte in the authenticated header
+	if _, _, _, err := chacha.Open(bad); err == nil {
 		t.Fatal("expected codec mismatch error")
 	}
 }

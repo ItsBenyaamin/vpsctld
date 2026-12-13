@@ -154,7 +154,6 @@ type initSettings struct {
 	maxConns      int
 	maxConnsPerIP int
 	maxHandshakes int
-	protocol      string
 	genPass       bool
 	out           string
 	force         bool
@@ -205,9 +204,6 @@ func wizardInit(stdin io.Reader, out io.Writer, s initSettings) (initSettings, e
 		return s, err
 	}
 	if s.maxHandshakes, err = askLimit(br, out, "max concurrent handshakes", s.maxHandshakes); err != nil {
-		return s, err
-	}
-	if s.protocol, err = askLine(br, out, "starting protocol (tcp/ws/grpc/wsn/http)", s.protocol); err != nil {
 		return s, err
 	}
 	if s.genPass, err = askBool(br, out, "generate a passphrase for me?", s.genPass); err != nil {

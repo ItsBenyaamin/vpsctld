@@ -16,10 +16,10 @@ import (
 // that: whatever the flag defaults are must be what gets written.
 func TestInitInteractiveDefaults(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
-	// 15 prompts in order: data dir, domain, ip, reverse-proxy, port, bind,
-	// ws path, four limits, protocol, gen-passphrase, out, force — then the
+	// 14 prompts in order: data dir, domain, ip, reverse-proxy, port, bind,
+	// ws path, four limits, gen-passphrase, out, force — then the
 	// passphrase pair (which --gen-passphrase skips).
-	in := strings.NewReader(strings.Repeat("\n", 16))
+	in := strings.NewReader(strings.Repeat("\n", 15))
 	var out bytes.Buffer
 	if err := run([]string{
 		"init", "--data-dir", dir, "--host", "127.0.0.1", "--interactive", "--gen-passphrase",
@@ -51,7 +51,7 @@ func TestInitInteractiveDefaults(t *testing.T) {
 // -i is an alias for --interactive and must take the same path.
 func TestInitInteractiveShortAlias(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
-	in := strings.NewReader(strings.Repeat("\n", 16))
+	in := strings.NewReader(strings.Repeat("\n", 15))
 	var out bytes.Buffer
 	if err := run([]string{
 		"init", "--data-dir", dir, "--host", "127.0.0.1", "-i", "--gen-passphrase",
@@ -68,7 +68,7 @@ func TestInitInteractiveShortAlias(t *testing.T) {
 func TestInitInteractiveAnswerBeatsFlag(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	// data-dir(newline) then the domain answer, then newlines for the rest.
-	in := strings.NewReader("\nedge.example.com\n" + strings.Repeat("\n", 14))
+	in := strings.NewReader("\nedge.example.com\n" + strings.Repeat("\n", 13))
 	var out bytes.Buffer
 	if err := run([]string{
 		"init", "--data-dir", dir, "--host", "flag.example.com", "--interactive", "--gen-passphrase",

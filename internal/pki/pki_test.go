@@ -75,9 +75,6 @@ func TestInitEnrollFilePort(t *testing.T) {
 	if e.Port != 8443 {
 		t.Fatalf("port: tcp=%d, want 8443", e.Port)
 	}
-	if e.Protocol != "tcp" {
-		t.Fatalf("default protocol %q", e.Protocol)
-	}
 	if len(e.ServerNoisePub) != 32 || len(e.Salt) != 32 || !bytes.Contains(e.ServerVerifyCA, []byte("BEGIN CERTIFICATE")) {
 		t.Fatalf("enroll file incomplete: %+v", e)
 	}
@@ -349,7 +346,7 @@ func TestValidateHostRejectsBadSANs(t *testing.T) {
 	}
 }
 
-func TestInitRejectsBadHostAndProtocol(t *testing.T) {
+func TestInitRejectsBadHost(t *testing.T) {
 	dir := t.TempDir()
 	err := Init(InitOptions{DataDir: dir, Host: "*.example.com", Port: 443,
 		Passphrase: "correct horse battery"})
@@ -360,19 +357,6 @@ func TestInitRejectsBadHostAndProtocol(t *testing.T) {
 		Passphrase: "correct horse battery"})
 	if err == nil || !strings.Contains(err.Error(), "--host") {
 		t.Fatalf("malformed host err = %v, want --host rejection", err)
-	}
-	// Protocol allowlist: the wizard's free-text answer and the --protocol flag
-	// both land here, so an unknown protocol is refused before it reaches config.
-	err = Init(InitOptions{DataDir: dir, Host: "vps.example.com", Port: 443,
-		DefaultProtocol: "tc", Passphrase: "correct horse battery"})
-	if err == nil || !strings.Contains(err.Error(), "--protocol") {
-		t.Fatalf("bad protocol err = %v, want --protocol rejection", err)
-	}
-	// wsn is in the allowlist (cleartext Noise-WebSocket, wsn design).
-	wsnDir := t.TempDir()
-	if err := Init(InitOptions{DataDir: wsnDir, Host: "vps.example.com", Port: 443,
-		DefaultProtocol: "wsn", Passphrase: "correct horse battery"}); err != nil {
-		t.Fatalf("wsn protocol rejected: %v", err)
 	}
 }
 
