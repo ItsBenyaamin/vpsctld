@@ -54,34 +54,31 @@ func (s *syncState) view(m *model) string {
 	case syncOp:
 		return m.dialog(s.opSel.inner())
 	case syncAddr:
-		out := titleStyle.Render("sync — join") + "\n\n"
-		out += "  " + dimStyle.Render("operation: Join") + "\n\n"
+		out := dimStyle.Render("operation: Join") + "\n\n"
 		out += "remote addr (ip:port):\n"
-		out += "  " + s.input.View() + "\n"
+		out += s.input.View() + "\n"
 		out += "\n" + hintJoin(hint("Enter", "next"), hint("Esc", "back"))
-		return out
+		return panel("sync — join", out, m.panelWidth(), 0)
 	case syncCode:
-		out := titleStyle.Render("sync — join") + "\n\n"
-		out += "  " + dimStyle.Render("operation: Join") + "\n"
-		out += "  " + dimStyle.Render("addr: "+s.addr) + "\n\n"
+		out := dimStyle.Render("operation: Join") + "\n"
+		out += dimStyle.Render("addr: "+s.addr) + "\n\n"
 		out += "pairing code:\n"
-		out += "  " + s.input.View() + "\n"
+		out += s.input.View() + "\n"
 		if s.err != "" {
 			out += "\n" + errStyle.Render(s.err) + "\n"
 		}
 		out += "\n" + hintJoin(hint("Enter", "join"), hint("Esc", "back"))
-		return out
+		return panel("sync — join", out, m.panelWidth(), 0)
 	case syncServeConfirm:
-		out := titleStyle.Render("sync — serve") + "\n\n"
+		out := ""
 		out += "This listens on all network interfaces for up to 5 minutes and\n"
 		out += "offers your vault to anyone holding the one-time code.\n\n"
 		out += "Unplug from untrusted networks first. Start serving? [y/N] " + s.input.View() + "\n"
 		out += "\n" + hintJoin(hint("y", "serve"), hint("n/Esc", "cancel"))
-		return out
+		return panel("sync — serve", out, m.panelWidth(), 0)
 	case syncConfirm:
-		out := titleStyle.Render("sync — join") + "\n\n"
-		out += "  " + dimStyle.Render("operation: Join") + "\n"
-		out += "  " + dimStyle.Render("addr: "+s.addr) + "\n\n"
+		out := dimStyle.Render("operation: Join") + "\n"
+		out += dimStyle.Render("addr: "+s.addr) + "\n\n"
 		out += "diff:\n"
 		var b strings.Builder
 		for _, d := range s.diff.Details {
@@ -90,7 +87,7 @@ func (s *syncState) view(m *model) string {
 		out += b.String()
 		out += "\nmerge? [y/N] " + s.input.View() + "\n"
 		out += "\n" + hintJoin(hint("y", "merge"), hint("n/Esc", "cancel"))
-		return out
+		return panel("sync — join", out, m.panelWidth(), 0)
 	default: // syncServing
 		// No pane padding — the bare code line must match ^[0-9a-f]{32}$.
 		out := titleStyle.Render("sync — serve") + "\n\n"

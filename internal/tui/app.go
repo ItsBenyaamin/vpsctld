@@ -105,6 +105,15 @@ type model struct {
 	lastEsc        time.Time
 	sessEpoch      int // session generation counter (stale-async guard)
 
+	// Display-only activity tracking for the home dashboard: the last
+	// completed session/run this launch (transport pin, output bytes,
+	// duration) plus per-command output sizes for the sparkline.
+	lastTransport string
+	lastMode      string
+	lastBytes     int64
+	lastDuration  time.Duration
+	activityBytes []int64
+
 	// waiting funnels async results back into the tea loop; awaitMsg re-arms
 	// itself until a terminal msg (done/err) arrives.
 	waiting chan tea.Msg
@@ -346,7 +355,7 @@ func (m *model) updateGlobalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	// Sidebar keys when focused (not Boot, not sessionview — the dial
 	// dialog and live shell keep content focus). A hidden sidebar consumes
 	// no nav keys: acting on an invisible cursor is a footgun.
-	if !m.contentFocused && m.sidebarVisible && canNav {
+	if !m.contentFocused && m.sidebarShown() && canNav {
 		switch msg.Type {
 		case tea.KeyUp:
 			if m.sidebarCursor > 0 {
@@ -406,8 +415,39 @@ func (m *model) View() string {
 	return m.layout(content)
 }
 
+// sidebarTotalW is the rendered width of the sidebar nav panel
+// (panel borders + padding included).
+const sidebarTotalW = 30
+
+// sidebarShown is the effective sidebar visibility: the user's Ctrl+B
+// toggle AND a terminal wide enough to afford it (≥60 cols; below that
+// the sidebar auto-hides per DESIGN.md small-terminal rules). An
+// unknown size (width 0, unit tests) keeps the toggled state.
+func (m *model) sidebarShown() bool {
+	if m.width >= 1 && m.width < 60 {
+		return false
+	}
+	return m.sidebarVisible
+}
+
+// smallTerminal reports a cramped terminal: reduced padding, stacked
+// home panels, auto-hidden sidebar.
+func (m *model) smallTerminal() bool {
+	return (m.width >= 1 && m.width < 60) || (m.height >= 1 && m.height < 15)
+}
+
+// contentPad is the content pane's horizontal padding total (both sides)
+// for the current terminal size.
+func (m *model) contentPad() int {
+	if m.smallTerminal() {
+		return 2
+	}
+	return 4
+}
+
 // layout joins the sidebar and content pane and appends the status bar.
-// When the sidebar is hidden (Ctrl+B), content takes the full width.
+// When the sidebar is hidden (Ctrl+B or auto-hidden), content takes the
+// full width.
 func (m *model) layout(content string) string {
 	h := m.height - 1 // one row for the status bar
 	if h < 1 {
@@ -417,21 +457,22 @@ func (m *model) layout(content string) string {
 	if w < 1 {
 		w = 80
 	}
+	contentStyle := lipgloss.NewStyle().Width(w).Height(h)
+	if m.smallTerminal() {
+		contentStyle = contentStyle.Padding(0, 1)
+	} else {
+		contentStyle = contentStyle.Padding(1, 2)
+	}
+	if !m.sidebarShown() {
+		return lipgloss.NewStyle().Width(w).Height(h).Render(contentStyle.Render(content)) + "\n" + m.statusBar()
+	}
 	side := m.sidebar()
 	sideW := lipgloss.Width(side)
 	if sideW >= w {
 		sideW = w - 1
 	}
-	contentW := w - sideW
-	if !m.sidebarVisible {
-		contentW = w
-	}
-
-	contentStyle := lipgloss.NewStyle().Width(contentW).Height(h).Padding(1, 2)
+	contentStyle = contentStyle.Width(w - sideW)
 	body := lipgloss.JoinHorizontal(lipgloss.Top, side, contentStyle.Render(content))
-	if !m.sidebarVisible {
-		body = contentStyle.Render(content)
-	}
 	return lipgloss.NewStyle().Width(w).Height(h).Render(body) + "\n" + m.statusBar()
 }
 
@@ -532,29 +573,53 @@ func (m *model) activateNav(idx int) (tea.Model, tea.Cmd) {
 
 func (m *model) sidebar() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("vpsctl") + "\n\n")
 	for i, item := range navItems {
 		label := "  " + item.label
 		if item.digit != 0 {
 			label = fmt.Sprintf("  %c %s", item.digit, item.label)
 		}
 		switch {
-		case i == m.sidebarCursor && item.label == "Quit":
-			b.WriteString(quitSelStyle.Render(">"+label[1:]) + "\n")
 		case i == m.sidebarCursor:
-			b.WriteString(selStyle.Render(">"+label[1:]) + "\n")
+			// Selection bar (selBg full inner width) + ▸ marker — never
+			// color alone. Quit keeps the bar; its label stays readable.
+			b.WriteString(selBar("▸"+label[1:], sidebarTotalW-4) + "\n")
 		case item.label == "Quit":
 			b.WriteString(quitStyle.Render(label) + "\n")
 		default:
 			b.WriteString(label + "\n")
 		}
 	}
-	b.WriteString("\n" + hintJoin(hint("↑↓", "select"), hint("Enter", "open")))
+	b.WriteString("\n" + hint("↑↓", "select") + "\n" + hint("Enter", "open") + "\n" + hint("←/→", "profile"))
 	h := m.height - 1
 	if h < 4 {
 		h = 4
 	}
-	return sidebarStyle.Height(h).Render(b.String())
+	return panel("vpsctl", b.String(), sidebarTotalW, h)
+}
+
+// pageLabel is the status-bar page name.
+func (m *model) pageLabel() string {
+	switch m.page {
+	case pageBoot:
+		return "boot"
+	case pageHome:
+		return "home"
+	case pageProfiles:
+		return "profiles"
+	case pageSessionView:
+		return "session"
+	case pageCommands:
+		return "commands"
+	case pageFiles:
+		return "files"
+	case pageSync:
+		return "sync"
+	case pageVault:
+		return "vault"
+	case pageSettings:
+		return "settings"
+	}
+	return "?"
 }
 
 func (m *model) statusBar() string {
@@ -569,11 +634,57 @@ func (m *model) statusBar() string {
 	if m.contentFocused {
 		focus = "content"
 	}
-	s := fmt.Sprintf("%s · %s · vault unlocked", name, focus)
+	left := fmt.Sprintf("%s · %s · %s · vault unlocked", m.pageLabel(), name, focus)
+	center := ""
 	if m.notice != "" {
-		s += "  |  " + display.Text(m.notice)
+		center = display.Text(m.notice)
 	}
-	return m.statusBarWidth(s)
+	right := "Ctrl+B sidebar · Esc back"
+	return m.statusBarWidth(statusLine(left, center, right, m.effectiveWidth()))
+}
+
+// effectiveWidth is the terminal width with the 80-col fallback used by
+// layout/statusBarWidth when no size has been reported yet.
+func (m *model) effectiveWidth() int {
+	if m.width < 1 {
+		return 80
+	}
+	return m.width
+}
+
+// statusLine composes the inverse status strip: left page/profile,
+// centered transient notice, right key hints. The statusStyle padding
+// (1 cell each side) is accounted for; on narrow widths the notice
+// drops to a plain join rather than overflowing.
+func statusLine(left, center, right string, w int) string {
+	inner := w - 2 // statusStyle padding
+	if inner < 10 {
+		inner = 10
+	}
+	if center == "" {
+		rw := lipgloss.Width(right)
+		if lipgloss.Width(left)+2+rw > inner {
+			// Too narrow for hints: keep page/profile intact.
+			return padRight(truncatePlain(left, inner), inner)
+		}
+		return padRight(left, inner-rw) + right
+	}
+	lw, cw, rw := lipgloss.Width(left), lipgloss.Width(center), lipgloss.Width(right)
+	if lw+cw+rw+2 > inner {
+		// No room for three zones: left + notice, hints truncated away.
+		s := left + "  |  " + center
+		if lipgloss.Width(s) > inner {
+			s = truncatePlain(s, inner)
+		}
+		return padRight(s, inner)
+	}
+	cx := (inner - cw) / 2
+	if cx < lw+1 {
+		cx = lw + 1
+	}
+	s := padRight(left, cx) + center
+	s = padRight(s, inner-rw) + right
+	return s
 }
 
 // statusBarWidth renders the status line across the full terminal width
@@ -595,16 +706,19 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// paneSize returns the content pane's inner dimensions: sidebar (40+1 when
-// shown), content padding (2+2) and the status bar (1) subtracted. Used to
-// fit REPL output and to center dialogs.
+// paneSize returns the content pane's inner dimensions: sidebar
+// (sidebarTotalW when shown), content padding and the status bar (1)
+// subtracted. Used to fit REPL output and to center dialogs.
 func (m *model) paneSize() (cols, rows int) {
-	side := 41
-	if !m.sidebarVisible {
-		side = 0
+	side := 0
+	if m.sidebarShown() {
+		side = sidebarTotalW
 	}
-	cols = m.width - side - 4
+	cols = m.width - side - m.contentPad()
 	rows = m.height - 3
+	if m.smallTerminal() {
+		rows = m.height - 1
+	}
 	if cols < 20 {
 		cols = 20
 	}
@@ -612,6 +726,16 @@ func (m *model) paneSize() (cols, rows int) {
 		rows = 5
 	}
 	return cols, rows
+}
+
+// panelWidth is the width for a full-content panel: the pane width, or 0
+// (natural width) when no terminal size is known yet (unit tests).
+func (m *model) panelWidth() int {
+	if m.width < 1 {
+		return 0
+	}
+	cols, _ := m.paneSize()
+	return cols
 }
 
 // dialog centers content in a bordered box in the middle of the content

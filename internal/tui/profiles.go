@@ -51,7 +51,7 @@ func (s *profilesState) view(m *model) string {
 	if s.deleteModal {
 		return m.dialog(s.deleteSel.inner())
 	}
-	out := titleStyle.Render("profiles") + "\n\n"
+	out := ""
 	if s.wizard {
 		out += "step " + strconv.Itoa(s.pos) + "/" + strconv.Itoa(s.total) + "\n"
 		switch s.step {
@@ -73,27 +73,38 @@ func (s *profilesState) view(m *model) string {
 		if s.err != "" {
 			out += errStyle.Render(s.err) + "\n"
 		}
-		return out
+		return panel("profiles — enroll", strings.TrimSuffix(out, "\n"), m.panelWidth(), 0)
 	}
 	if m.store == nil {
 		out += dimStyle.Render("(vault locked)") + "\n"
-		return out
+		return panel("profiles", strings.TrimSuffix(out, "\n"), m.panelWidth(), 0)
 	}
 	d := m.store.Data()
 	if len(d.Profiles) == 0 {
 		out += dimStyle.Render("(no profiles — press a to enroll one)") + "\n"
+		out += dimStyle.Render("Enrollment needs a client.enroll file from the server (vpsctld init).") + "\n"
 	}
+	innerW := m.panelWidth() - 4
 	for i, p := range d.Profiles {
 		active := p.Name == d.Settings.DefaultProfile || p.ID == d.Settings.DefaultProfile
-		rest := "  " + dimStyle.Render(orDash(dialTarget(p, "")))
+		name := display.Text(p.Name)
+		marker := "  "
+		if active {
+			marker = "★ "
+		}
+		rest := "  " + dimStyle.Render(orDash(display.Text(dialTarget(p, ""))))
 		if active {
 			rest += "  " + dimStyle.Render("(active)")
 		}
+		row := marker + name + rest
 		if i == s.cursor {
-			out += selStyle.Render("> "+p.Name) + rest + "\n"
-		} else {
-			out += "  " + p.Name + rest + "\n"
+			if innerW > 0 {
+				row = selBar("▸ "+name+rest, innerW)
+			} else {
+				row = selStyle.Render("▸ "+name) + rest
+			}
 		}
+		out += row + "\n"
 	}
 	out += "\n" + hintJoin(
 		hint("↑/↓", "move"),
@@ -103,7 +114,7 @@ func (s *profilesState) view(m *model) string {
 		hint("d", "delete"),
 		hint("Esc", "back"),
 	)
-	return out
+	return panel("profiles", strings.TrimSuffix(out, "\n"), m.panelWidth(), 0)
 }
 
 func (m *model) updateProfiles(msg tea.Msg) (tea.Model, tea.Cmd) {

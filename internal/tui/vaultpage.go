@@ -2,6 +2,7 @@ package tui
 
 import (
 	"os"
+	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -34,46 +35,46 @@ func (s *vaultState) view(m *model) string {
 	if s.step == vaultOp {
 		return m.dialog(s.opSel.inner())
 	}
-	out := titleStyle.Render("vault") + "\n\n"
+	out := ""
 	// Stacked completed steps under the operation choice.
-	out += "  " + dimStyle.Render("operation: "+s.op) + "\n"
+	out += dimStyle.Render("operation: "+s.op) + "\n"
 	if s.op == "Change password" {
 		if s.step > vaultPass {
-			out += "  " + dimStyle.Render("new passphrase: ••••••••") + "\n"
+			out += dimStyle.Render("new passphrase: ••••••••") + "\n"
 			out += "\n"
 			out += "confirm new passphrase:\n"
-			out += "  " + s.input.View() + "\n"
+			out += s.input.View() + "\n"
 		} else {
 			out += "\n"
 			out += "new passphrase:\n"
-			out += "  " + s.input.View() + "\n"
+			out += s.input.View() + "\n"
 		}
 		if s.err != "" {
 			out += "\n" + errStyle.Render(s.err) + "\n"
 		}
 		out += "\n" + hintJoin(hint("Enter", "next"), hint("Esc", "back"))
-		return out
+		return panel("vault", strings.TrimSuffix(out, "\n"), m.panelWidth(), 0)
 	}
 	if s.step > vaultPath {
-		out += "  " + dimStyle.Render("path: "+s.path) + "\n"
+		out += dimStyle.Render("path: "+s.path) + "\n"
 	} else {
 		out += "\n"
 		out += "path:\n"
-		out += "  " + s.input.View() + "\n"
+		out += s.input.View() + "\n"
 		if sugg := m.pathSuggestLine(); sugg != "" {
 			out += sugg + "\n"
 		}
 	}
 	if s.step > vaultPass {
 		// Confirm step (export): show masked pass, live confirm input.
-		out += "  " + dimStyle.Render("passphrase: ••••••••") + "\n"
+		out += dimStyle.Render("passphrase: ••••••••") + "\n"
 		out += "\n"
 		out += "confirm passphrase:\n"
-		out += "  " + s.input.View() + "\n"
+		out += s.input.View() + "\n"
 	} else if s.step == vaultPass {
 		out += "\n"
 		out += "passphrase:\n"
-		out += "  " + s.input.View() + "\n"
+		out += s.input.View() + "\n"
 	}
 	if s.err != "" {
 		out += "\n" + errStyle.Render(s.err) + "\n"
@@ -83,7 +84,7 @@ func (s *vaultState) view(m *model) string {
 		hints = append(hints, hint("Tab", "complete"))
 	}
 	out += "\n" + hintJoin(hints...)
-	return out
+	return panel("vault", strings.TrimSuffix(out, "\n"), m.panelWidth(), 0)
 }
 
 // beginVault resets the wizard to the operation select.

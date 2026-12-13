@@ -144,10 +144,10 @@ func (m *model) profileInner() string {
 		return out
 	}
 	row := func(label, value string) string {
-		return labelStyle.Render(fmt.Sprintf("%-14s", label)) + valueStyle.Render(display.Text(value)) + "\n"
+		return kvRow(label, display.Text(value)) + "\n"
 	}
 	out += row("Name", p.Name)
-	out += row("Host", orDash(p.Host)+"  "+dimStyle.Render("(cert identity)"))
+	out += labelStyle.Render(fmt.Sprintf("%-10s", "Host")) + " " + valueStyle.Render(display.Text(orDash(p.Host))) + "  " + dimStyle.Render("(cert identity)") + "\n"
 	out += row("Serial", orDash(p.AuthorizedSerial))
 	out += "\n"
 	var b strings.Builder
@@ -155,7 +155,7 @@ func (m *model) profileInner() string {
 		value := display.Text(editValue(p, i))
 		line := fmt.Sprintf("%-14s%s", e.label, value)
 		if i == m.settings.profile.cursor {
-			b.WriteString(selStyle.Render("> "+line) + "\n")
+			b.WriteString(selBar("▸ "+line, 48) + "\n")
 		} else {
 			b.WriteString("  " + labelStyle.Render(fmt.Sprintf("%-14s", e.label)) + valueStyle.Render(value) + "\n")
 		}
@@ -195,14 +195,14 @@ func (m *model) dnsInner() string {
 		value := display.Text(editDNSValue(s, i))
 		line := fmt.Sprintf("%-18s%s", f.label, value)
 		if i == m.settings.dns.cursor {
-			b.WriteString(selStyle.Render("> "+line) + "\n")
+			b.WriteString(selBar("▸ "+line, 64) + "\n")
 		} else {
 			b.WriteString("  " + labelStyle.Render(fmt.Sprintf("%-18s", f.label)) + valueStyle.Render(value) + "\n")
 		}
 	}
 	test := "Test resolution"
 	if m.settings.dns.cursor == testDNSIndex() {
-		b.WriteString(selStyle.Render("> "+test) + "\n")
+		b.WriteString(selBar("▸ "+test, 64) + "\n")
 	} else {
 		b.WriteString("  " + test + "\n")
 	}

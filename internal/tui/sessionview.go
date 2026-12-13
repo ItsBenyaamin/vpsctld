@@ -90,6 +90,10 @@ type sessionViewState struct {
 	// Disconnect confirm (ctrl+c inside a session).
 	disconnectModal bool
 	disconnectSel   selectState
+
+	// startedAt stamps this session's begin (display only: header
+	// elapsed + home activity duration). Zero in hand-built states.
+	startedAt time.Time
 }
 
 // sendWaitTerminal posts a TERMINAL message (connect/entry/handover done)
@@ -154,12 +158,45 @@ func (s *sessionViewState) modeLabel() string {
 	return "run"
 }
 
-// header is the fixed top block: title + the hint row (hints live at
-// the top of run/shell screens). Ctrl+] is the only key the TUI can act on
-// while the terminal is handed over — it must be visible.
-func (s *sessionViewState) header() string {
-	return titleStyle.Render("session — "+s.modeLabel()) + "\n" +
-		hintJoin(hint("Esc", "back"), hint("Ctrl+]", "detach")) + "\n\n"
+// header is the fixed top block inside the session panel: title, a
+// profile · transport · state meta line, and the hint row. Ctrl+] is
+// the only key the TUI can act on while the terminal is handed over —
+// it must be visible.
+func (s *sessionViewState) header(m *model) string {
+	profile, transport := "-", s.transportLabel(m)
+	if p, ok := m.selectedProfile(); ok {
+		profile = p.Name
+	}
+	state := "idle"
+	switch s.connState {
+	case connConnecting:
+		state = "connecting…"
+	case connConnected:
+		state = "connected"
+	case connDisconnected:
+		state = "disconnected"
+	case connFailed:
+		state = "failed"
+	}
+	elapsed := ""
+	if !s.startedAt.IsZero() && s.connState == connConnected {
+		elapsed = " · " + time.Since(s.startedAt).Round(time.Second).String()
+	}
+	// The panel title already says "session — <mode>"; don't repeat it.
+	return dimStyle.Render(profile+" · "+transport+" · "+state+elapsed) + "\n" +
+		hintJoin(hint("Esc", "back"), hint("Ctrl+]", "detach"))
+}
+
+// transportLabel is the effective protocol for this session: the dial
+// pin, else the profile mandate, else the auto ladder.
+func (s *sessionViewState) transportLabel(m *model) string {
+	if s.pin != "" {
+		return s.pin
+	}
+	if p, ok := m.selectedProfile(); ok && p.PinnedProto() != "" {
+		return p.PinnedProto()
+	}
+	return "auto"
 }
 
 // wrapErr breaks an error into lines of at most width cells. A failed walk
@@ -271,13 +308,55 @@ func (s *sessionViewState) view(m *model) string {
 		}
 	}
 	// Run mode has a REPL input line; shell mode never shows one — the
-	// real terminal is the input (handover), not a textinput.
+	// real terminal is the input (handover), not a textinput. The input
+	// is pinned to the panel bottom; the body above it is tail-fitted.
+	header := s.header(m)
+	inputLine := ""
 	if s.mode != svShell && s.connState != connConnecting {
-		b.WriteString(s.input.View())
+		inputLine = s.input.View()
 	}
-	// Tail-fit the body so the prompt stays visible in a small pane; the
-	// header (title + hints) is always rendered.
-	return s.header() + splitTail(b.String(), rows-3)
+	if m.width < 1 && m.height < 1 {
+		body := splitTail(b.String(), rows-3)
+		if inputLine != "" {
+			body += inputLine
+		}
+		return header + "\n\n" + body
+	}
+	innerH := rows - 2
+	headerLines := strings.Count(header, "\n") + 1
+	bodyLines := b.String()
+	avail := innerH - headerLines - 1 // separator line below the header
+	if inputLine != "" {
+		avail-- // input slot pinned at the panel bottom
+	}
+	if avail < 0 {
+		avail = 0
+	}
+	bodyLines = splitTail(bodyLines, avail)
+	bodyLines = strings.TrimSuffix(bodyLines, "\n")
+	used := headerLines + 1
+	if bodyLines != "" {
+		used += strings.Count(bodyLines, "\n") + 1
+	}
+	if inputLine != "" {
+		used++
+	}
+	// used counts the separator line; the emitted text has one fewer
+	// (header and body join directly), so filler needs +1 to land the
+	// input exactly on the panel's last inner line.
+	filler := innerH - used + 1
+	if filler < 0 {
+		filler = 0
+	}
+	full := header + "\n"
+	if bodyLines != "" {
+		full += bodyLines + "\n"
+	}
+	full += strings.Repeat("\n", filler)
+	if inputLine != "" {
+		full += inputLine
+	}
+	return panel("session — "+s.modeLabel(), full, cols, rows)
 }
 
 func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -354,6 +433,7 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Success — connected (run reconnects implicitly per command).
 		m.view.connState = connConnected
 		m.view.connLogs = nil
+		m.recordActivity(int64(len(e.sink.Bytes())))
 		return m, nil
 	case handoverDoneMsg:
 		if msg.epoch != m.view.epoch {
@@ -383,6 +463,7 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.view.connState = connDisconnected
 		m.view.connLogs = nil
 		m.view.connErr = ""
+		m.recordActivity(int64(len(msg.output)))
 		// The raw shell wrote to the real terminal; wipe its output and
 		// re-sync the size so no stale frame survives the restore.
 		return m, m.redrawCmd()
@@ -430,6 +511,19 @@ func (m *model) updateSessionView(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	return m, nil
+}
+
+// recordActivity notes a completed command/handover for the home
+// dashboard (display only): transport in effect, output bytes, and the
+// session duration so far.
+func (m *model) recordActivity(outBytes int64) {
+	m.lastMode = m.view.modeLabel()
+	m.lastTransport = m.view.transportLabel(m)
+	m.lastBytes = outBytes
+	if !m.view.startedAt.IsZero() {
+		m.lastDuration = time.Since(m.view.startedAt)
+	}
+	m.activityBytes = append(m.activityBytes, outBytes)
 }
 
 // submitREPL runs the typed command. A disconnected shell probes first
@@ -804,7 +898,7 @@ func (m *model) beginSessionView(mode svMode) tea.Cmd {
 	m.sessEpoch++
 	in := newInput("", false)
 	in.Prompt = "$ "
-	m.view = sessionViewState{mode: mode, epoch: m.sessEpoch, input: in}
+	m.view = sessionViewState{mode: mode, epoch: m.sessEpoch, input: in, startedAt: time.Now()}
 	m.page = pageSessionView
 	m.contentFocused = true
 	m.pageErr = ""

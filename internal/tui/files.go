@@ -62,6 +62,12 @@ type filesState struct {
 	started   time.Time
 	err       string // failure reason shown on the result screen
 
+	// Throughput samples (bytes/sec between progress updates) feeding
+	// the transfer sparkline — display only, computed from real deltas.
+	samples      []float64
+	lastSampleAt time.Time
+	lastBytes    int64
+
 	// ctx/cancel scope the running zip/transfer: abandoning the page
 	// or closing the app cancels the context instead of leaving an
 	// uncancellable context.Background transfer running behind the UI.
@@ -95,75 +101,84 @@ func (s *filesState) transferCtx() context.Context {
 
 func (s *filesState) view(m *model) string {
 	cols, _ := m.paneSize()
+	pw := m.panelWidth()
+	innerW := cols - 4
+	if pw == 0 {
+		innerW = 60
+	}
 	switch s.step {
 	case filesDir:
 		return m.dialog(s.dirSel.inner())
 	case filesLocal:
-		out := titleStyle.Render("files — upload") + "\n\n"
-		out += "  " + dimStyle.Render("direction: Upload") + "\n\n"
+		out := dimStyle.Render("direction: Upload") + "\n\n"
 		out += "Enter file or folder path on your device:\n"
-		out += "  " + s.input.View() + "\n"
+		out += s.input.View() + "\n"
 		if sugg := m.pathSuggestLine(); sugg != "" {
 			out += sugg + "\n"
 		}
 		out += "\n" + hintJoin(hint("Enter", "next"), hint("Esc", "back"), hint("Tab", "complete"))
-		return out
+		return panel("files — upload", out, pw, 0)
 	case filesFolderAsk:
-		out := titleStyle.Render("files — upload") + "\n\n"
-		out += "  " + valueStyle.Render(s.localPath) + "\n"
-		out += "  " + dimStyle.Render("is a folder — it cannot be sent as a plain file.") + "\n\n"
-		out += "  " + dimStyle.Render("Zip it here, send one archive, and extract it on the") + "\n"
-		out += "  " + dimStyle.Render("server into a folder with the same name?") + "\n\n"
+		out := valueStyle.Render(s.localPath) + "\n"
+		out += dimStyle.Render("is a folder — it cannot be sent as a plain file.") + "\n\n"
+		out += dimStyle.Render("Zip it here, send one archive, and extract it on the") + "\n"
+		out += dimStyle.Render("server into a folder with the same name?") + "\n\n"
+		optW := innerW
+		if pw == 0 {
+			optW = 0
+			for _, o := range s.folderSel.options {
+				optW = max(optW, len(o)+2)
+			}
+		}
 		for i, opt := range s.folderSel.options {
 			if i == s.folderSel.cursor {
-				out += "  " + selStyle.Render("> "+opt) + "\n"
+				out += selBar("▸ "+opt, optW) + "\n"
 			} else {
 				out += "  " + opt + "\n"
 			}
 		}
 		out += "\n" + hintJoin(hint("↑/↓", "move"), hint("Enter", "select"), hint("Esc", "back"))
-		return out
+		return panel("files — upload", out, pw, 0)
 	case filesRemoteDest:
 		what := "file name"
 		if s.folder {
 			what = "folder name"
 		}
-		out := titleStyle.Render("files — upload") + "\n\n"
-		out += "  " + dimStyle.Render("direction: Upload") + "\n"
-		out += "  " + dimStyle.Render("local: "+s.localPath) + "\n\n"
+		out := dimStyle.Render("direction: Upload") + "\n"
+		out += dimStyle.Render("local: "+s.localPath) + "\n\n"
 		out += "Enter the destination on remote (a folder keeps the " + what + "):\n"
-		out += "  " + s.input.View() + "\n"
+		out += s.input.View() + "\n"
 		out += "\n" + hintJoin(hint("Enter", "transfer"), hint("Esc", "back"))
-		return out
+		return panel("files — upload", out, pw, 0)
 	case filesRemoteSrc:
-		out := titleStyle.Render("files — download") + "\n\n"
-		out += "  " + dimStyle.Render("direction: Download") + "\n\n"
+		out := dimStyle.Render("direction: Download") + "\n\n"
 		out += "Enter file or folder path on the remote:\n"
-		out += "  " + s.input.View() + "\n"
+		out += s.input.View() + "\n"
 		out += "\n" + hintJoin(hint("Enter", "transfer"), hint("Esc", "back"))
-		return out
+		return panel("files — download", out, pw, 0)
 	case filesBusy:
-		out := titleStyle.Render("files — "+s.dirLabel()) + "\n\n"
-		out += "  " + dimStyle.Render("local: "+s.local) + "\n"
-		out += "  " + dimStyle.Render("remote: "+s.remote) + "\n\n"
+		out := dimStyle.Render("local: "+s.local) + "\n"
+		out += dimStyle.Render("remote: "+s.remote) + "\n\n"
 		for _, l := range s.visibleLogs() {
-			out += "  " + dimStyle.Render(wrapErr(l, cols)) + "\n"
+			out += dimStyle.Render(wrapErr(l, innerW)) + "\n"
 		}
 		if s.phase != "" {
-			out += "\n  " + valueStyle.Render(s.phase+"…") + "\n"
+			out += "\n" + valueStyle.Render(s.phase+"…") + "\n"
 		}
 		out += "\n" + progressLine(s.progDone, s.progTotal, s.started, m.progressWidth()) + "\n"
+		if len(s.samples) > 0 {
+			out += labelStyle.Render("rate ") + sparkline(s.samples, max(8, innerW-6)) + "\n"
+		}
 		out += "\n" + hintJoin(hint("…", "transferring — please wait"))
-		return out
+		return panel("files — "+s.dirLabel(), out, pw, 0)
 	case filesConflict:
 		return m.dialog(s.conflict.inner())
 	default: // filesDone
-		out := titleStyle.Render("files — "+s.dirLabel()) + "\n\n"
-		out += "  " + dimStyle.Render("local: "+s.local) + "\n"
-		out += "  " + dimStyle.Render("remote: "+s.remote) + "\n\n"
+		out := dimStyle.Render("local: "+s.local) + "\n"
+		out += dimStyle.Render("remote: "+s.remote) + "\n\n"
 		if s.err != "" {
 			out += errStyle.Render("transfer failed") + "\n"
-			out += errStyle.Render(wrapErr(s.err, cols)) + "\n"
+			out += errStyle.Render(wrapErr(s.err, innerW)) + "\n"
 		} else {
 			out += progressLine(s.progTotal, s.progTotal, s.started, m.progressWidth()) + "\n"
 			what := "sha256 verified"
@@ -174,7 +189,7 @@ func (s *filesState) view(m *model) string {
 				dimStyle.Render("in "+time.Since(s.started).Round(100*time.Millisecond).String()) + "\n"
 		}
 		out += "\n" + hintJoin(hint("Enter", "done"), hint("Esc", "done"))
-		return out
+		return panel("files — "+s.dirLabel(), out, pw, 0)
 	}
 }
 
@@ -245,7 +260,21 @@ func (m *model) updateFiles(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.files.phase != msg.phase {
 				m.files.phase = msg.phase
 				m.files.started = time.Now() // the rate is per phase
+				m.files.samples = nil
+				m.files.lastSampleAt = time.Time{}
 			}
+			now := time.Now()
+			if !m.files.lastSampleAt.IsZero() {
+				if dt := now.Sub(m.files.lastSampleAt).Seconds(); dt > 0 {
+					rate := float64(msg.done-m.files.lastBytes) / dt
+					if rate < 0 {
+						rate = 0
+					}
+					m.files.samples = append(m.files.samples, rate)
+				}
+			}
+			m.files.lastSampleAt = now
+			m.files.lastBytes = msg.done
 			m.files.progDone, m.files.progTotal = msg.done, msg.total
 		}
 		return m, m.awaitMsg()
@@ -565,6 +594,9 @@ func (m *model) startTransfer(upload bool) (tea.Model, tea.Cmd) {
 	m.files.archFiles = 0
 	m.files.progDone, m.files.progTotal = 0, 0
 	m.files.started = time.Now()
+	m.files.samples = nil
+	m.files.lastSampleAt = time.Time{}
+	m.files.lastBytes = 0
 	local, remote := m.transferPaths(upload)
 	m.files.local, m.files.remote = local, remote
 	switch transferCmdKind(upload, m.files.folder) {
@@ -692,8 +724,10 @@ func (m *model) progressWidth() int {
 	return w
 }
 
-// progressLine renders a bar plus percentage, byte counts and the average
-// rate: "██████████░░░░░░░░░░ 50% 10.0/20.0 MiB 8.1 MiB/s".
+// progressLine renders the transfer gauge (bubbles/progress via gauge)
+// plus percentage, byte counts and the average rate:
+// "██████████░░░░░░░░░░ 50% 10.0/20.0 MiB 8.1 MiB/s". The bar is capped
+// at 48 cells; an unknown total degrades to a byte count.
 func progressLine(done, total int64, started time.Time, width int) string {
 	if total <= 0 {
 		return valueStyle.Render(humanBytes(done)) + dimStyle.Render(" transferred")
@@ -717,16 +751,7 @@ func progressLine(done, total int64, started time.Time, width int) string {
 	if barW > 48 {
 		barW = 48
 	}
-	filled := int(int64(barW) * done / total)
-	if filled > barW {
-		filled = barW
-	}
-	if filled < 0 {
-		filled = 0
-	}
-	bar := valueStyle.Render(strings.Repeat("█", filled)) +
-		dimStyle.Render(strings.Repeat("░", barW-filled))
-	return bar + dimStyle.Render(label)
+	return gaugeBar(float64(done)/float64(total), barW) + dimStyle.Render(label)
 }
 
 // humanBytes renders a byte count in binary units (B / KiB / MiB / …).

@@ -16,7 +16,8 @@ type bootState struct {
 	err   string
 }
 
-// view renders the full-screen unlock page: no border, full width/height.
+// view renders the full-screen unlock page: a framed panel centered on
+// the screen with the password prompt tokenized.
 func (s *bootState) view(w, h int) string {
 	if w < 1 {
 		w = 80
@@ -24,12 +25,24 @@ func (s *bootState) view(w, h int) string {
 	if h < 1 {
 		h = 24
 	}
-	out := titleStyle.Render("vpsctl") + "\n\n"
-	out += "vault password: " + s.input.View() + "\n"
+	out := "vault password: " + s.input.View() + "\n"
 	if s.err != "" {
 		out += errStyle.Render(s.err) + "\n"
 	}
-	return lipgloss.NewStyle().Width(w).Height(h).Padding(2, 3).Render(out)
+	out += dimStyle.Render("Enter to unlock · Ctrl+C to quit")
+	pw := w * 2 / 3
+	if pw < 34 {
+		pw = 34
+	}
+	if pw > 64 {
+		pw = 64
+	}
+	if pw > w {
+		pw = w
+	}
+	ph := 6
+	box := panel("vpsctl — unlock vault", out, pw, ph)
+	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, box)
 }
 
 func (m *model) updateBoot(msg tea.Msg) (tea.Model, tea.Cmd) {

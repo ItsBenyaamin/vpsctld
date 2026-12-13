@@ -147,12 +147,21 @@ func TestSuggestLineWrapsBrightAndCaps(t *testing.T) {
 	if sugg == "" {
 		t.Fatal("no suggestions")
 	}
-	// Bright, not dim: valueStyle is 255/bold, dimStyle is 240.
-	if strings.Contains(sugg, "38;5;240") && !strings.Contains(sugg, "more") {
-		t.Errorf("suggestions render dim (240): %q", sugg)
+	// Bright, not dim: candidates render in valueStyle, only the
+	// "+N more" tail in dimStyle. Probe-render both token styles so
+	// the assertion follows the adaptive token values (dark or light).
+	probe := func(s lipgloss.Style) string {
+		r := s.Render("probe")
+		if i := strings.Index(r, "probe"); i > 0 {
+			return r[:i]
+		}
+		return r
 	}
-	if !strings.Contains(sugg, "38;5;255") {
-		t.Errorf("suggestions should use bright valueStyle (255): %q", sugg)
+	if !strings.Contains(sugg, probe(valueStyle)) {
+		t.Errorf("suggestions should use bright valueStyle: %q", sugg)
+	}
+	if strings.Contains(sugg, probe(dimStyle)) && !strings.Contains(sugg, "more") {
+		t.Errorf("suggestions render dim: %q", sugg)
 	}
 	// Every wrapped line fits the usable width.
 	maxW := m.suggestWidth()

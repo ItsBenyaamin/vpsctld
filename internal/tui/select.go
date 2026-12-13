@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"vpscontroller/internal/display"
 )
@@ -28,17 +29,24 @@ func newSelect(title string, options ...string) selectState {
 func (s selectState) inner() string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(s.title) + "\n\n")
+	// Rows are padded to the widest option so the modal keeps a stable
+	// width and the selection bar spans the full row. The ▸ marker +
+	// selBg bar carry the selection (never color alone).
+	rowW := 0
+	for _, opt := range s.options {
+		rowW = max(rowW, lipgloss.Width(display.Text(opt))+2)
+	}
 	for i, opt := range s.options {
 		opt = display.Text(opt)
 		switch {
 		case i == s.danger && i == s.cursor:
-			b.WriteString(quitSelStyle.Render("> "+opt) + "\n")
+			b.WriteString(quitSelStyle.Render(padRight("▸ "+opt, rowW)) + "\n")
 		case i == s.danger:
-			b.WriteString("  " + quitStyle.Render(opt) + "\n")
+			b.WriteString(padRight("  "+quitStyle.Render(opt), rowW) + "\n")
 		case i == s.cursor:
-			b.WriteString(selStyle.Render("> "+opt) + "\n")
+			b.WriteString(selBar("▸ "+opt, rowW) + "\n")
 		default:
-			b.WriteString("  " + opt + "\n")
+			b.WriteString(padRight("  "+opt, rowW) + "\n")
 		}
 	}
 	b.WriteString("\n" + hintJoin(hint("↑/↓", "move"), hint("Enter", "select"), hint("Esc", "back")))

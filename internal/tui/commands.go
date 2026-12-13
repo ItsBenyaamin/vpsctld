@@ -137,7 +137,6 @@ func (s commandsState) view(m *model) string {
 	d := m.store.Data()
 	cmds := s.visible(d)
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("commands") + "\n\n")
 	if s.searching || s.filter != "" {
 		text, prefix := s.filter, "filter: "
 		if s.searching {
@@ -157,11 +156,16 @@ func (s commandsState) view(m *model) string {
 			b.WriteString(dimStyle.Render("(no commands — press a to add one)") + "\n")
 		}
 	}
+	innerW := m.panelWidth() - 4
 	for i, c := range cmds {
 		name := display.Text(c.Name)
 		scope := dimStyle.Render(commandScopeLabel(d, c))
 		if i == s.cursor {
-			b.WriteString(selStyle.Render("> "+name) + "  " + scope + "\n")
+			if innerW > 0 {
+				b.WriteString(selBar("▸ "+name+"  "+commandScopeLabel(d, c), innerW) + "\n")
+			} else {
+				b.WriteString(selStyle.Render("▸ "+name) + "  " + scope + "\n")
+			}
 		} else {
 			b.WriteString("  " + name + "  " + scope + "\n")
 		}
@@ -178,7 +182,7 @@ func (s commandsState) view(m *model) string {
 			hint("Enter", "apply"),
 			hint("Esc", "cancel"),
 		))
-		return b.String()
+		return panel("commands", strings.TrimSuffix(b.String(), "\n"), m.panelWidth(), 0)
 	}
 	hints := []string{
 		hint("/", "search"),
@@ -192,7 +196,7 @@ func (s commandsState) view(m *model) string {
 		hints = append(hints, hint("Esc", "back"))
 	}
 	b.WriteString("\n" + hintJoin(hints...))
-	return b.String()
+	return panel("commands", strings.TrimSuffix(b.String(), "\n"), m.panelWidth(), 0)
 }
 
 func (s commandsState) inner() string {
