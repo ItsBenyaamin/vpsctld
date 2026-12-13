@@ -211,6 +211,7 @@ func profileFieldChanges(lp, p vault.Profile) (changed, critical []string) {
 		{"reverse_proxy", false, lp.ReverseProxy != p.ReverseProxy},
 		{"ws_path", false, lp.WSPath != p.WSPath},
 		{"dial_host", true, lp.DialHostOverride != p.DialHostOverride},
+		{"protocol", false, lp.Protocol != p.Protocol},
 		{"port", false, lp.Port != p.Port},
 		{"server_verify_ca", true, !bytes.Equal(lp.ServerVerifyCA, p.ServerVerifyCA)},
 		{"device_key", true, !bytes.Equal(lp.DeviceKey, p.DeviceKey)},

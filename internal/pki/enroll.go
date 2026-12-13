@@ -32,6 +32,7 @@ type EnrollFile struct {
 	ReverseProxy   bool   `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
 	WSPath         string `json:"ws_path,omitempty"`       // WebSocket upgrade path (default /ws)
 	Port           int    `json:"port"`
+	Protocol       string `json:"protocol"`
 	ServerNoisePub []byte `json:"server_noise_pub"`
 	ServerVerifyCA []byte `json:"server_verify_ca_pem"`
 	Salt           []byte `json:"salt"`
@@ -103,10 +104,9 @@ func WriteEnrollFile(path string, e EnrollFile, passphrase string) error {
 }
 
 // ReadEnrollFile decrypts the enrollment file with the connection
-// passphrase and decodes the payload (the version and ws path gated).
-// Unknown payload fields are ignored so older files written before a
-// field was retired (e.g. the former `protocol` key) still open; the
-// envelope itself stays strict-decoded below.
+// passphrase and decodes the payload (the version, ws path and protocol
+// gated). Unknown payload fields are ignored so files written by older
+// builds still open; the envelope itself stays strict-decoded below.
 func ReadEnrollFile(path, passphrase string) (*EnrollFile, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -144,6 +144,14 @@ func ReadEnrollFile(path, passphrase string) (*EnrollFile, error) {
 		if err := config.ValidateWSPath(e.WSPath); err != nil {
 			return nil, fmt.Errorf("enrollment file: %w", err)
 		}
+	}
+	// Empty is OK (pre-feature files): the client then auto-fails-over.
+	// A bogus value would pin every later dial to a transport that does
+	// not exist, so refuse it here with a clear error.
+	switch e.Protocol {
+	case "", "tcp", "ws", "grpc", "wsn", "http":
+	default:
+		return nil, fmt.Errorf("enrollment file: unsupported protocol %q (want tcp, ws, grpc, wsn or http)", e.Protocol)
 	}
 	return &e, nil
 }

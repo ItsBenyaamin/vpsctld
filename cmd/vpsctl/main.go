@@ -358,6 +358,14 @@ func openSession(stdin io.Reader, stdout io.Writer, profileFlag, connect, pin, c
 	if err != nil {
 		return nil, err
 	}
+	// An explicit --protocol (or dial-prompt choice) is the per-invocation
+	// override: mark it DialProto so PinnedProto() prefers it over the
+	// enroll-mandated prof.Protocol, and so dialPairs treats it as a
+	// CLI-sourced pin (proxy-denied wsn appendix allowed). Session-only:
+	// prof is a copy and DialProto is never serialized.
+	if pin != "" {
+		prof.DialProto = pin
+	}
 	return &cmdSession{connect: connect, pin: pin, store: s, profile: prof, verifier: verifier}, nil
 }
 
@@ -666,9 +674,9 @@ func cmdTransfer(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		return fail(err)
 	}
 	defer cs.close()
-	// Transfers honor the --protocol pin the way run/shell do: without it
-	// the pin never reaches the transfer's failover walk, so a `put
-	// --protocol http` bulk command would silently walk every transport.
+	// Transfers honor the effective pin the way run/shell do: openSession
+	// already marked an explicit --protocol as DialProto; with no flag the
+	// profile's enroll-mandated Protocol applies via PinnedProto().
 	if cs.pin != "" {
 		cs.profile.DialProto = cs.pin
 	}

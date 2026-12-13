@@ -376,6 +376,52 @@ func TestDialPairsReverseProxySkipsDomainTCP(t *testing.T) {
 	}
 }
 
+// Enroll-mandated Protocol is STRICT: only that transport walks, and the
+// proxy-denied wsn appendix (a CLI-pin escape) never applies to it. A
+// CLI-sourced pin (DialProto set) keeps the appendix.
+func TestDialPairsEnrollProtocolStrict(t *testing.T) {
+	p := vault.Profile{Host: "h.example.com", IP: "10.0.0.1", ReverseProxy: true, Protocol: "wsn"}
+	got := dialPairs(p, "", "", nil)
+	if len(got) != 2 {
+		t.Fatalf("wsn-mandated pairs = %v, want one per address", got)
+	}
+	for _, pr := range got {
+		if pr.Proto != "wsn" {
+			t.Fatalf("wsn mandate leaked %q: %+v", pr.Proto, got)
+		}
+	}
+	// Enroll-mandated ws on a proxied domain: NO wsn appendix, whether
+	// the pin arrives as the empty-arg fallback or via PinnedProto()
+	// (the dialFor/transfer call shape).
+	p.Protocol = "ws"
+	for _, pinned := range []string{"", p.PinnedProto()} {
+		got = dialPairs(p, pinned, "", nil)
+		if len(got) != 2 {
+			t.Fatalf("ws-mandated pairs (pinned arg %q) = %v, want 2 ws pairs, no appendix", pinned, got)
+		}
+		for _, pr := range got {
+			if pr.Proto != "ws" || pr.onlyAfterProxyDenied {
+				t.Fatalf("ws mandate leaked %+v", got)
+			}
+		}
+	}
+	// CLI-sourced ws (DialProto set): the proxy-denied wsn appendix on
+	// the proxied domain leg is preserved.
+	p.DialProto = "ws"
+	got = dialPairs(p, p.PinnedProto(), "", nil)
+	if len(got) != 3 || got[1].Proto != "wsn" || !got[1].onlyAfterProxyDenied || got[1].Addr != p.Host {
+		t.Fatalf("CLI ws pairs = %v, want ws@domain + wsn appendix + ws@ip", got)
+	}
+	// CLI override beats the mandate: DialProto tcp over a wsn profile
+	// walks only tcp.
+	p.Protocol = "wsn"
+	p.DialProto = "tcp"
+	got = dialPairs(p, p.PinnedProto(), "", nil)
+	if len(got) != 2 || got[0].Proto != "tcp" {
+		t.Fatalf("CLI tcp override pairs = %v, want 2 tcp pairs", got)
+	}
+}
+
 func TestIsProxyDenied(t *testing.T) {
 	if !isProxyDenied(status.Error(codes.PermissionDenied, "nope")) {
 		t.Error("gRPC PermissionDenied should count as a proxy denial")

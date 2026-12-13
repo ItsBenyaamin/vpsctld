@@ -63,6 +63,7 @@ sudo vpsctld init \
 | `--max-connections` | Concurrent pre-auth connections server-wide. Default `128`. |
 | `--max-connections-per-ip` | Concurrent pre-auth connections per non-loopback IP. Default `4` (loopback shares one bucket). |
 | `--max-handshakes` | Concurrent connections inside classification/handshake. Default `16`. |
+| `--protocol` | Transport clients must use (default `tcp`). Stored in server config and the enrollment file; the client then uses ONLY this transport (a per-invocation client `--protocol` overrides it for one run). All five listen regardless. |
 | `--gen-passphrase` | Generate and print a 24-character connection passphrase once (otherwise `init` prompts for one; minimum 16 characters). |
 | `--interactive` / `-i` | Interactive: prompt for every setting instead of flags. |
 | `--data-dir` | Data directory. Default `/etc/vpsctld`. Most other `vpsctld` commands accept it too. |
@@ -158,9 +159,13 @@ vpsctl get --profile laptop /var/log/syslog ./syslog
 
 - `--profile` defaults to the first enrolled profile.
 - `--connect domain|ip` prefers one address for this invocation.
-- `--protocol tcp|ws|grpc|wsn|http` pins one transport; it disables the
-  normal protocol walk (with one exception: a pinned `ws`/`grpc` on a
-  proxied domain may still continue as `wsn` after a proxy rejection).
+- `--protocol tcp|ws|grpc|wsn|http` pins one transport for this invocation
+  only, overriding the profile's enroll-mandated protocol; it disables the
+  normal protocol walk (with one exception: a CLI-pinned `ws`/`grpc` on a
+  proxied domain may still continue as `wsn` after a proxy rejection — an
+  enroll-mandated pin is strict and never takes that appendix). Without the
+  flag, an enroll-mandated protocol (from `vpsctld init --protocol`) is the
+  only transport used; profiles without one auto-failover.
 - `run` joins everything after `--` into **one** remote `/bin/bash -c`
   string. Your shell's argument boundaries are not preserved: local quotes
   and pipes are sent verbatim. Quote deliberately.

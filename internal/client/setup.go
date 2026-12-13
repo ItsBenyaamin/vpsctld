@@ -340,6 +340,7 @@ func EnrollProfile(e *pki.EnrollFile, connPass, deviceName, connect string) (vau
 		IP:               e.IP,
 		ReverseProxy:     e.ReverseProxy,
 		WSPath:           e.EffectiveWSPath(),
+		Protocol:         e.Protocol,
 		Connect:          connect,
 		Port:             e.Port,
 		ServerVerifyCA:   e.ServerVerifyCA,

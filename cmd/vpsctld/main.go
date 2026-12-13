@@ -139,6 +139,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	reverseProxy := fs.Bool("reverse-proxy", false, "the domain is fronted by nginx or another reverse proxy on 443 (it dials 443, the app port is for the IP)")
 	port := fs.Int("port", 443, "app port: what the daemon binds, and what clients dial on the IP")
 	bind := fs.String("bind", "0.0.0.0", "TCP mux bind address")
+	proto := fs.String("protocol", "tcp", "transport clients must use (all five listen regardless; a per-invocation client --protocol overrides)")
 	wsPath := fs.String("ws-path", "/ws", "WebSocket upgrade path (clients and any proxy must match)")
 	maxSessions := fs.Int("max-sessions", config.DefaultMaxSessions, "concurrent authenticated sessions server-wide")
 	maxConns := fs.Int("max-connections", config.DefaultMaxConnections, "concurrent pre-auth connections server-wide")
@@ -157,7 +158,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 			port: *port, bind: *bind, wsPath: *wsPath,
 			maxSessions: *maxSessions, maxConns: *maxConns,
 			maxConnsPerIP: *maxConnsPerIP, maxHandshakes: *maxHandshakes,
-			genPass: *gen, out: *out, force: *force,
+			protocol: *proto, genPass: *gen, out: *out, force: *force,
 		})
 		if err != nil {
 			return err
@@ -166,7 +167,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		port, bind = &s.port, &s.bind
 		maxSessions, maxConns = &s.maxSessions, &s.maxConns
 		maxConnsPerIP, maxHandshakes = &s.maxConnsPerIP, &s.maxHandshakes
-		wsPath, gen, out, force = &s.wsPath, &s.genPass, &s.out, &s.force
+		proto, wsPath, gen, out, force = &s.protocol, &s.wsPath, &s.genPass, &s.out, &s.force
 	}
 	for _, l := range []struct {
 		name string
@@ -183,6 +184,11 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	if *host == "" && *ip == "" {
 		return errors.New("init requires a domain (--host) or a public IP (--ip)")
+	}
+	switch *proto {
+	case "tcp", "ws", "grpc", "wsn", "http":
+	default:
+		return fmt.Errorf("unsupported protocol: %q", *proto)
 	}
 	passphrase := ""
 	if !*gen {
@@ -209,6 +215,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 		IP:                  *ip,
 		ReverseProxy:        *reverseProxy,
 		Bind:                *bind,
+		DefaultProtocol:     *proto,
 		WSPath:              *wsPath,
 		Port:                *port,
 		MaxSessions:         *maxSessions,
@@ -365,6 +372,7 @@ func writeEnrollFile(dataDir, out string, stdin io.Reader, stdout io.Writer) (st
 		ReverseProxy:   cfg.ReverseProxy,
 		WSPath:         cfg.WSPath,
 		Port:           cfg.Port,
+		Protocol:       cfg.DefaultProtocol,
 		ServerNoisePub: key.PublicKey().Bytes(),
 		ServerVerifyCA: caPEM,
 		Salt:           cfg.Salt,

@@ -381,7 +381,18 @@ type dialPair struct {
 // fallbacks; the IP leg is unchanged (pinned-CA TLS, no front).
 func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto string) bool) []dialPair {
 	p = p.ApplyConnect(connect)
-	protos := failoverOrder(pinnedProto)
+	// Effective pin: an explicit per-invocation pin (CLI --protocol or the
+	// TUI dialog, passed as pinnedProto) wins; otherwise the profile's own
+	// pin applies — DialProto (session CLI override) first, then the
+	// enroll-mandated Protocol. pinnedProto arriving equal to Protocol
+	// with no DialProto is the enroll pin carried by PinnedProto()
+	// callers (dialFor/transfers), not an explicit override.
+	effective := pinnedProto
+	if effective == "" {
+		effective = p.PinnedProto()
+	}
+	cliSourced := p.DialProto != "" || (pinnedProto != "" && pinnedProto != p.Protocol)
+	protos := failoverOrder(effective)
 	if filter != nil {
 		kept := protos[:0:0]
 		for _, proto := range protos {
@@ -397,9 +408,9 @@ func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto s
 		lg := legFor(p, addr)
 		hasIP := p.IP != "" && p.IP != p.Host
 		proxied := p.ReverseProxy || pinOnProxyPort(p)
-		skipTCP := proxied && pinnedProto != "tcp" && lg.Proxied && hasIP
+		skipTCP := proxied && effective != "tcp" && lg.Proxied && hasIP
 		legProtos := protos
-		if proxied && pinnedProto == "" && lg.Proxied {
+		if proxied && effective == "" && lg.Proxied {
 			legProtos = wsnFirst(protos)
 		}
 		for _, proto := range legProtos {
@@ -411,7 +422,11 @@ func dialPairs(p vault.Profile, pinnedProto, connect string, filter func(proto s
 			// upgrade never reaches the server. Retry the same address as
 			// wsn (Noise rides inside the frames, so the edge is just a
 			// pipe) — the "pinned" promise is the stream, not one carriage.
-			if (pinnedProto == "ws" || pinnedProto == "grpc") && lg.Proxied {
+			// STRICT for enroll pins: this appendix applies ONLY to
+			// CLI-sourced pins (DialProto set, or an explicit pinnedProto
+			// argument naming a different transport than Protocol). An
+			// enroll-mandated ws/grpc pin walks ONLY that transport.
+			if cliSourced && (effective == "ws" || effective == "grpc") && lg.Proxied {
 				pairs = append(pairs, dialPair{Addr: addr, Proto: "wsn", onlyAfterProxyDenied: true})
 			}
 		}

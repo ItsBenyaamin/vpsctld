@@ -4,13 +4,17 @@ import "time"
 
 // Profile is one enrolled VPS identity.
 type Profile struct {
-	ID               string    `json:"id"`
-	Name             string    `json:"name"`
-	Host             string    `json:"host"`
-	IP               string    `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
-	ReverseProxy     bool      `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
-	WSPath           string    `json:"ws_path,omitempty"`       // WebSocket upgrade path (default /ws)
-	DialHostOverride string    `json:"dial_host,omitempty"`     // operator pin: dial this, keep Host as cert identity
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Host             string `json:"host"`
+	IP               string `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
+	ReverseProxy     bool   `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
+	WSPath           string `json:"ws_path,omitempty"`       // WebSocket upgrade path (default /ws)
+	DialHostOverride string `json:"dial_host,omitempty"`     // operator pin: dial this, keep Host as cert identity
+	// Protocol is the transport mandated by the enrollment file: the
+	// client connects ONLY via this transport (a per-invocation CLI
+	// --protocol overrides it for one run). Empty = auto ladder.
+	Protocol         string    `json:"protocol,omitempty"`
 	Port             int       `json:"port"`
 	ServerVerifyCA   []byte    `json:"server_verify_ca"`
 	DeviceKey        []byte    `json:"device_key"`
@@ -35,6 +39,7 @@ type Profile struct {
 	// DialProto pins the transport for single-dial entries (RunOnce/Put/Get)
 	// to one protocol ("tcp" etc). Session-only, like Connect — the
 	// retry/walk paths (retryRun/shellLoop) pin via their own arguments.
+	// It is the per-invocation CLI --protocol override; see PinnedProto.
 	DialProto string `json:"-"`
 }
 
@@ -47,6 +52,16 @@ func (p Profile) ApplyConnect(connect string) Profile {
 		p.DialHostOverride = ""
 	}
 	return p
+}
+
+// PinnedProto is the effective protocol pin for this profile: the
+// session-only DialProto (per-invocation CLI --protocol) when set, else
+// the enroll-mandated Protocol. Empty means no pin — the auto ladder.
+func (p Profile) PinnedProto() string {
+	if p.DialProto != "" {
+		return p.DialProto
+	}
+	return p.Protocol
 }
 
 // DialPin is the explicit "dial this exact address" pin, if any: the

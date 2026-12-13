@@ -134,6 +134,37 @@ func TestSetupHappyPath(t *testing.T) {
 	}
 }
 
+// The enroll file's Protocol is stored on the profile verbatim (the
+// bootstrap enrollment dial itself is the exception — it still walks
+// tcp/wsn regardless), so later dials honor the mandate via PinnedProto.
+func TestSetupStoresEnrollProtocol(t *testing.T) {
+	fx := startSetupFixture(t)
+	useTempConfigDir(t)
+	e, err := pki.ReadEnrollFile(fx.enroll, fixturePass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Protocol = "wsn"
+	if err := pki.WriteEnrollFile(fx.enroll, *e, fixturePass); err != nil {
+		t.Fatal(err)
+	}
+	setupOnce(t, fx, "dev1", "vault pass")
+	s, err := vault.Open(testVaultPath(t), "vault pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p := s.Data().Profiles[0]
+	if p.Protocol != "wsn" || p.PinnedProto() != "wsn" {
+		t.Fatalf("profile protocol = %q (pinned %q), want wsn", p.Protocol, p.PinnedProto())
+	}
+	// A CLI DialProto override still wins over the stored mandate.
+	p.DialProto = "tcp"
+	if p.PinnedProto() != "tcp" {
+		t.Fatalf("PinnedProto with DialProto = %q, want tcp", p.PinnedProto())
+	}
+}
+
 // TestSetupWrongPassphrase (test 2): the enrollment file cannot be
 // decrypted with a wrong passphrase, so setup fails locally and no vault is
 // written.

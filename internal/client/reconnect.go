@@ -177,7 +177,14 @@ func retryRun(ctx context.Context, o RunOptions) (int, error) {
 		return err
 	}
 	var last error
-	pairs := dialPairs(o.Profile, o.Pinned, "", nil)
+	// Effective pin: explicit Pinned (CLI/TUI) wins, else the profile's
+	// PinnedProto (DialProto, then the enroll-mandated Protocol). Passing
+	// pinned (not raw o.Pinned) keeps dialPairs' source check accurate.
+	pinned := o.Pinned
+	if pinned == "" {
+		pinned = o.Profile.PinnedProto()
+	}
+	pairs := dialPairs(o.Profile, pinned, "", nil)
 	for attempt := 0; attempt < maxRunAttempts; attempt++ {
 		if attempt > 0 && !sleepFn(ctx, backoff(attempt-1)) {
 			return ExitCode(ctx.Err()), ctx.Err()
@@ -206,7 +213,7 @@ func retryRun(ctx context.Context, o RunOptions) (int, error) {
 		// A pin disables the ladder: a dead address cannot recover by
 		// re-walking the same transport for 60 s.
 		var opErr *net.OpError
-		if o.Pinned != "" && errors.As(err, &opErr) {
+		if pinned != "" && errors.As(err, &opErr) {
 			return 2, fmt.Errorf("%w: %w", ErrUnreachable, err)
 		}
 		last = err
@@ -238,7 +245,13 @@ func notHTTP(proto string) bool { return proto != "http" }
 // idleWindow. Identity/busy stop immediately; Ctrl+C or a
 // cancelled context aborts the reconnect loop.
 func shellLoop(ctx context.Context, p vault.Profile, verifier []byte, hooks ShellHooks) (int, error) {
-	pairs := dialPairs(p, hooks.Pinned, "", notHTTP)
+	// Effective pin as in retryRun: hooks.Pinned (CLI/TUI explicit) wins,
+	// else p.PinnedProto() (DialProto, then enroll-mandated Protocol).
+	pinned := hooks.Pinned
+	if pinned == "" {
+		pinned = p.PinnedProto()
+	}
+	pairs := dialPairs(p, pinned, "", notHTTP)
 	// Keystroke clock: updated by the pumps; tests inject hooks.LastInput.
 	var lastLocal atomic.Int64
 	lastLocal.Store(time.Now().UnixNano())

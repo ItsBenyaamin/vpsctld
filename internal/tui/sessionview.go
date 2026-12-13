@@ -492,6 +492,13 @@ func (m *model) startConnect() tea.Cmd {
 	p.Connect = m.view.connect
 	verifier := verifierFor(p)
 	pin := m.view.pin
+	// An explicit dialog choice is the per-invocation override: mark it
+	// DialProto so it beats the enroll-mandated p.Protocol and counts as
+	// CLI-sourced in dialPairs. With no choice (pin==""), PinnedProto()
+	// falls back to p.Protocol inside the client.
+	if pin != "" {
+		p.DialProto = pin
+	}
 	if m.view.cancel != nil {
 		m.view.cancel()
 	}
@@ -550,6 +557,13 @@ func (m *model) runEntry(idx int) tea.Cmd {
 	verifier := verifierFor(p)
 	cmd := m.view.entries[idx].cmd
 	pin := m.view.pin
+	// An explicit dialog choice is the per-invocation override: mark it
+	// DialProto so it beats the enroll-mandated p.Protocol and counts as
+	// CLI-sourced in dialPairs. With no choice (pin==""), PinnedProto()
+	// falls back to p.Protocol inside the client.
+	if pin != "" {
+		p.DialProto = pin
+	}
 	epoch := m.view.epoch
 	ctx := m.view.ctx
 	if ctx == nil {
@@ -619,6 +633,13 @@ func (m *model) beginHandover() (tea.Model, tea.Cmd) {
 	p.Connect = m.view.connect
 	verifier := verifierFor(p)
 	pin := m.view.pin
+	// An explicit dialog choice is the per-invocation override: mark it
+	// DialProto so it beats the enroll-mandated p.Protocol and counts as
+	// CLI-sourced in dialPairs. With no choice (pin==""), PinnedProto()
+	// falls back to p.Protocol inside the client.
+	if pin != "" {
+		p.DialProto = pin
+	}
 	epoch := m.view.epoch
 	palette := &shellpalette.Config{}
 	for _, c := range availableCommands(m.store.Data(), p.ID) {

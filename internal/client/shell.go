@@ -61,7 +61,9 @@ const shellOutboundQueue = 64
 // not delay the local detach by more than this.
 const detachSignalGrace = 300 * time.Millisecond
 
-// ShellHooks are shellLoop's extension points: pinned transport, the
+// ShellHooks are shellLoop's extension points: pinned transport (an
+// explicit per-invocation pin; empty falls back to the profile's
+// PinnedProto — DialProto, then the enroll-mandated Protocol), the
 // keystroke clock that gates reconnects, the TUI's reconnect notice, an
 // optional renderer for retry notices, an optional tee that
 // receives the same filtered stream written to stdout (the TUI's

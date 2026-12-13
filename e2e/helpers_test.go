@@ -424,6 +424,10 @@ func startServerFronted(t *testing.T) *server {
 		"--host", "127.0.0.2",
 		"--port", strconv.Itoa(appPort),
 		"--bind", "127.0.0.1",
+		// The front terminates TLS, so tcp (the default mandate) can never
+		// authenticate there: the server must mandate wsn, the only
+		// transport whose Noise identity survives the front.
+		"--protocol", "wsn",
 		"--out", enrollPath,
 	)
 	initCmd.Stdin = initIn

@@ -23,7 +23,10 @@ SETUP (run as root on the server)
                 WebSocket upgrade path (default /ws). --max-sessions,
                 --max-connections, --max-connections-per-ip, and
                 --max-handshakes set the server limits (defaults 1, 128,
-                4, 16). All five transports listen regardless.
+                4, 16). --protocol (default tcp) is stored in the config
+                and enrollment file: clients then use ONLY that transport
+                (a per-invocation client --protocol overrides it). All five
+                transports listen regardless.
                 --hardened enables hardened AEAD framing for clients that
                 support it. --data-dir selects the data directory
                 (default /etc/vpsctld) and --out selects where the

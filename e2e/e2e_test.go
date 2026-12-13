@@ -663,8 +663,9 @@ func isHex(s string) bool {
 
 // TestWSNThroughTerminatingProxy pins the Cloudflare shape:
 // a domain-only profile whose enrolled address is a TLS-terminating front —
-// every TLS transport fails the identity check there, and the walk
-// must reach wsn and run. Setup itself exercises enroll-over-wsn.
+// every TLS transport fails the identity check there, so the server
+// mandates wsn (init --protocol wsn) and the strict client runs over it.
+// Setup itself exercises enroll-over-wsn.
 func TestWSNThroughTerminatingProxy(t *testing.T) {
 	srv := startServerFronted(t)
 	cfgDir := filepath.Join(t.TempDir(), "client")
@@ -677,8 +678,9 @@ func TestWSNThroughTerminatingProxy(t *testing.T) {
 	if !strings.Contains(out, "wsn-proxy") {
 		t.Fatalf("stdout missing marker:\n%s", out)
 	}
-	// The TLS transports must have been attempted and failed over.
-	if !strings.Contains(out, "unreachable") {
-		t.Fatalf("no failover notice — TLS transports did not fail as expected:\n%s", out)
+	// The enroll-mandated wsn pin is strict: no TLS transports are
+	// attempted, so there must be no failover notices.
+	if strings.Contains(out, "unreachable") {
+		t.Fatalf("unexpected failover notice — mandated wsn should dial directly:\n%s", out)
 	}
 }

@@ -308,10 +308,11 @@ func clientTLSConfig(serverName string, verifyCA []byte, cert *tls.Certificate, 
 }
 
 // dialFor opens a stream connection with the pair failover walk (no http —
-// one-shot). Put/Get/RunOnce use it; DialProto pins a single transport.
+// one-shot). Put/Get/RunOnce use it; PinnedProto pins a single transport
+// (CLI DialProto override, else the enroll-mandated Protocol).
 func dialFor(ctx context.Context, p vault.Profile) (io.ReadWriteCloser, error) {
 	var conn io.ReadWriteCloser
-	_, err := withFailover(ctx, p, dialPairs(p, p.DialProto, "", notHTTP), nil,
+	_, err := withFailover(ctx, p, dialPairs(p, p.PinnedProto(), "", notHTTP), nil,
 		func(ctx context.Context, p vault.Profile, proto string) error {
 			dial, ok := protoDials[proto]
 			if !ok {

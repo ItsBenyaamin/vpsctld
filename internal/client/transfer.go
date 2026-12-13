@@ -202,7 +202,7 @@ func openTransferSession(ctx context.Context, p vault.Profile, verifier []byte,
 		s    *Session
 		stop func()
 	)
-	_, err := withFailover(ctx, p, dialPairs(p, p.DialProto, "", notHTTP), opts.Notice,
+	_, err := withFailover(ctx, p, dialPairs(p, p.PinnedProto(), "", notHTTP), opts.Notice,
 		func(ctx context.Context, p2 vault.Profile, proto string) error {
 			dial, ok := protoDials[proto]
 			if !ok {
@@ -245,10 +245,11 @@ func Put(ctx context.Context, p vault.Profile, verifier []byte, localPath, remot
 	if !fi.Mode().IsRegular() {
 		return errors.New("not a regular file — refused")
 	}
-	// The one-shot bulk carriage: --protocol http opts the transfer into a
-	// single sealed POST (httpbulk.go) — the escape for paths whose WebSocket
+	// The one-shot bulk carriage: a pinned http (--protocol http, or an
+	// enroll-mandated Protocol of http) opts the transfer into a single
+	// sealed POST (httpbulk.go) — the escape for paths whose WebSocket
 	// bulk is clamped by mid-flow inspection while plain HTTP bodies pass.
-	if p.DialProto == "http" {
+	if p.PinnedProto() == "http" {
 		return putHTTP(ctx, p, verifier, src, fi.Size(), filepath.Base(localPath), remotePath,
 			false, "", opts)
 	}
@@ -266,7 +267,7 @@ func putStream(ctx context.Context, p vault.Profile, verifier []byte, src io.Rea
 	// PutArchive inherits the bulk escape the same way Put opts in: one
 	// sealed POST carries the whole archive (unzip/zipMode reach the server
 	// through the Hello).
-	if p.DialProto == "http" {
+	if p.PinnedProto() == "http" {
 		return putHTTP(ctx, p, verifier, src, size, name, remotePath, unzip, zipMode, opts)
 	}
 	for attempt := 1; ; attempt++ {
@@ -388,9 +389,10 @@ func putStreamOnce(ctx context.Context, p vault.Profile, verifier []byte, src io
 // Get downloads with resume across stalled attempts: the local partial file
 // is the resume state, so a stalled read is retried instead of hanging.
 func Get(ctx context.Context, p vault.Profile, verifier []byte, remotePath, localPath string, opts TransferOptions) error {
-	// One-shot bulk download (httpbulk.go): --protocol http rides the clear
-	// POST/reply pair instead of the clamp-prone WebSocket bulk.
-	if p.DialProto == "http" {
+	// One-shot bulk download (httpbulk.go): a pinned http (CLI --protocol
+	// or the enroll-mandated Protocol) rides the clear POST/reply pair
+	// instead of the clamp-prone WebSocket bulk.
+	if p.PinnedProto() == "http" {
 		return getHTTP(ctx, p, verifier, remotePath, localPath, opts)
 	}
 	for attempt := 1; ; attempt++ {

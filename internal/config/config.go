@@ -35,6 +35,7 @@ type Server struct {
 	IP                  string `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
 	ReverseProxy        bool   `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
 	Bind                string `json:"bind"`
+	DefaultProtocol     string `json:"default_protocol"`
 	WSPath              string `json:"ws_path,omitempty"` // WebSocket upgrade path (default /ws)
 	Port                int    `json:"port"`              // app port: TCP mux bind + the port clients dial
 	Salt                []byte `json:"salt"`
@@ -98,6 +99,9 @@ func loadNoPerms(dir string) (*Server, error) {
 
 // ApplyDefaults fills omitted values with their historical defaults.
 func (s *Server) ApplyDefaults() {
+	if s.DefaultProtocol == "" {
+		s.DefaultProtocol = "tcp"
+	}
 	if s.WSPath == "" {
 		s.WSPath = "/ws"
 	}

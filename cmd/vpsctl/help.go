@@ -69,9 +69,13 @@ TRANSPORT HARDENING
               Address to dial for DNS-over-HTTPS without a DNS lookup
               (built-in endpoint default: 8.8.8.8:443; custom endpoint: the URL host).
   --protocol <tcp|ws|grpc|wsn|http>
-              Pin one protocol for this invocation; disables the normal
-              auto-failover walk (exception: a pinned ws/grpc on a proxied
-              domain may still continue as wsn after a proxy rejection).
+              Pin one protocol for this invocation, overriding the
+              profile's enroll-mandated protocol; disables the normal
+              auto-failover walk (exception: a CLI-pinned ws/grpc on a
+              proxied domain may still continue as wsn after a proxy
+              rejection). When the flag is absent, an enroll-mandated
+              protocol (from vpsctld init --protocol) applies strictly —
+              only that transport is used.
   --allow-cleartext
               ws:// attempts are disabled by default so the WebSocket path
               never crosses the network in clear text. Pass this to restore

@@ -151,7 +151,7 @@ func TestEnrollFileReemit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Host != "127.0.0.1" || e.Port != 443 ||
+	if e.Host != "127.0.0.1" || e.Port != 443 || e.Protocol != "tcp" ||
 		len(e.Salt) != 32 || len(e.ServerNoisePub) != 32 || len(e.ServerVerifyCA) == 0 {
 		t.Errorf("enroll fields wrong: %+v", e)
 	}
@@ -527,6 +527,53 @@ func TestConfigLimits(t *testing.T) {
 	}
 	if err := run([]string{"config", "--data-dir", dir}, &bytes.Buffer{}, io.Discard); err == nil {
 		t.Fatal("config with no settings must be refused")
+	}
+}
+
+// init --protocol lands in both the server config and the enrollment
+// file (clients then use ONLY that transport); a bogus value is refused.
+func TestInitProtocolStoredInEnrollFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	var out bytes.Buffer
+	if err := run([]string{
+		"init", "--data-dir", dir, "--host", "127.0.0.1", "--gen-passphrase", "--protocol", "wsn",
+	}, &bytes.Buffer{}, &out); err != nil {
+		t.Fatalf("init: %v\n%s", err, out.String())
+	}
+	pass := genPassFromOutput(t, out.String())
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultProtocol != "wsn" {
+		t.Fatalf("config protocol = %q, want wsn", cfg.DefaultProtocol)
+	}
+	e, err := pki.ReadEnrollFile(filepath.Join(dir, "client.enroll"), pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Protocol != "wsn" {
+		t.Fatalf("enroll protocol = %q, want wsn", e.Protocol)
+	}
+	// Re-emitted enroll files carry it too (writeEnrollFile path).
+	again := filepath.Join(t.TempDir(), "again.enroll")
+	if err := run([]string{"enroll-file", "--data-dir", dir, "--out", again},
+		strings.NewReader(pass+"\n"), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	e, err = pki.ReadEnrollFile(again, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Protocol != "wsn" {
+		t.Fatalf("re-emitted enroll protocol = %q, want wsn", e.Protocol)
+	}
+	var bad bytes.Buffer
+	badDir := filepath.Join(t.TempDir(), "bad")
+	if err := run([]string{
+		"init", "--data-dir", badDir, "--host", "127.0.0.1", "--gen-passphrase", "--protocol", "bogus",
+	}, &bytes.Buffer{}, &bad); err == nil {
+		t.Fatal("bogus --protocol must be refused")
 	}
 }
 
