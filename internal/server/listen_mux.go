@@ -246,9 +246,17 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 		// with the same prefix out.
 		wsPrefix := "GET " + c.wsPath() + " "
 		if first[0] == 'G' && bytes.HasPrefix(peekOr(br, len(wsPrefix)), []byte(wsPrefix)) {
+			if !c.protoAllowed("wsn") {
+				c.dropProtocol("wsn", remote)
+				return
+			}
 			if h := getBranchWSN(); h != nil {
 				_ = h(c, ctx, bc, br)
 			}
+			return
+		}
+		if !c.protoAllowed("http") {
+			c.dropProtocol("http", remote)
 			return
 		}
 		h := getBranchHTTP()
@@ -282,7 +290,12 @@ func (c *Core) handleConn(ctx context.Context, conn net.Conn, tlsCfg *tls.Config
 func (c *Core) classifyTLS(ctx context.Context, tlsConn *tls.Conn) {
 	tbr := bufio.NewReader(tlsConn)
 	raw := &bufConn{Conn: tlsConn, r: tbr}
+	remote := hostOf(tlsConn.RemoteAddr().String())
 	if bytes.HasPrefix(peekOr(tbr, len(branchMagic)), []byte(branchMagic)) {
+		if !c.protoAllowed("tcp") {
+			c.dropProtocol("tcp", remote)
+			return
+		}
 		if _, err := tbr.Discard(len(branchMagic)); err != nil {
 			return
 		}
@@ -293,6 +306,10 @@ func (c *Core) classifyTLS(ctx context.Context, tlsConn *tls.Conn) {
 		return
 	}
 	if p, err := tbr.Peek(14); err == nil && bytes.Equal(p, []byte("PRI * HTTP/2.0")) {
+		if !c.protoAllowed("grpc") {
+			c.dropProtocol("grpc", remote)
+			return
+		}
 		h := getBranchGRPC()
 		if h == nil {
 			return
@@ -305,13 +322,23 @@ func (c *Core) classifyTLS(ctx context.Context, tlsConn *tls.Conn) {
 		return
 	}
 	switch {
-	case first[0] == 'G': // GET → WebSocket upgrade branch
+	case first[0] == 'G': // GET → WebSocket upgrade branch (ws, or TLS-carried wsn)
+		// Pass when either carriage is allowed; serveWS gates the exact
+		// kind (plain ws vs Noise wsn) once the upgrade headers are read.
+		if !c.protoAllowed("ws") && !c.protoAllowed("wsn") {
+			c.dropProtocol("ws", remote)
+			return
+		}
 		h := getBranchWS()
 		if h == nil {
 			return
 		}
 		_ = h(c, ctx, raw, tbr)
 	case isHTTPMethod(first[0]): // POST/HEAD/… → HTTP one-shot branch
+		if !c.protoAllowed("http") {
+			c.dropProtocol("http", remote)
+			return
+		}
 		h := getBranchHTTP()
 		if h == nil {
 			return

@@ -35,9 +35,9 @@ type Server struct {
 	IP                  string `json:"ip,omitempty"`            // public IP (direct, no reverse proxy)
 	ReverseProxy        bool   `json:"reverse_proxy,omitempty"` // domain reachable via nginx/etc
 	Bind                string `json:"bind"`
-	DefaultProtocol     string `json:"default_protocol"`
-	WSPath              string `json:"ws_path,omitempty"` // WebSocket upgrade path (default /ws)
-	Port                int    `json:"port"`              // app port: TCP mux bind + the port clients dial
+	DefaultProtocol     string `json:"default_protocol,omitempty"` // "" = all five transports; a named protocol = server listens only on it
+	WSPath              string `json:"ws_path,omitempty"`          // WebSocket upgrade path (default /ws)
+	Port                int    `json:"port"`                       // app port: TCP mux bind + the port clients dial
 	Salt                []byte `json:"salt"`
 	HandshakeSec        int    `json:"handshake_sec"`
 	IdleSec             int    `json:"idle_sec"`
@@ -97,10 +97,28 @@ func loadNoPerms(dir string) (*Server, error) {
 	return &s, nil
 }
 
+// NormalizeDefaultProtocol validates a server listen protocol and returns
+// its stored form: "" and "all" both mean all five transports and normalize
+// to "". A named protocol (tcp|ws|grpc|wsn|http) is returned unchanged.
+func NormalizeDefaultProtocol(p string) (string, error) {
+	switch p {
+	case "", "all":
+		return "", nil
+	case "tcp", "ws", "grpc", "wsn", "http":
+		return p, nil
+	default:
+		return "", fmt.Errorf("%q is not a known protocol (tcp, ws, grpc, wsn, http, all)", p)
+	}
+}
+
 // ApplyDefaults fills omitted values with their historical defaults.
 func (s *Server) ApplyDefaults() {
-	if s.DefaultProtocol == "" {
-		s.DefaultProtocol = "tcp"
+	// "" (or the alias "all") means the server listens on all five
+	// transports. Absent/"all" must NOT invent "tcp": a named value in an
+	// old file (e.g. default_protocol:"tcp" written by older builds) now
+	// literally means tcp-only.
+	if s.DefaultProtocol == "all" {
+		s.DefaultProtocol = ""
 	}
 	if s.WSPath == "" {
 		s.WSPath = "/ws"

@@ -152,6 +152,42 @@ func NewCore(cfg *config.Server, verifier []byte, dataDir string) *Core {
 	}
 }
 
+// protoAllowed reports whether the server listens on kind. A nil config or
+// a DefaultProtocol of ""/"all" allows every transport (back-compat); a
+// named protocol allows only that one — every other transport is dropped.
+func (c *Core) protoAllowed(kind string) bool {
+	if c == nil || c.cfg == nil {
+		return true
+	}
+	switch c.cfg.DefaultProtocol {
+	case "", "all":
+		return true
+	default:
+		return c.cfg.DefaultProtocol == kind
+	}
+}
+
+// listenProtocols names the transport set this server listens on, for log
+// lines: all five when unpinned, otherwise the single named protocol.
+func (c *Core) listenProtocols() string {
+	if c == nil || c.cfg == nil {
+		return "all five (tcp/ws/grpc/wsn/http)"
+	}
+	switch c.cfg.DefaultProtocol {
+	case "", "all":
+		return "all five (tcp/ws/grpc/wsn/http)"
+	default:
+		return c.cfg.DefaultProtocol
+	}
+}
+
+// dropProtocol logs one dropped-transport line (per-connection, like the
+// authFail logging): `protocol <kind> from <ip> dropped: server listens
+// for <x> only`.
+func (c *Core) dropProtocol(kind, ip string) {
+	log.Printf("protocol %s from %s dropped: server listens for %s only", kind, ip, c.listenProtocols())
+}
+
 // wsPath is the one upgrade path every WebSocket branch accepts. Older
 // configs predate the field and mean the historical /ws.
 func (c *Core) wsPath() string {

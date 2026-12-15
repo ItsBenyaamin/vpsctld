@@ -63,13 +63,20 @@ sudo vpsctld init \
 | `--max-connections` | Concurrent pre-auth connections server-wide. Default `128`. |
 | `--max-connections-per-ip` | Concurrent pre-auth connections per non-loopback IP. Default `4` (loopback shares one bucket). |
 | `--max-handshakes` | Concurrent connections inside classification/handshake. Default `16`. |
-| `--protocol` | Transport clients must use (default `tcp`). Stored in server config and the enrollment file; the client then uses ONLY this transport (a per-invocation client `--protocol` overrides it for one run). All five listen regardless. |
+| `--protocol` | Single transport to listen on (`tcp\|ws\|grpc\|wsn\|http`); empty or `all` (the default) listens on all five and enrolled clients auto-ladder. A named protocol is stored in the server config and the enrollment file: the server accepts ONLY that transport and enrolled clients pin strictly to it (a per-invocation client `--protocol` overrides it for one run). Change it later with `vpsctld config --protocol …` (`all` clears the pin). |
 | `--gen-passphrase` | Generate and print a 24-character connection passphrase once (otherwise `init` prompts for one; minimum 16 characters). |
 | `--interactive` / `-i` | Interactive: prompt for every setting instead of flags. |
 | `--data-dir` | Data directory. Default `/etc/vpsctld`. Most other `vpsctld` commands accept it too. |
 | `--force` | Overwrite an existing install. Without it, `init` refuses to re-initialize an existing data directory. |
 | `--out` | Enrollment file path. Default `<data-dir>/client.enroll`. |
 | `--hardened` | Enable hardened AEAD framing for clients that support it. On an existing install use `vpsctld config --hardened` (or `--no-hardened` to disable); changes apply after a restart. |
+
+> **Migration note:** configs written by older builds contain
+> `default_protocol: "tcp"`, which now literally means **tcp-only**
+> listening (older builds listened on all five regardless and only pinned
+> the client). To restore all-five listening on an upgraded install, run
+> `sudo vpsctld config --protocol all` (restart the daemon, then
+> redistribute the regenerated enrollment file).
 
 `init` creates `/etc/vpsctld/` (0700, files 0600) and prints:
 
@@ -250,7 +257,9 @@ With `--reverse-proxy`:
 
 That is all `--reverse-proxy` does. It changes the client's dial plan; it
 does not configure nginx, terminate TLS, or alter what the server accepts.
-The daemon always listens with all five transports on its one port.
+The daemon listens on all five transports on its one port unless a single
+protocol was pinned with `init --protocol` / `config --protocol`, in which
+case it accepts only that transport.
 
 The other behavior worth knowing: if the domain's TLS identity fails
 (because a proxy terminated TLS, or DNS points somewhere else), the client
@@ -444,6 +453,8 @@ sudo vpsctld renew --host new.example.com --ip 203.0.113.9
 sudo vpsctld revoke --name laptop     # effective on that device's next connection
 sudo vpsctld enrollment open|closed   # enrollment window
 sudo vpsctld config --ws-path /new    # restart, then redistribute enroll
+sudo vpsctld config --protocol wsn    # listen on wsn only (restart + redistribute)
+sudo vpsctld config --protocol all    # listen on all five again (clears the pin)
 sudo vpsctld config --max-sessions 2  # limits apply after restart
 sudo vpsctld stop                     # disable the unit, kill foreground daemon
 sudo vpsctld purge                    # stop + delete unit and /etc/vpsctld (confirms)

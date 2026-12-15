@@ -151,7 +151,7 @@ func TestEnrollFileReemit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Host != "127.0.0.1" || e.Port != 443 || e.Protocol != "tcp" ||
+	if e.Host != "127.0.0.1" || e.Port != 443 || e.Protocol != "" ||
 		len(e.Salt) != 32 || len(e.ServerNoisePub) != 32 || len(e.ServerVerifyCA) == 0 {
 		t.Errorf("enroll fields wrong: %+v", e)
 	}
@@ -309,7 +309,7 @@ func TestInstall(t *testing.T) {
 
 	err = run([]string{"install", "--protocol", "tcp"}, &bytes.Buffer{}, io.Discard)
 	if err == nil {
-		t.Fatal("install must reject --protocol (no protocol flag — all five always on)")
+		t.Fatal("install must reject --protocol (no protocol flag — the listen protocol is set at init/config time)")
 	}
 }
 
@@ -531,7 +531,8 @@ func TestConfigLimits(t *testing.T) {
 }
 
 // init --protocol lands in both the server config and the enrollment
-// file (clients then use ONLY that transport); a bogus value is refused.
+// file (the server listens only on it and clients pin strictly to it);
+// empty/all stores "" (all five, auto-ladder); a bogus value is refused.
 func TestInitProtocolStoredInEnrollFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	var out bytes.Buffer
@@ -567,6 +568,28 @@ func TestInitProtocolStoredInEnrollFile(t *testing.T) {
 	}
 	if e.Protocol != "wsn" {
 		t.Fatalf("re-emitted enroll protocol = %q, want wsn", e.Protocol)
+	}
+	// --protocol all stores "" in both files (all five, auto-ladder).
+	allDir := filepath.Join(t.TempDir(), "all")
+	var allOut bytes.Buffer
+	if err := run([]string{
+		"init", "--data-dir", allDir, "--host", "127.0.0.1", "--gen-passphrase", "--protocol", "all",
+	}, &bytes.Buffer{}, &allOut); err != nil {
+		t.Fatalf("init --protocol all: %v\n%s", err, allOut.String())
+	}
+	allCfg, err := config.Load(allDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allCfg.DefaultProtocol != "" {
+		t.Fatalf("all: config protocol = %q, want \"\"", allCfg.DefaultProtocol)
+	}
+	allEnroll, err := pki.ReadEnrollFile(filepath.Join(allDir, "client.enroll"), genPassFromOutput(t, allOut.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allEnroll.Protocol != "" {
+		t.Fatalf("all: enroll protocol = %q, want \"\"", allEnroll.Protocol)
 	}
 	var bad bytes.Buffer
 	badDir := filepath.Join(t.TempDir(), "bad")
@@ -604,5 +627,62 @@ func TestConfigWSPath(t *testing.T) {
 	if err := run([]string{"config", "--data-dir", dir, "--ws-path", "nope"},
 		&bytes.Buffer{}, io.Discard); err == nil {
 		t.Fatal("invalid ws path must be refused")
+	}
+}
+
+// TestConfigProtocol: config --protocol pins single-protocol listening,
+// regenerates the enrollment file with the pin, and --protocol all clears
+// it back to "" (all five). A bogus value is refused.
+func TestConfigProtocol(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	initOut := initRun(t, dir)
+	pass := genPassFromOutput(t, initOut)
+
+	var out bytes.Buffer
+	if err := run([]string{"config", "--data-dir", dir, "--protocol", "wsn"},
+		strings.NewReader(pass+"\n"), &out); err != nil {
+		t.Fatalf("config --protocol wsn: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "restart vpsctld") || !strings.Contains(out.String(), "redistribute") {
+		t.Fatalf("config output = %q, want restart+redistribute note", out.String())
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultProtocol != "wsn" {
+		t.Fatalf("config protocol = %q, want wsn", cfg.DefaultProtocol)
+	}
+	e, err := pki.ReadEnrollFile(filepath.Join(dir, "client.enroll"), pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Protocol != "wsn" {
+		t.Fatalf("enroll protocol = %q, want wsn", e.Protocol)
+	}
+
+	out.Reset()
+	if err := run([]string{"config", "--data-dir", dir, "--protocol", "all"},
+		strings.NewReader(pass+"\n"), &out); err != nil {
+		t.Fatalf("config --protocol all: %v\n%s", err, out.String())
+	}
+	cfg, err = config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultProtocol != "" {
+		t.Fatalf("config protocol after all = %q, want \"\" (all five)", cfg.DefaultProtocol)
+	}
+	e, err = pki.ReadEnrollFile(filepath.Join(dir, "client.enroll"), pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Protocol != "" {
+		t.Fatalf("enroll protocol after all = %q, want \"\" (auto-ladder)", e.Protocol)
+	}
+
+	if err := run([]string{"config", "--data-dir", dir, "--protocol", "bogus"},
+		&bytes.Buffer{}, io.Discard); err == nil || !strings.Contains(err.Error(), "--protocol") {
+		t.Fatalf("bogus --protocol err = %v, want --protocol rejection", err)
 	}
 }

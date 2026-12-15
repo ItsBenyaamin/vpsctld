@@ -39,6 +39,9 @@ func TestInitInteractiveDefaults(t *testing.T) {
 	if cfg.Bind != "0.0.0.0" {
 		t.Errorf("bind = %q, want 0.0.0.0", cfg.Bind)
 	}
+	if cfg.DefaultProtocol != "" {
+		t.Errorf("protocol = %q, want \"\" (all five listen, clients auto-ladder)", cfg.DefaultProtocol)
+	}
 	if cfg.MaxSessions != config.DefaultMaxSessions ||
 		cfg.MaxConnections != config.DefaultMaxConnections ||
 		cfg.MaxConnectionsPerIP != config.DefaultMaxConnectionsPerIP ||

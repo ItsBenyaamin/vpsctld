@@ -23,10 +23,16 @@ SETUP (run as root on the server)
                 WebSocket upgrade path (default /ws). --max-sessions,
                 --max-connections, --max-connections-per-ip, and
                 --max-handshakes set the server limits (defaults 1, 128,
-                4, 16). --protocol (default tcp) is stored in the config
-                and enrollment file: clients then use ONLY that transport
-                (a per-invocation client --protocol overrides it). All five
-                transports listen regardless.
+                4, 16). --protocol (empty or all = all five transports
+                listen and enrolled clients auto-ladder) names a single
+                transport (tcp/ws/grpc/wsn/http): the server then listens
+                ONLY on it and enrolled clients pin strictly to it (a
+                per-invocation client --protocol overrides it for one run).
+                It is stored in the config and enrollment file; change it
+                later with ` + "`vpsctld config --protocol`" + ` (all clears
+                the pin). Configs written by older builds carry
+                default_protocol:"tcp", which now literally means tcp-only
+                — clear it with config --protocol all to restore all five.
                 --hardened enables hardened AEAD framing for clients that
                 support it. --data-dir selects the data directory
                 (default /etc/vpsctld) and --out selects where the
@@ -39,13 +45,15 @@ SETUP (run as root on the server)
   server        Run the daemon in the foreground (systemd does this for
                 you after ` + "`install`" + `).
 
-  config        Edit config.json in place (--ws-path, the four --max-*
-                limits, and --hardened/--no-hardened for hardened AEAD
-                framing — the two are mutually exclusive), and remind you
-                to restart. A WebSocket path change also regenerates
-                client.enroll; limits do not affect clients. The daemon
-                reads the config at startup; clients and any proxy must
-                match the path.
+  config        Edit config.json in place (--ws-path, --protocol, the
+                four --max-* limits, and --hardened/--no-hardened for
+                hardened AEAD framing — the two are mutually exclusive),
+                and remind you to restart. --protocol takes a transport
+                name (tcp/ws/grpc/wsn/http) for single-protocol listening,
+                or all to listen on all five and clear any pin. A WebSocket
+                path or protocol change also regenerates client.enroll;
+                limits do not affect clients. The daemon reads the config
+                at startup; clients and any proxy must match the path.
 
   enroll-file   Re-emit client.enroll from the stored config and keys
                 (--out selects the destination path; default

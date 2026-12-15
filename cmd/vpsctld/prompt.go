@@ -207,7 +207,11 @@ func wizardInit(stdin io.Reader, out io.Writer, s initSettings) (initSettings, e
 	if s.maxHandshakes, err = askLimit(br, out, "max concurrent handshakes", s.maxHandshakes); err != nil {
 		return s, err
 	}
-	if s.protocol, err = askLine(br, out, "starting protocol (tcp/ws/grpc/wsn/http)", s.protocol); err != nil {
+	protoDef := s.protocol
+	if protoDef == "" {
+		protoDef = "all"
+	}
+	if s.protocol, err = askLine(br, out, "listen protocol (all/tcp/ws/grpc/wsn/http; all = all five, clients auto-ladder)", protoDef); err != nil {
 		return s, err
 	}
 	if s.genPass, err = askBool(br, out, "generate a passphrase for me?", s.genPass); err != nil {

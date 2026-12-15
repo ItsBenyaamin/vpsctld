@@ -97,14 +97,14 @@ func validateInitOptions(o *InitOptions) error {
 	if o.Bind == "" {
 		o.Bind = "0.0.0.0"
 	}
-	if o.DefaultProtocol == "" {
-		o.DefaultProtocol = "tcp"
+	// "" or "all" = listen on all five transports (stored as ""); a named
+	// protocol means the server listens only on it and enrolled clients pin
+	// strictly to it.
+	normalized, err := config.NormalizeDefaultProtocol(o.DefaultProtocol)
+	if err != nil {
+		return fmt.Errorf("--protocol %w", err)
 	}
-	switch o.DefaultProtocol {
-	case "tcp", "ws", "grpc", "wsn", "http":
-	default:
-		return fmt.Errorf("--protocol %q is not a known protocol (tcp, ws, grpc, wsn, http)", o.DefaultProtocol)
-	}
+	o.DefaultProtocol = normalized
 	if o.WSPath == "" {
 		o.WSPath = "/ws"
 	}

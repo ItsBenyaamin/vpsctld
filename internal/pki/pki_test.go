@@ -75,8 +75,8 @@ func TestInitEnrollFilePort(t *testing.T) {
 	if e.Port != 8443 {
 		t.Fatalf("port: tcp=%d, want 8443", e.Port)
 	}
-	if e.Protocol != "tcp" {
-		t.Fatalf("default protocol %q", e.Protocol)
+	if e.Protocol != "" {
+		t.Fatalf("default protocol %q, want \"\" (all five, auto-ladder)", e.Protocol)
 	}
 	if len(e.ServerNoisePub) != 32 || len(e.Salt) != 32 || !bytes.Contains(e.ServerVerifyCA, []byte("BEGIN CERTIFICATE")) {
 		t.Fatalf("enroll file incomplete: %+v", e)

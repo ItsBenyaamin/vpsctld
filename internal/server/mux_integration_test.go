@@ -49,15 +49,23 @@ type muxFixture struct {
 
 func startMux(t *testing.T) *muxFixture {
 	t.Helper()
+	return startMuxWithProtocol(t, "")
+}
+
+// startMuxWithProtocol is startMux with a pinned server listen protocol
+// ("" = all five transports).
+func startMuxWithProtocol(t *testing.T, proto string) *muxFixture {
+	t.Helper()
 	dir := t.TempDir()
 	enrollPath := filepath.Join(dir, "client.enroll")
 	if err := pki.Init(pki.InitOptions{
-		DataDir:    dir,
-		Host:       "127.0.0.1", // IP SAN — literal-host verification in tests
-		Port:       443,
-		Passphrase: fixturePass,
-		EnrollOut:  enrollPath,
-		Out:        io.Discard,
+		DataDir:         dir,
+		Host:            "127.0.0.1", // IP SAN — literal-host verification in tests
+		Port:            443,
+		DefaultProtocol: proto,
+		Passphrase:      fixturePass,
+		EnrollOut:       enrollPath,
+		Out:             io.Discard,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +125,7 @@ func (f *muxFixture) enroll(name string) vault.Profile {
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
 	certPEM, err := client.Enroll(context.Background(), client.EnrollOptions{
-		Enroll:     &pki.EnrollFile{Host: "127.0.0.1", Port: f.port, ServerVerifyCA: f.caPEM},
+		Enroll:     &pki.EnrollFile{Host: "127.0.0.1", Port: f.port, ServerVerifyCA: f.caPEM, ServerNoisePub: f.noiseSrv},
 		Verifier:   f.verifier,
 		DeviceName: name,
 		CSR:        csrPEM,
@@ -385,7 +393,7 @@ func TestMuxClosedEnrollmentRejected(t *testing.T) {
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
 	_, err = client.Enroll(testCtx(t), client.EnrollOptions{
-		Enroll:     &pki.EnrollFile{Host: "127.0.0.1", Port: f.port, ServerVerifyCA: f.caPEM},
+		Enroll:     &pki.EnrollFile{Host: "127.0.0.1", Port: f.port, ServerVerifyCA: f.caPEM, ServerNoisePub: f.noiseSrv},
 		Verifier:   f.verifier,
 		DeviceName: "late",
 		CSR:        csrPEM,
@@ -571,6 +579,60 @@ func TestMuxBranchClassification(t *testing.T) {
 			t.Fatalf("%s branch not invoked", tc.name)
 		}
 	}
+}
+
+// Server-side single-protocol listening: a named DefaultProtocol makes the
+// mux drop every other transport (tcp-only refuses wsn/http, wsn-only
+// refuses tcp/ws), while the pinned transport still serves a full session.
+// "" (all five) is covered by the rest of the suite.
+func TestSingleProtocolListening(t *testing.T) {
+	runPinned := func(t *testing.T, f *muxFixture, p vault.Profile, proto, marker string) {
+		t.Helper()
+		p.DialProto = proto
+		var out bytes.Buffer
+		code, err := client.RunOnce(testCtx(t), p, f.verifier, "echo "+marker, &out)
+		if err != nil {
+			t.Fatalf("%s run: %v", proto, err)
+		}
+		if code != 0 || !strings.Contains(out.String(), marker) {
+			t.Fatalf("%s run: code=%d out=%q, want %q", proto, code, out.String(), marker)
+		}
+	}
+	refused := func(t *testing.T, f *muxFixture, p vault.Profile, proto string) {
+		t.Helper()
+		p.DialProto = proto
+		if _, err := client.RunOnce(testCtx(t), p, f.verifier, "echo nope", io.Discard); err == nil {
+			t.Fatalf("%s must be refused by a %s-only server", proto, f.core.cfg.DefaultProtocol)
+		}
+	}
+
+	t.Run("wsn-only", func(t *testing.T) {
+		f := startMuxWithProtocol(t, "wsn")
+		p := f.enroll("laptop")
+		static, err := clientStaticFrom(p.NoiseClientPriv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.authorizeNoise(t, "laptop", static.Public)
+
+		refused(t, f, p, "tcp")
+		refused(t, f, p, "ws")
+		runPinned(t, f, p, "wsn", "wsn-only-ok")
+	})
+
+	t.Run("tcp-only", func(t *testing.T) {
+		f := startMuxWithProtocol(t, "tcp")
+		p := f.enroll("laptop")
+
+		refused(t, f, p, "wsn")
+		// http is not a stream transport (RunOnce's dialer excludes it
+		// locally), so exercise the one-shot runner directly: its
+		// cleartext POST must be dropped at the mux.
+		if _, err := client.RunHTTP(testCtx(t), p, f.verifier, "echo nope", io.Discard); err == nil {
+			t.Fatal("http must be refused by a tcp-only server")
+		}
+		runPinned(t, f, p, "tcp", "tcp-only-ok")
+	})
 }
 
 // branchRecorder is a branchHandler that only records the invocation.

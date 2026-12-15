@@ -139,7 +139,7 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	reverseProxy := fs.Bool("reverse-proxy", false, "the domain is fronted by nginx or another reverse proxy on 443 (it dials 443, the app port is for the IP)")
 	port := fs.Int("port", 443, "app port: what the daemon binds, and what clients dial on the IP")
 	bind := fs.String("bind", "0.0.0.0", "TCP mux bind address")
-	proto := fs.String("protocol", "tcp", "transport clients must use (all five listen regardless; a per-invocation client --protocol overrides)")
+	proto := fs.String("protocol", "", "single transport the server listens on and enrolled clients must use (empty or all = all five listen, clients auto-ladder; a per-invocation client --protocol overrides)")
 	wsPath := fs.String("ws-path", "/ws", "WebSocket upgrade path (clients and any proxy must match)")
 	maxSessions := fs.Int("max-sessions", config.DefaultMaxSessions, "concurrent authenticated sessions server-wide")
 	maxConns := fs.Int("max-connections", config.DefaultMaxConnections, "concurrent pre-auth connections server-wide")
@@ -185,11 +185,11 @@ func cmdInit(args []string, stdin io.Reader, stdout io.Writer) error {
 	if *host == "" && *ip == "" {
 		return errors.New("init requires a domain (--host) or a public IP (--ip)")
 	}
-	switch *proto {
-	case "tcp", "ws", "grpc", "wsn", "http":
-	default:
-		return fmt.Errorf("unsupported protocol: %q", *proto)
+	normalized, err := config.NormalizeDefaultProtocol(*proto)
+	if err != nil {
+		return fmt.Errorf("unsupported protocol: %w", err)
 	}
+	*proto = normalized
 	passphrase := ""
 	if !*gen {
 		br := bufio.NewReader(stdin)
@@ -248,13 +248,15 @@ func cmdEnrollFile(args []string, stdin io.Reader, stdout io.Writer) error {
 }
 
 // cmdConfig edits the server config in place. The daemon reads it at
-// startup, so the caller must restart it. A WebSocket path change is also
-// reflected in the public enrollment file, which clients must redistribute.
+// startup, so the caller must restart it. A WebSocket path or listen-protocol
+// change is also reflected in the public enrollment file, which clients must
+// redistribute.
 func cmdConfig(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flag.NewFlagSet("config", flag.ContinueOnError)
 	fs.SetOutput(stdout)
 	dataDir := fs.String("data-dir", "/etc/vpsctld", "data directory")
 	wsPath := fs.String("ws-path", "", "WebSocket upgrade path")
+	proto := fs.String("protocol", "", "single transport the server listens on (all = all five, clearing any pin)")
 	maxSessions := fs.Int("max-sessions", 0, "concurrent authenticated sessions server-wide")
 	maxConns := fs.Int("max-connections", 0, "concurrent pre-auth connections server-wide")
 	maxConnsPerIP := fs.Int("max-connections-per-ip", 0, "concurrent pre-auth connections per non-loopback IP")
@@ -263,6 +265,22 @@ func cmdConfig(args []string, stdin io.Reader, stdout io.Writer) error {
 	legacy := fs.Bool("no-hardened", false, "disable hardened AEAD framing (hf1)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	// --protocol "" is a valid value (all five), so presence — not the
+	// value alone — decides whether it was given.
+	protoSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "protocol" {
+			protoSet = true
+		}
+	})
+	var normalizedProto string
+	if protoSet {
+		n, err := config.NormalizeDefaultProtocol(*proto)
+		if err != nil {
+			return fmt.Errorf("--protocol: %w", err)
+		}
+		normalizedProto = n
 	}
 	if *hardened && *legacy {
 		return errors.New("--hardened and --no-hardened are mutually exclusive")
@@ -281,8 +299,8 @@ func cmdConfig(args []string, stdin io.Reader, stdout io.Writer) error {
 		}
 	}
 	anyLimit := *maxSessions != 0 || *maxConns != 0 || *maxConnsPerIP != 0 || *maxHandshakes != 0
-	if *wsPath == "" && !anyLimit && !*hardened && !*legacy {
-		return errors.New("config requires at least one setting (--ws-path, --max-sessions, --max-connections, --max-connections-per-ip, --max-handshakes, --hardened/--no-hardened)")
+	if *wsPath == "" && !protoSet && !anyLimit && !*hardened && !*legacy {
+		return errors.New("config requires at least one setting (--ws-path, --protocol, --max-sessions, --max-connections, --max-connections-per-ip, --max-handshakes, --hardened/--no-hardened)")
 	}
 	if *wsPath != "" {
 		if err := config.ValidateWSPath(*wsPath); err != nil {
@@ -295,6 +313,9 @@ func cmdConfig(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	if *wsPath != "" {
 		cfg.WSPath = *wsPath
+	}
+	if protoSet {
+		cfg.DefaultProtocol = normalizedProto // "" (from ""/all) = all five
 	}
 	if *maxSessions != 0 {
 		cfg.MaxSessions = *maxSessions
@@ -317,12 +338,21 @@ func cmdConfig(args []string, stdin io.Reader, stdout io.Writer) error {
 	if err := cfg.Save(*dataDir); err != nil {
 		return err
 	}
-	if *wsPath != "" {
+	if *wsPath != "" || protoSet {
 		dest, err := writeEnrollFile(*dataDir, "", stdin, stdout)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "ws path set to %s\n", *wsPath)
+		if *wsPath != "" {
+			fmt.Fprintf(stdout, "ws path set to %s\n", *wsPath)
+		}
+		if protoSet {
+			if normalizedProto == "" {
+				fmt.Fprintln(stdout, "protocol set to all (server listens on all five transports)")
+			} else {
+				fmt.Fprintf(stdout, "protocol set to %s (server listens only on %s)\n", normalizedProto, normalizedProto)
+			}
+		}
 		fmt.Fprintf(stdout, "restart vpsctld to apply it, then redistribute %s (clients and any proxy must match)\n", dest)
 	} else if *hardened || *legacy {
 		if *hardened {
@@ -385,7 +415,8 @@ func writeEnrollFile(dataDir, out string, stdin io.Reader, stdout io.Writer) (st
 func cmdInstall(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(stdout)
-	// No flags: all five protocols always start with the daemon.
+	// No flags: the daemon listens per config (all five unless a single
+	// protocol was pinned at init/config time).
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -425,7 +456,11 @@ func cmdServer(args []string, stdout io.Writer) error {
 	if _, err := core.ListenMux(ctx, *dataDir, cfg.Bind, cfg.Port); err != nil {
 		return err
 	}
-	log.Printf("listening tcp-mux on %s:%d (tcp/ws/grpc/wsn/http)", cfg.Bind, cfg.Port)
+	listenSet := "tcp/ws/grpc/wsn/http"
+	if cfg.DefaultProtocol != "" && cfg.DefaultProtocol != "all" {
+		listenSet = cfg.DefaultProtocol + " only"
+	}
+	log.Printf("listening tcp-mux on %s:%d (%s)", cfg.Bind, cfg.Port, listenSet)
 	<-ctx.Done()
 	return nil
 }

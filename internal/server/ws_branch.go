@@ -163,6 +163,21 @@ func (c *Core) serveWS(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	// ws branch keeps its empty-Origin rule (a browser cannot complete it,
 	// and its identity is the client certificate, not Noise).
 	noise := r.Header.Get("VPS-Noise") == "1"
+	// Exact single-protocol gate: TLS-carried Noise is wsn, plain ws is ws.
+	// Neutral 404 keeps path secrecy consistent with the refusals above.
+	// This is before serveWSNClear so the TLS-carried noise path is gated
+	// here once (the cleartext path is gated at the mux and calls
+	// serveWSNClear directly — no double-gate inside it).
+	if noise && !c.protoAllowed("wsn") {
+		c.dropProtocol("wsn", hostOf(r.RemoteAddr))
+		http.NotFound(w, r)
+		return false
+	}
+	if !noise && !c.protoAllowed("ws") {
+		c.dropProtocol("ws", hostOf(r.RemoteAddr))
+		http.NotFound(w, r)
+		return false
+	}
 	if !c.originAllowed(r, noise) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return false

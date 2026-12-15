@@ -74,6 +74,12 @@ func (e *EnrollFile) EffectiveWSPath() string {
 // (Argon2id, auth.KDF's parameters) and writes the JSON envelope (0644 —
 // the file is meant to be copied; its contents are now safe).
 func WriteEnrollFile(path string, e EnrollFile, passphrase string) error {
+	// "" when all five transports are allowed (profile auto-ladder); the
+	// alias "all" normalizes to "" so a stored profile never pins to a
+	// nonexistent transport named "all".
+	if e.Protocol == "all" {
+		e.Protocol = ""
+	}
 	payload, err := json.Marshal(e)
 	if err != nil {
 		return err
@@ -150,6 +156,8 @@ func ReadEnrollFile(path, passphrase string) (*EnrollFile, error) {
 	// not exist, so refuse it here with a clear error.
 	switch e.Protocol {
 	case "", "tcp", "ws", "grpc", "wsn", "http":
+	case "all":
+		e.Protocol = ""
 	default:
 		return nil, fmt.Errorf("enrollment file: unsupported protocol %q (want tcp, ws, grpc, wsn or http)", e.Protocol)
 	}

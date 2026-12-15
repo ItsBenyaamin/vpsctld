@@ -1,6 +1,6 @@
 // Package e2e drives the built vpsctld/vpsctl binaries end-to-end.
-// One server instance serves the whole matrix — all five
-// protocols always on.
+// One server instance serves the whole matrix — by default
+// (init without --protocol) all five protocols listen.
 package e2e
 
 import (
