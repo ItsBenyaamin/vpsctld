@@ -753,8 +753,6 @@ and is visible only to the TLS terminator. ECH hides the inner SNI but the
 destination is still a Cloudflare IP and the ECH public name is visible.
 Transfer sizes and timing remain observable.
 
-
-
 ## Development
 
 ```sh
