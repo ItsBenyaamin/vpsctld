@@ -2,6 +2,11 @@
 
 Emergency access to a VPS when SSH is broken, blocked, or filtered.
 
+
+> [!IMPORTANT]
+> ##### This repo is written by AI, with my supervision and control. So keep that in mind. And i will continue to develop & add features if needed.
+
+
 `vpsctld` runs on the VPS. `vpsctl` runs on your laptop. They speak five
 protocols over **one TCP port** — raw TCP, WebSocket, gRPC, a Noise-encrypted
 WebSocket (`wsn`), and a one-shot HTTP request — and the client walks that
